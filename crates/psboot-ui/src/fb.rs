@@ -1,17 +1,42 @@
 //! The menu on the framebuffer console's own buffer: /dev/fb0 mapped, the
-//! console stopped drawing (KD_GRAPHICS) while it shows.
+//! console stopped drawing (KD_GRAPHICS) while any of them shows.
 use crate::gfx::{Area, Canvas};
 use crate::turn::Turn;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FBIOGET_VSCREENINFO: libc::Ioctl = 0x4600;
 const FBIOPUT_VSCREENINFO: libc::Ioctl = 0x4601;
 const FB_ACTIVATE_FORCE: u32 = 128;
 const FBIOGET_FSCREENINFO: libc::Ioctl = 0x4602;
 const KDSETMODE: libc::Ioctl = 0x4b3a;
+
+/// Pictures on the screen: the console draws again when the last one goes, not before the next has it.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+/// The console stops drawing (KD_GRAPHICS) while any of these is there: a picture on fb0, or through KMS, where
+/// the console's going back to text would set its own buffer again.
+pub struct Graphics(File);
+
+impl Graphics {
+    pub fn on(tty: &File) -> io::Result<Graphics> {
+        let tty = tty.try_clone()?;
+        OPEN.fetch_add(1, Ordering::Relaxed);
+        unsafe { libc::ioctl(tty.as_raw_fd(), KDSETMODE, 1) };
+        Ok(Graphics(tty))
+    }
+}
+
+impl Drop for Graphics {
+    fn drop(&mut self) {
+        if OPEN.fetch_sub(1, Ordering::Relaxed) == 1 {
+            unsafe { libc::ioctl(self.0.as_raw_fd(), KDSETMODE, 0) };
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -52,7 +77,7 @@ struct Fix {
 }
 
 pub struct Fb {
-    tty: File,
+    _graphics: Graphics,
     map: NonNull<u8>,
     len: usize,
     /// Of the visible part, in the mapping.
@@ -124,9 +149,7 @@ impl Fb {
         if map == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        let tty = tty.try_clone()?;
-        unsafe { libc::ioctl(tty.as_raw_fd(), KDSETMODE, 1) };
-        Ok(Fb { tty, map: NonNull::new(map.cast()).unwrap(), len, start, pitch, w, h })
+        Ok(Fb { _graphics: Graphics::on(tty)?, map: NonNull::new(map.cast()).unwrap(), len, start, pitch, w, h })
     }
 
     /// The part `a` of `c`, which turned is the mode's size.
@@ -136,13 +159,13 @@ impl Fb {
     }
 }
 
-/// The console draws again, over all of the screen.
+/// The mapping is the process's, whichever thread draws.
+unsafe impl Send for Fb {}
+
+/// The console draws again, over all of the screen, when no other picture is there.
 impl Drop for Fb {
     fn drop(&mut self) {
-        unsafe {
-            libc::munmap(self.map.as_ptr().cast(), self.len);
-            libc::ioctl(self.tty.as_raw_fd(), KDSETMODE, 0);
-        }
+        unsafe { libc::munmap(self.map.as_ptr().cast(), self.len) };
     }
 }
 

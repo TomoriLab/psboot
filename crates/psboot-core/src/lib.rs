@@ -168,6 +168,11 @@ pub fn loud() {
     LOUD.store(true, Ordering::Relaxed);
 }
 
+/// [`loud`] was asked for.
+pub fn is_loud() -> bool {
+    LOUD.load(Ordering::Relaxed)
+}
+
 /// The last `psboot.<key>=` on [`cmdline`].
 pub fn option(key: &str) -> Option<String> {
     option_in(&cmdline(), key)

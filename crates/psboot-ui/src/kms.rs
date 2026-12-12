@@ -163,6 +163,9 @@ impl Kms {
     }
 }
 
+/// The mapping is the process's, whichever thread has it.
+unsafe impl Send for Kms {}
+
 /// The console's buffer back in the same mode, before ours goes: removing a
 /// buffer on screen would turn the output off.
 impl Drop for Kms {

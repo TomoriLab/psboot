@@ -125,6 +125,7 @@ fn run() {
             Done::Exit => break,
             // What follows shows on the screen the console had.
             Done::Shell => {
+                ui::quiet(false);
                 drop(con);
                 fail("shell from the boot menu")
             }

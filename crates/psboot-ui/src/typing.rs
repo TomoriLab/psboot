@@ -195,8 +195,10 @@ pub fn edit_entry(
             }
         }
     };
-    out.done();
-    quiet(was);
+    if !out.handed() {
+        out.done();
+        quiet(was);
+    }
     done
 }
 

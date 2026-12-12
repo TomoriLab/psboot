@@ -218,8 +218,10 @@ pub fn choose(menu: Menu) -> Choice {
         KEPT.with(|k| *k.borrow_mut() = Some(out));
         return choice;
     }
-    out.done();
-    quiet(false);
+    if !out.handed() {
+        out.done();
+        quiet(false);
+    }
     choice
 }
 

@@ -1,8 +1,10 @@
 //! Unless psboot.logo_log=0: the firmware's boot logo (ACPI's BGRT) stays on the screen as its background, scaled
 //! to it, the kernel's log and psboot's over it in the console's font, until the menu, a dialog, a shell or a
-//! failure takes the screen, or the kernel that boots does.
+//! failure takes the screen, or the kernel that boots does. Once the menu or a dialog is done, the log has the
+//! screen again, on black without a logo: a picture to the kexec, never the console between.
 use crate::fb::Fb;
 use crate::gfx::{Area, Canvas};
+use crate::out::Pixels;
 use crate::turn::Turn;
 use psboot_core::log;
 use std::collections::VecDeque;
@@ -10,10 +12,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Mutex, Once, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BGRT: &str = "/sys/firmware/acpi/bgrt";
 /// The largest image read: a 4K screen's, 32 bits a pixel.
@@ -23,6 +25,8 @@ const KEPT: usize = 120;
 /// Records of the kernel's log read before the screen is drawn again.
 const BURST: usize = 2048;
 const TICK: Duration = Duration::from_millis(100);
+/// How long a picture that is done stays for the next one ([`park`]) before the log has the screen.
+const NEXT: Duration = Duration::from_millis(300);
 /// The console's only font in psboot's kernels, TER10x18 (earlycon=efifb and fbcon have no other to choose):
 /// Terminus Font Bold, ' ' to '~', a row two bytes from the left, rows from the top.
 const FONT: &[u8] = include_bytes!("../fonts/terminus/ter-u18b.bin");
@@ -42,6 +46,13 @@ static ASKED: AtomicBool = AtomicBool::new(false);
 static DRAWING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 /// The terminal whose screen it has, kept open: the console has it back however psboot ends.
 static TTY: AtomicI32 = AtomicI32::new(-1);
+/// Set by [`start`] unless psboot.logo_log=0: the firmware's logo, if it has one.
+static LOGO: OnceLock<Option<Logo>> = OnceLock::new();
+/// The menu's or a dialog's screen, done but still showing its picture.
+static PARKED: Mutex<Option<Pixels>> = Mutex::new(None);
+/// Where the kernel's log was read to, for the next start.
+static KMSG: Mutex<Option<File>> = Mutex::new(None);
+static HOOKS: Once = Once::new();
 
 extern "C" fn text() {
     STOP.store(true, Ordering::Relaxed);
@@ -208,16 +219,18 @@ struct Shown {
 }
 
 impl Shown {
-    fn open(tty: &File, logo: &Logo) -> std::io::Result<Shown> {
+    fn open(tty: &File, logo: Option<&Logo>) -> std::io::Result<Shown> {
         let fb = Fb::open(tty)?;
         let mut c = Canvas::new(fb.w, fb.h);
-        let (x, y, f) = logo.place(c.w, c.h);
-        let (w, h, px) = logo.scaled(f);
-        for (row, to) in px.chunks_exact(w).zip(y..c.h) {
-            let n = w.min(c.w - x);
-            c.px[to * c.w + x..][..n].copy_from_slice(&row[..n]);
+        if let Some(logo) = logo {
+            let (x, y, f) = logo.place(c.w, c.h);
+            let (w, h, px) = logo.scaled(f);
+            for (row, to) in px.chunks_exact(w).zip(y..c.h) {
+                let n = w.min(c.w - x);
+                c.px[to * c.w + x..][..n].copy_from_slice(&row[..n]);
+            }
+            log!("the log over the boot logo ({w}x{h} at {x},{y})");
         }
-        log!("the log over the boot logo ({w}x{h} at {x},{y})");
         let rows = (c.h / CH).clamp(1, KEPT);
         Ok(Shown { fb, under: c.px.clone(), c, rows })
     }
@@ -249,22 +262,38 @@ impl Shown {
     }
 }
 
-fn run(logo: Logo, tty: File) {
-    let mut kmsg = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/kmsg").ok();
+/// `parked`: a picture is on the screen ([`park`]), for the next one for a while.
+fn run(tty: File, parked: bool) {
+    let logo = LOGO.get().and_then(Option::as_ref);
+    let kept = KMSG.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut kmsg = kept.or_else(|| OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/kmsg").ok());
+    let until = Instant::now() + if parked { NEXT } else { Duration::ZERO };
+    while !STOP.load(Ordering::Relaxed) && !ASKED.load(Ordering::Relaxed) && Instant::now() < until {
+        thread::park_timeout(until.saturating_duration_since(Instant::now()));
+    }
     let (mut on, mut shown): (Option<(u64, String)>, Option<Shown>) = (None, None);
+    let mut waiting = parked;
     while !STOP.load(Ordering::Relaxed) {
         let asked = ASKED.load(Ordering::Relaxed);
         let news = kmsg.as_mut().is_some_and(read) | NEWS.swap(false, Ordering::Relaxed) | asked;
         let now = screen();
         if now != on {
-            // The old one's end gives the console back, which the new one's start takes again.
-            drop(shown.take());
-            shown = now
+            // The new one has the screen before the old one goes: no console between. Nor a picture that is
+            // taken meanwhile ([`unpark`]), which stays when there is no log to draw.
+            let mut picture = PARKED.lock().unwrap_or_else(|e| e.into_inner());
+            if waiting && picture.is_none() {
+                break;
+            }
+            let new = now
                 .as_ref()
-                .and_then(|_| Shown::open(&tty, &logo).map_err(|e| log!("no log over the boot logo: {e}")).ok());
+                .and_then(|_| Shown::open(&tty, logo).map_err(|e| log!("no log over the boot logo: {e}")).ok());
             on = now;
-            if let Some(s) = &mut shown {
+            if let Some(mut s) = new {
                 s.draw(true);
+                drop(picture.take());
+                (shown, waiting) = (Some(s), false);
+            } else {
+                drop(shown.take());
             }
         } else if let Some(s) = shown.as_mut().filter(|_| news) {
             s.draw(false);
@@ -274,37 +303,73 @@ fn run(logo: Logo, tty: File) {
         }
         thread::park_timeout(TICK);
     }
+    ASKED.store(false, Ordering::Relaxed);
+    *KMSG.lock().unwrap_or_else(|e| e.into_inner()) = kmsg;
 }
 
-/// Starts it, with a logo from the firmware, unless psboot.logo_log=0 is on the kernel's command line.
+/// Starts it, with a logo from the firmware, unless psboot.logo_log=0 is on the kernel's command line; without
+/// a logo, only once the menu or a dialog is done.
 pub fn start() {
     let asked = psboot_core::kernel_option("logo_log").as_deref().map(psboot_core::boolean);
     if asked == Some(Some(false)) {
         return;
     }
     let logo = match Logo::read() {
-        Ok(l) => l,
+        Ok(l) => {
+            log!("the firmware's boot logo: {}x{} at {},{}", l.w, l.h, l.at.0, l.at.1);
+            Some(l)
+        }
         Err(e) => {
             if asked.is_some() {
                 log!("psboot.logo_log: no boot logo from the firmware: {e}");
             }
-            return;
+            None
         }
     };
+    let now = logo.is_some();
+    if LOGO.set(logo).is_ok() && now {
+        begin(false);
+    }
+}
+
+fn begin(parked: bool) {
+    let mut drawing = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
+    if drawing.is_some() {
+        return;
+    }
     let Ok(tty) = OpenOptions::new().write(true).open(crate::TTY) else { return };
     let Ok(kept) = tty.try_clone() else { return };
     TTY.store(kept.into_raw_fd(), Ordering::Relaxed);
-    // A panic aborts, and an exit runs no thread to its end: neither may leave the shell that follows without
-    // a screen.
-    let was = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |p| {
-        text();
-        was(p)
-    }));
-    unsafe { libc::atexit(text) };
-    psboot_core::listen(heard);
-    log!("the firmware's boot logo: {}x{} at {},{}", logo.w, logo.h, logo.at.0, logo.at.1);
-    *DRAWING.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread::spawn(move || run(logo, tty)));
+    HOOKS.call_once(|| {
+        // A panic aborts, and an exit runs no thread to its end: neither may leave the shell that follows
+        // without a screen.
+        let was = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |p| {
+            text();
+            was(p)
+        }));
+        unsafe { libc::atexit(text) };
+        psboot_core::listen(heard);
+    });
+    STOP.store(false, Ordering::Relaxed);
+    *drawing = Some(thread::spawn(move || run(tty, parked)));
+}
+
+/// It can have the screen: [`start`] was called, and psboot.logo_log is not 0.
+pub(crate) fn on() -> bool {
+    LOGO.get().is_some()
+}
+
+/// The menu's or a dialog's screen, done, its picture still on it: the next one's ([`unpark`]) if it comes
+/// soon, else the log's from then on, which leaves it when it cannot draw.
+pub(crate) fn park(px: Pixels) {
+    *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(px);
+    begin(true);
+}
+
+/// The screen [`park`]ed, if the log has not had it yet.
+pub(crate) fn unpark() -> Option<Pixels> {
+    PARKED.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// What is logged so far is on the screen when this returns: the kernel that boots next leaves it there.
@@ -323,14 +388,17 @@ pub fn now() {
 
 /// The screen is another's from now on: the console's, or a picture's.
 pub(crate) fn stop() {
-    let Some(t) = DRAWING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    STOP.store(true, Ordering::Relaxed);
-    t.thread().unpark();
-    let _ = t.join();
-    let tty = TTY.swap(-1, Ordering::Relaxed);
-    if tty >= 0 {
-        unsafe { libc::close(tty) };
+    let drawing = DRAWING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(t) = drawing {
+        STOP.store(true, Ordering::Relaxed);
+        t.thread().unpark();
+        let _ = t.join();
+        let tty = TTY.swap(-1, Ordering::Relaxed);
+        if tty >= 0 {
+            unsafe { libc::close(tty) };
+        }
     }
+    drop(unpark());
 }
 
 #[cfg(test)]

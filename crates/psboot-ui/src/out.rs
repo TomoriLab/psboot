@@ -95,23 +95,27 @@ fn draw(
 }
 
 /// A picture's way to the screen.
-enum Pixels {
+pub(crate) enum Pixels {
     Fb(fb::Fb),
-    Kms(kms::Kms),
+    /// The KMS buffer goes first: the console's own is on the screen again before it draws.
+    Kms { kms: kms::Kms, _on: fb::Graphics },
 }
 
 impl Pixels {
     fn open(how: &str, tty: &File) -> io::Result<Pixels> {
         match how {
             "fb" => fb::Fb::open(tty).map(Pixels::Fb),
-            _ => kms::Kms::open().map(Pixels::Kms),
+            _ => {
+                let k = kms::Kms::open()?;
+                Ok(Pixels::Kms { kms: k, _on: fb::Graphics::on(tty)? })
+            }
         }
     }
 
     fn size(&self) -> (usize, usize) {
         match self {
             Pixels::Fb(f) => (f.w, f.h),
-            Pixels::Kms(k) => (k.w, k.h),
+            Pixels::Kms { kms: k, .. } => (k.w, k.h),
         }
     }
 
@@ -119,7 +123,7 @@ impl Pixels {
     fn panel(&self) -> Turn {
         match self {
             Pixels::Fb(_) => kms::panel(),
-            Pixels::Kms(k) => k.turn,
+            Pixels::Kms { kms: k, .. } => k.turn,
         }
     }
 
@@ -127,7 +131,7 @@ impl Pixels {
     fn show(&mut self, c: &gfx::Canvas, turn: Turn, areas: &[gfx::Area]) {
         match self {
             Pixels::Fb(f) => areas.iter().for_each(|&a| f.show(c, turn, a)),
-            Pixels::Kms(k) => k.show(c, turn, areas),
+            Pixels::Kms { kms: k, .. } => k.show(c, turn, areas),
         }
     }
 }
@@ -157,9 +161,33 @@ pub(crate) struct Out {
     pad: Option<pad::Profile>,
 }
 
+impl Pic {
+    fn new(px: Pixels) -> Pic {
+        let turn = Turn::wanted().unwrap_or_else(|| px.panel());
+        let (w, h) = px.size();
+        let (w, h) = turn.size(w, h);
+        let theme = theme::Theme::load();
+        Pic {
+            px,
+            turn,
+            c: gfx::Canvas::new(w, h),
+            under: None,
+            f: gfx::Fonts::with(theme.fonts.as_ref()),
+            cache: Default::default(),
+            theme,
+            layout: Default::default(),
+            keys: vec![],
+        }
+    }
+}
+
 impl Out {
     pub(crate) fn open(tty: File) -> Out {
-        crate::logo::stop();
+        // The last picture's screen, still showing it: the next is drawn over it.
+        if let Some(px) = crate::logo::unpark() {
+            crate::logo::stop();
+            return Out { tty, pic: Some(Pic::new(px)), pad: None };
+        }
         let ui = option("ui");
         let order: &[&str] = match ui.as_deref() {
             Some("text") => &[],
@@ -177,27 +205,15 @@ impl Out {
         for how in order {
             match Pixels::open(how, &tty) {
                 Ok(p) => {
+                    // The log over the boot logo stops once the picture has the screen: no console between.
+                    crate::logo::stop();
                     log!("menu through {how}");
-                    let turn = Turn::wanted().unwrap_or_else(|| p.panel());
-                    let (w, h) = p.size();
-                    let (w, h) = turn.size(w, h);
-                    let theme = theme::Theme::load();
-                    let pic = Pic {
-                        px: p,
-                        turn,
-                        c: gfx::Canvas::new(w, h),
-                        under: None,
-                        f: gfx::Fonts::with(theme.fonts.as_ref()),
-                        cache: Default::default(),
-                        theme,
-                        layout: Default::default(),
-                        keys: vec![],
-                    };
-                    return Out { tty, pic: Some(pic), pad: None };
+                    return Out { tty, pic: Some(Pic::new(p)), pad: None };
                 }
                 Err(e) => log!("no {how} menu: {e}"),
             }
         }
+        crate::logo::stop();
         big_font(&tty);
         Out::text(tty)
     }
@@ -442,6 +458,18 @@ impl Out {
         }
     }
 
+    /// Done with the picture, which stays on the screen ([`crate::logo::park`]): for the next one, else the log
+    /// over the boot logo has the screen from it to the kexec. Not with psboot.logo_log=0, or once a shell or a
+    /// failure made psboot loud: false, and the picture is still the caller's.
+    pub(crate) fn handed(&mut self) -> bool {
+        if psboot_core::is_loud() || !crate::logo::on() {
+            return false;
+        }
+        let Some(p) = self.pic.take() else { return false };
+        crate::logo::park(p.px);
+        true
+    }
+
     /// The console back, empty.
     pub(crate) fn done(&mut self) {
         self.pic = None;
@@ -458,8 +486,8 @@ pub(crate) fn menu_tty() -> Option<(File, bool)> {
     Some((tty.ok()?, screen))
 }
 
-/// The screen for one thing shown on it, the kernel's messages quiet meanwhile; dropped, the console is back
-/// and they are as before.
+/// The screen for one thing shown on it, the kernel's messages quiet meanwhile; dropped, the log over the boot
+/// logo has it ([`Out::handed`]), else the console is back and they are as before.
 pub(crate) struct OnScreen {
     out: Out,
     was: bool,
@@ -494,8 +522,10 @@ impl DerefMut for OnScreen {
 
 impl Drop for OnScreen {
     fn drop(&mut self) {
-        self.out.done();
-        quiet(self.was);
+        if !self.out.handed() {
+            self.out.done();
+            quiet(self.was);
+        }
     }
 }
 
