@@ -10,6 +10,8 @@ mod connection;
 mod firmware;
 #[cfg(feature = "handoff")]
 mod handoff;
+#[cfg(feature = "install")]
+pub mod install;
 mod keys;
 mod measure;
 mod menu;
@@ -355,6 +357,12 @@ pub trait Plugin: Sync {
         None
     }
 
+    /// The platform's installer, which "Install Linux…" runs (the install feature).
+    #[cfg(feature = "install")]
+    fn installer(&self) -> Option<&'static dyn install::Installer> {
+        None
+    }
+
     /// The entry's files on `root` (as the entry names them), before they are read.
     fn fetch(&self, _root: &Path, _files: &[String]) -> Result<(), String> {
         Ok(())
@@ -521,6 +529,8 @@ pub fn builtin() -> Vec<&'static dyn Plugin> {
         &handoff::Handoff,
         #[cfg(feature = "uefi")]
         &uefi::Uefi,
+        #[cfg(feature = "install")]
+        &install::INSTALL,
         #[cfg(feature = "bootc")]
         &Systems { name: "bootc", not_passed: psboot_bootc_layout::NOT_PASSED, layout: &psboot_bootc_layout::Bootc },
         &program::Programs,
@@ -816,7 +826,9 @@ fn boot_entry(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> ! {
             let read = &bls::Entry { file: image.clone().or_else(|| e.file.clone()), ..e.clone() };
             let (kernel, initrd, own) = match uki.as_deref().zip(image.as_deref()).filter(|_| policy().locked) {
                 Some((u, i)) => signed(u, i, e.profile),
-                None => bls::mounted().boot_files(conf, read, Path::new(psboot_core::SCRATCH)).map(|(k, i)| (k, i, None)),
+                None => {
+                    bls::mounted().boot_files(conf, read, Path::new(psboot_core::SCRATCH)).map(|(k, i)| (k, i, None))
+                }
             }
             .unwrap_or_else(|e| fail(e));
             let mut stub = Stub::entry(uki.zip(image).map(|(u, i)| (u, i, e.profile)));

@@ -207,6 +207,12 @@ impl Plugin for Hooks {
         Some(|| OPENED.store(true, Ordering::Relaxed))
     }
 
+    #[cfg(feature = "install")]
+    fn installer(&self) -> Option<&'static dyn crate::install::Installer> {
+        called("installer");
+        None
+    }
+
     fn fetch(&self, _root: &Path, _files: &[String]) -> Result<(), String> {
         called("fetch");
         Err("not fetched".into())
@@ -273,7 +279,13 @@ fn every_hook() {
     // Taken by the plugin, which returned: psboot does not restart the machine itself.
     assert_eq!(crate::power(Power::Off), "the hooks plugin did not shut down");
 
+    #[cfg(feature = "install")]
+    assert!(crate::install::installer().is_none() && items(Place::Advanced).is_empty());
+
     let mut hooks: Vec<&str> = CALLED.lock().unwrap().clone();
+    // Only with its feature.
+    #[cfg(not(feature = "install"))]
+    hooks.push("installer");
     assert!(hooks.iter().all(|h| !PINNED.contains(h)), "{hooks:?}: called, so not only pinned");
     hooks.extend(PINNED);
     hooks.sort();

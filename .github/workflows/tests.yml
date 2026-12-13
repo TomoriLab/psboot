@@ -46,11 +46,11 @@ jobs:
         run: |
           sh .github/apt.sh install e2fsprogs fdisk dosfstools cryptsetup-bin lvm2 exfatprogs ntfs-3g xorriso squashfs-tools wimtools
           sh .github/rust.sh
-          cargo test --workspace --locked --features psboot/handoff -- --include-ignored
+          cargo test --workspace --locked --features psboot/handoff,psboot/install -- --include-ignored
           cargo test --locked --manifest-path plugins/Cargo.toml
           cargo test --locked --manifest-path stub/Cargo.toml
           # Each built-in plugin builds without the others.
-          for f in "" bootc bt commands handoff luks lvm net plugins svg uefi wifi; do
+          for f in "" bootc bt commands handoff install luks lvm net plugins svg uefi wifi; do
             cargo check -q --locked -p psboot --no-default-features --features "$f"
           done
         env:

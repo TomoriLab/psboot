@@ -30,6 +30,9 @@ handoff = []
 # .psb files from psboot's directory: drivers and firmware, features turned on by etc/psboot/features, and code
 # psboot loads into itself (psboot-plugin).
 plugins = ["dep:psboot-psb", "dep:psboot-plugin"]
+# "Install Linux…" in the Advanced menu, for a platform whose psboot has an installer (psboot::install::Installer):
+# images from image stores and the catalog. Its catalog comes over https:// with the https plugin.
+install = ["dep:psboot-images"]
 # Entries booted with UEFI, through U-Boot behind a shim.
 uefi = ["dep:psboot-efi"]
 
@@ -38,6 +41,7 @@ psboot-bootc-layout = { workspace = true, optional = true }
 psboot-bt = { workspace = true, optional = true }
 psboot-dm = { workspace = true, optional = true }
 psboot-efi = { workspace = true, optional = true }
+psboot-images = { workspace = true, optional = true }
 psboot-json = { workspace = true, optional = true }
 psboot-net = { workspace = true, optional = true }
 psboot-bootcfg = { workspace = true, optional = true }

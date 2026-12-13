@@ -221,8 +221,9 @@ cargo run -p psboot-build -- target/x86_64-unknown-linux-musl/release/psboot wor
 `crates/psboot-build/sets`: `<name>/files/` goes in as it is, with its modes (a `files/init` in the initramfs
 replaces psboot's), and `<name>/set` lists its modules and programs (`Set::parse` in psboot-build).
 
-`crates/psboot`'s cargo features `bootc`, `bt`, `commands`, `handoff`, `luks`, `lvm`, `net`, `plugins`, `svg`,
-`uefi` and `wifi` are its built-in plugins.
+`crates/psboot`'s cargo features `bootc`, `bt`, `commands`, `handoff`, `install`, `luks`, `lvm`, `net`, `plugins`,
+`svg`, `uefi` and `wifi` are its built-in plugins. `install` is "Install Linux…" in the Advanced menu, for a platform
+whose psboot build hands over an installer (`psboot::install::Installer`, psboot-ps5's ps5-install).
 
 ## Test
 

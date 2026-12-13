@@ -17,6 +17,9 @@ pub const PLUGIN: &str = "/tmp/psboot-plugin";
 pub const PLUGIN_INITRD: &str = "/tmp/psboot-plugin-initrd";
 #[cfg(feature = "plugins")]
 pub const PLUGIN_MOUNTS: &str = "/run/psboot-plugins";
+/// Image stores "Install Linux…" reads, mounted read-only; the catalog it fetched beside them.
+#[cfg(feature = "install")]
+pub const INSTALL_STORES: &str = "/run/psboot-install-stores";
 /// The network's entries, and an address typed in the menu: what it brought, and brings until it is whole.
 #[cfg(feature = "net")]
 pub const NET: &str = "/run/psboot-net";
