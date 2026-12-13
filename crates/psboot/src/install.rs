@@ -143,8 +143,9 @@ pub(crate) fn net() -> Option<String> {
 #[derive(Default)]
 pub(crate) struct Found {
     pub drives: Vec<Drive>,
-    /// The drives psboot was started from.
+    /// The drives psboot was started from, and the device on them it was.
     pub running: Vec<String>,
+    pub home: Vec<String>,
     pub layouts: Vec<Layout>,
     /// The catalog: None without a network, else what came.
     pub catalog: Option<Result<Vec<u8>, String>>,
@@ -488,8 +489,8 @@ pub(crate) struct Part<'a> {
 }
 
 /// The FAT and exFAT partitions, or whole disks' file systems, of the drives the installer stores on; not EFI system
-/// partitions, and not ext4, which may be a system's root and may have links out of psboot/images/. Not on the drive
-/// psboot was started from.
+/// partitions, and not ext4, which may be a system's root and may have links out of psboot/images/. Not the one psboot
+/// was started from: a data partition beside it is as good as another drive's.
 pub(crate) fn store_parts<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Part<'a>> {
     let fs = |kind: &str| match kind {
         "vfat" => Some("FAT"),
@@ -500,9 +501,9 @@ pub(crate) fn store_parts<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Part<'
     let on = i.store_drives(&found.drives);
     let mut v = vec![];
     for d in found.drives.iter().filter(|d| on.contains(&d.name)) {
-        let out = found.running.contains(&d.name).then_some("psboot was started from it");
         let mut add = |dev: String, name: String, kind: &str, size| {
             if let Some(fs) = fs(kind) {
+                let out = found.home.contains(&dev).then_some("psboot was started from it");
                 v.push(Part { drive: d, dev, name, fs, size, out });
             }
         };
@@ -726,8 +727,13 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
 pub(crate) fn found(catalog: bool) -> Found {
     let drives = psboot_blk::drives::list();
     let running = drives.iter().filter(|d| home::started_from(&d.name)).map(|d| d.name.clone()).collect();
+    let nodes = |d: &Drive| {
+        let parts: Vec<String> = d.parts.iter().map(|p| part_node(&d.name, p.n)).collect();
+        std::iter::once(format!("/dev/{}", d.name)).chain(parts)
+    };
+    let home = drives.iter().flat_map(nodes).filter(|n| home::is(std::path::Path::new(n))).collect();
     let layouts = drives.iter().flat_map(stores_on).collect();
-    Found { catalog: if catalog { catalog_now() } else { None }, drives, running, layouts }
+    Found { catalog: if catalog { catalog_now() } else { None }, drives, running, home, layouts }
 }
 
 #[cfg(feature = "net")]

@@ -167,6 +167,7 @@ pub(crate) fn found(cat: Option<&str>) -> Found {
             drive("vda", 8 << 30, false, "", &[]),
         ],
         running: vec!["sdc".into()],
+        home: vec!["/dev/sdc1".into()],
         layouts: vec![stored("sdb", &d('a'), Some(&catalog_json('b'))), stored("sdb", &d('e'), None)],
         catalog: cat.map(|c| Ok(c.as_bytes().to_vec())),
     }
@@ -473,8 +474,8 @@ fn where_images_are_saved() {
         ("CAM on sde", "/dev/sde", "FAT, 8 GB"),
     ];
     assert_eq!(got, want.map(|(a, b, c)| (a.to_string(), b, c.to_string())));
-    // The drive psboot was started from: said why, and none other left, said so.
-    let f = Found { running: vec!["sdb".into()], drives: found(None).drives[2..4].to_vec(), ..found(None) };
+    // The partition psboot was started from: said why, and none other left, said so.
+    let f = Found { home: vec!["/dev/sdb1".into()], drives: found(None).drives[2..4].to_vec(), ..found(None) };
     assert_eq!(store_parts(&f, &i)[0].out, Some("psboot was started from it"));
     let mut k = Keys::default();
     assert_eq!(download(&mut k, &i, &f, "x", "x", false), None);
@@ -624,8 +625,8 @@ mod try_linux {
         flow(&mut k, Some(&i), &looks(vec![found(Some(&cat))]), &mut boot);
         assert!(*i.cancelled.lock().unwrap());
         k.saw(&["watch Making bazzite ready to try on STORE on sdb: Stop the download", "confirm Stop the download?"]);
-        // A store on the drive psboot was started from is not made ready there.
-        let f = Found { running: vec!["sdb".into()], ..found(None) };
+        // A store on the partition psboot was started from is not made ready there.
+        let f = Found { home: vec!["/dev/sdb1".into()], ..found(None) };
         assert!(!offers(&f, Some(&i)).iter().any(|o| matches!(o, Offer::Make { .. })));
     }
 }
