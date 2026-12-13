@@ -1,10 +1,13 @@
 #!/bin/sh
 # Usage: uefi/build.sh <out> [x86_64|aarch64]
 #   UBOOT=<U-Boot tree, used as it is>, SHIM=<a machine's crate in place of pc/, with its u-boot.config>
-#   KEPT=<directory: its u-boot.bin is used, else it gets the one built here; one for each u-boot.rev, patch and config>
+#   KEPT=<directory: its <target> is used, else it gets the one built here; one for each source, patch and config>
+#   In place of psboot's U-Boot: UBOOT_REPO=<git URL>, UBOOT_REV=<commit>, UBOOT_PATCH=<file, or empty for none>,
+#   UBOOT_DEFCONFIG=<name: the tree's configs/<name>_defconfig>, UBOOT_CONFIG=<file: lines added to it, in a copy>,
+#   UBOOT_TARGET=<make target, the file the shim or (aarch64) <out> is> (default u-boot.bin)
 set -eu
 out=$(realpath "$1")
-cfg=psboot cross= bin=u-boot.bin
+cfg=psboot cross= bin=${UBOOT_TARGET:-u-boot.bin}
 case "${2:-x86_64}" in
 aarch64) cfg=psboot_arm64 ;;
 esac
@@ -25,12 +28,20 @@ script() {
 if [ -z "${UBOOT:-}" ]; then
     UBOOT=$work/u-boot
     git init -q "$UBOOT"
-    git -C "$UBOOT" fetch -q --depth 1 https://github.com/u-boot/u-boot "$(cat "$here/u-boot.rev")"
+    git -C "$UBOOT" fetch -q --depth 1 "${UBOOT_REPO:-https://github.com/u-boot/u-boot}" "${UBOOT_REV:-$(cat "$here/u-boot.rev")}"
     git -C "$UBOOT" checkout -q FETCH_HEAD
-    git -C "$UBOOT" apply "$here/u-boot.patch"
-    cp "$here/${cfg}_defconfig" "$UBOOT/configs/"
+    patch=${UBOOT_PATCH-$here/u-boot.patch}
+    [ -z "${UBOOT_PATCH:-}" ] || patch=$(realpath "$UBOOT_PATCH")
+    [ -z "$patch" ] || git -C "$UBOOT" apply "$patch"
+    # A new file, not one of the tree's: U-Boot's version says -dirty for a changed one.
+    if [ -n "${UBOOT_DEFCONFIG:-}" ]; then
+        cp "$UBOOT/configs/${UBOOT_DEFCONFIG}_defconfig" "$UBOOT/configs/${cfg}_defconfig"
+    else
+        cp "$here/${cfg}_defconfig" "$UBOOT/configs/"
+    fi
     [ "$cfg" != psboot ] || { script BOOTCOMMAND bootcmd.cmd && script PREBOOT preboot.cmd; } >> "$UBOOT/configs/${cfg}_defconfig"
     [ ! -f "${SHIM:-}/u-boot.config" ] || cat "$SHIM/u-boot.config" >> "$UBOOT/configs/${cfg}_defconfig"
+    [ -z "${UBOOT_CONFIG:-}" ] || cat "$UBOOT_CONFIG" >> "$UBOOT/configs/${cfg}_defconfig"
     make -s -C "$UBOOT" ${cross:+CROSS_COMPILE=$cross} "${cfg}_defconfig"
     make -s -C "$UBOOT" ${cross:+CROSS_COMPILE=$cross} -j"$(nproc)" "$bin"
     [ -z "${KEPT:-}" ] || { mkdir -p "$KEPT" && cp "$UBOOT/$bin" "$KEPT/"; }
@@ -39,7 +50,7 @@ if [ "$cfg" != psboot ]; then
     cp "$UBOOT/$bin" "$out"
     exit
 fi
-UBOOT_BIN=$(realpath "$UBOOT/u-boot.bin") cargo build -q --release --locked --target x86_64-unknown-none \
+UBOOT_BIN=$(realpath "$UBOOT/$bin") cargo build -q --release --locked --target x86_64-unknown-none \
     --manifest-path "${SHIM:-$here/pc}/Cargo.toml" --target-dir "$work/target"
 cd "$work"
 ld -T "$here/shim.ld" -static -z noexecstack --no-warn-rwx-segments --gc-sections -u _start \
