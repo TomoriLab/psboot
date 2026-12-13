@@ -29,8 +29,8 @@ DeviceTree alone. An entry's `$name`s, which GRUB fills in and systemd-boot keep
 ## Files
 
 The [nightly release](https://github.com/psboot-dev/psboot/releases/tag/nightly) (their sha256s in `SHA256SUMS`) and
-`ghcr.io/psboot-dev/psboot:latest`, also tagged with the commit's first 12 digits (`podman artifact pull`), hold, for
-x86_64 and arm64, unsigned:
+`ghcr.io/psboot-dev/psboot:latest`, also tagged with the commit's first 12 digits (`podman artifact pull`; a pull
+request's from this repository: its head commit's, and `pr-<n>`), hold, for x86_64 and arm64, unsigned:
 
 | File | |
 |---|---|
@@ -40,6 +40,7 @@ x86_64 and arm64, unsigned:
 | `psboot-<arch>-minimal.efi`, `-minimal.initrd` | disks, USB, input and file systems only |
 | `psboot-<arch>-<name>.psb` | plugins (below) |
 | `psbootctl-<arch>` | installs and manages psboot from Linux (below); each `.efi` has it too |
+| `psboot-build-<arch>`, `psboot-stub-<arch>.efi` | static psboot-build and the UKIs' stub, for platform repositories (ghcr.io only) |
 
 ## Install
 

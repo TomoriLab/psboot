@@ -111,6 +111,10 @@ jobs:
           export BUILD
           HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh x86_64 work/psboot-kernel work/psboot
           cargo build -q --locked --release --manifest-path tests/driver/Cargo.toml --target x86_64-unknown-uefi
+          # What platform repositories take besides the release's files (the push job's).
+          mkdir -p work/platform
+          cp target/x86_64-unknown-linux-musl/release/psboot-build work/platform/psboot-build-x86_64
+          cp stub/target/x86_64-unknown-uefi/release/psboot-stub.efi work/platform/psboot-stub-x86_64.efi
           # A tar keeps the files' modes.
           tar -cf build.tar target/x86_64-unknown-linux-musl/release/psboot plugins/target/x86_64-unknown-linux-gnu/release/*.so \
             winpe/target/x86_64-pc-windows-msvc/release/psboot-winpe.exe stub/target/x86_64-unknown-uefi/release/psboot-stub.efi \
@@ -126,6 +130,11 @@ jobs:
           name: psboot-x86_64
           path: work/psboot
           compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: platform-x86_64
+          path: work/platform
+          retention-days: 1
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
         with:
@@ -274,6 +283,9 @@ jobs:
           BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=nightly.%cd-g%h)"
           export BUILD
           HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh aarch64 work/psboot-kernel work/psboot
+          mkdir -p work/platform
+          cp target/aarch64-unknown-linux-musl/release/psboot-build work/platform/psboot-build-aarch64
+          cp stub/target/aarch64-unknown-uefi/release/psboot-stub.efi work/platform/psboot-stub-aarch64.efi
       - name: psboot boots entries (Fedora's zboot kernel) through its menu, UKIs from an ESP; started by UEFI; PC, board, board through U-Boot
         run: |
           OVMF=/usr/share/AAVMF/AAVMF_CODE.fd PSBOOT_OUT=work/psboot UBOOT_SHIM=work/uboot-shim \
@@ -289,6 +301,11 @@ jobs:
           name: psboot-aarch64
           path: work/psboot
           compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: platform-aarch64
+          path: work/platform
+          retention-days: 1
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
         with:
@@ -348,11 +365,13 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
-  # ghcr.io/<owner>/psboot:latest and :<commit, 12 digits> on main: psboot-<arch>.efi, .linux, .initrd, the minimal
-  # ones and the plugins. Not the release's archives: a pull brings every file.
+  # ghcr.io/<owner>/psboot:<commit, 12 digits>, latest on main, pr-<n> for a pull request from this repository:
+  # psboot-<arch>.efi, .linux, .initrd, the minimal ones, the plugins and psbootctl-<arch>, and for platform
+  # repositories, which pin a commit, psboot-build-<arch> (static) and psboot-stub-<arch>.efi. Not the release's
+  # archives: a pull brings every file.
   push:
     needs: [crates, qemu, qemu-arm]
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -364,14 +383,25 @@ jobs:
           pattern: psboot-*64
           merge-multiple: true
           path: psboot
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: platform-*64
+          merge-multiple: true
+          path: psboot
       - env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
+          PR: ${{ github.event.number }}
+          # A pull request's run is of its merge, tagged with the commit pinned: its head.
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           echo "$TOKEN" | sudo podman login ghcr.io -u "$ACTOR" --password-stdin
           rm -f psboot/*.zip
           ls -l psboot
-          for tag in latest "${GITHUB_SHA::12}"; do
+          tags="${COMMIT::12}"
+          [ "$GITHUB_REF_NAME" != main ] || tags+=" latest"
+          [ "$GITHUB_EVENT_NAME" != pull_request ] || tags+=" pr-$PR"
+          for tag in $tags; do
             image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/psboot:$tag"
             sudo podman artifact add "$image" psboot/*
             sudo podman artifact push "$image"
