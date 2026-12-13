@@ -917,6 +917,9 @@ version = "0.1.0"
 dependencies = [
  "png",
  "psboot-core",
+ "psboot-images",
+ "psboot-install",
+ "psboot-registry",
  "serde_json",
 ]
 

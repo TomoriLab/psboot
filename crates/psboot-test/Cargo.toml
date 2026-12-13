@@ -7,7 +7,14 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# live-store: psboot-install's store --live against the tests' registry, with all it builds (TLS among it).
+live = ["dep:psboot-install", "dep:psboot-registry"]
+
 [dependencies]
 png = "0.18"
 psboot-core.workspace = true
+psboot-images.workspace = true
+psboot-install = { path = "../psboot-install", optional = true, features = ["test-hooks"] }
+psboot-registry = { workspace = true, optional = true }
 serde_json.workspace = true

@@ -1,6 +1,9 @@
-//! Helpers for tests/qemu.sh: `cpio`, `said`, `serial-keys`, `qemu-shots`, `qemu-logo`.
+//! Helpers for tests/qemu.sh: `cpio`, `said`, `serial-keys`, `qemu-shots`, `qemu-logo`, `live-modules`, and with
+//! the live feature `live-store`.
 
 mod cpio;
+#[cfg(feature = "live")]
+mod live;
 mod qmp;
 mod shots;
 
@@ -23,9 +26,19 @@ fn main() -> ExitCode {
             shots::run(qmp, serial, out, keys.first().copied())
         }
         ["qemu-logo", qmp, serial, out] => shots::logo(qmp, serial, out),
+        // The modules live files take, where the kernel has them as modules.
+        ["live-modules"] => {
+            psboot_images::live::WANTED.iter().for_each(|m| println!("{m}"));
+            Ok(())
+        }
+        #[cfg(feature = "live")]
+        ["live-store", top, image, digest, ref split @ ..] if split.len() < 2 => {
+            live::store(top, image, digest, split.first().copied())
+        }
         _ => Err("usage: psboot-test cpio < list | said <serial log> | qemu-shots <qmp socket> <serial log> <out> \
                   [<key>,...] | qemu-logo <qmp socket> <serial log> <out> | serial-keys <socket> <keys> \
-                  [<text> <keys>]..."
+                  [<text> <keys>]... | live-modules | live-store <dir> <image> <digest> [<most bytes a squashfs \
+                  file has>] (the live feature)"
             .into()),
     };
     match r {
