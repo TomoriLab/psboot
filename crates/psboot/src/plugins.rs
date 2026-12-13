@@ -598,7 +598,8 @@ fn own_or(path: &str) -> Result<PathBuf, String> {
     if !path.is_empty() {
         return Ok(path.into());
     }
-    let none = "psboot does not know the file it was started from: no stub said (StubImageIdentifier)";
+    let none = "psboot does not know the file it was started from: no stub named it (StubImageIdentifier), as \
+                psboot-stub does not over the network or on a disk without partitions";
     let (spec, file) = home::image().ok_or(none)?;
     let dev = disk::node(&spec).ok_or_else(|| format!("{spec}, which psboot was started from: not found"))?;
     let own = Path::new(&mount(&dev.display().to_string())?).join(&file);

@@ -98,7 +98,8 @@ fn place_in(kernel: &str, vars: &Path) -> Option<(String, PathBuf)> {
 
 /// The file psboot was started from: the file system as psboot.root= names it, and the path on it. As the stub
 /// said: StubImageIdentifier on StubDevicePartUUID or StubDevicePartMBR; none where no stub said (psboot's kernel
-/// started without UEFI, or over the network).
+/// started without UEFI, or over the network), and from a file system on no partition (a whole-disk FAT), which
+/// the stub names nothing on: no PARTUUID names it.
 pub fn image() -> Option<(String, PathBuf)> {
     crate::efivarfs();
     image_in(Path::new(crate::text(crate::EFIVARS)))
