@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cmp::Ordering;
+use psboot_images::bootc;
 use psboot_plugin::{self as host, Item, Picked, Place};
 use psboot_selinux as selinux;
 use psboot_squashfs::{blob, layer, squashfs};
@@ -124,7 +124,7 @@ impl layer::Keep for Kept {
                 MODULES.iter().any(|m| f.contains(m))
             };
         }
-        p.starts_with("usr/lib/bootc/kargs.d/") && p.ends_with(".toml") || selinux::wanted(p)
+        bootc::kargs_d(p) || selinux::wanted(p)
     }
 
     fn fits(&mut self, size: u64) -> Result<(), String> {
@@ -151,8 +151,7 @@ impl layer::Keep for Kept {
 impl Kept {
     /// The newest kernel version with a vmlinuz.
     fn kver(&self) -> Option<String> {
-        let v = self.files.keys().filter_map(|k| k.strip_prefix("usr/lib/modules/")?.strip_suffix("/vmlinuz"));
-        v.max_by(|a, b| version(a, b)).map(String::from)
+        bootc::kernel(self.files.keys().map(String::as_str))
     }
 
     /// The modules for the live /init, dependencies first, as paths under the kernel's modules folder.
@@ -182,81 +181,8 @@ impl Kept {
 
     /// bootc's kernel arguments: `kargs = [...]` of each kargs.d file that fits this machine.
     fn kargs(&self) -> Vec<String> {
-        let mut out = vec![];
-        for (k, v) in &self.files {
-            if !k.starts_with("usr/lib/bootc/kargs.d/") {
-                continue;
-            }
-            let t = String::from_utf8_lossy(v);
-            let arches = strings(&t, "match-architectures");
-            if arches.is_empty() || arches.iter().any(|a| a == ARCH.1) {
-                out.extend(strings(&t, "kargs"));
-            }
-        }
-        out
+        bootc::kargs(self.files.iter().map(|(k, v)| (k.as_str(), &v[..])), ARCH.1)
     }
-}
-
-/// Version order: digits by their number, so 6.10 is newer than 6.9.
-fn version(a: &str, b: &str) -> Ordering {
-    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
-    loop {
-        let number = |s: &[u8]| {
-            let n = s.iter().take_while(|c| c.is_ascii_digit()).count();
-            let zeros = s[..n].iter().take_while(|&&c| c == b'0').count();
-            (n, zeros)
-        };
-        let ((n, zn), (m, zm)) = (number(a), number(b));
-        if n > 0 && m > 0 {
-            let (x, y) = (&a[zn..n], &b[zm..m]);
-            match x.len().cmp(&y.len()).then(x.cmp(y)) {
-                Ordering::Equal => (a, b) = (&a[n..], &b[m..]),
-                o => return o,
-            }
-            continue;
-        }
-        match (a.first(), b.first()) {
-            (None, None) => return Ordering::Equal,
-            (x, y) if x != y => return x.cmp(&y),
-            _ => (a, b) = (&a[1..], &b[1..]),
-        }
-    }
-}
-
-/// The strings of the TOML array `key = [...]` in `t`: basic ones with their escapes, literal ones, comments
-/// between them.
-fn strings(t: &str, key: &str) -> Vec<String> {
-    let Some(at) = t.lines().position(|l| l.split('=').next().is_some_and(|k| k.trim() == key)) else {
-        return vec![];
-    };
-    let rest: String = t.lines().skip(at).collect::<Vec<_>>().join("\n");
-    let Some(array) = rest.split_once('=').and_then(|(_, v)| v.trim_start().strip_prefix('[')) else { return vec![] };
-    let mut c = array.chars();
-    let mut out = vec![];
-    while let Some(q) = c.next() {
-        match q {
-            ']' => break,
-            '#' => drop(c.by_ref().find(|&x| x == '\n')),
-            '"' | '\'' => {
-                let mut s = String::new();
-                loop {
-                    match c.next() {
-                        None => return out,
-                        Some(x) if x == q => break,
-                        Some('\\') if q == '"' => s.extend(c.next().map(|e| match e {
-                            'n' => '\n',
-                            't' => '\t',
-                            e => e,
-                        })),
-                        Some(x) => s.push(x),
-                    }
-                }
-                out.push(s);
-            }
-            _ => {}
-        }
-    }
-    out
 }
 
 /// A cpio (newc) header and name, padded; an error for a size newc cannot hold.
@@ -410,17 +336,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kargs() {
-        let t = "match-architectures = [\"x86_64\", \"aarch64\"]\nkargs = [\n  \"a=1\",\n  \"b\"\n]\n";
-        assert_eq!(strings(t, "kargs"), ["a=1", "b"]);
-        assert_eq!(strings(t, "match-architectures"), ["x86_64", "aarch64"]);
-        assert!(strings(t, "x").is_empty());
-        let t = "kargs = [\"ip=[2001:db8::1]::[2001:db8::fe]\", # ]\n 'a=\\b', \"q=\\\"x y\\\"\"]\nother = [\"o\"]\n";
-        assert_eq!(strings(t, "kargs"), ["ip=[2001:db8::1]::[2001:db8::fe]", "a=\\b", "q=\"x y\""]);
-        assert!(
-            strings("kargs = [\"a\", \"unfinished", "kargs") == ["a"]
-                && strings("kargs = 1\nother = [\"o\"]", "kargs").is_empty()
-        );
+    fn kept() {
         let mut k = Kept::default();
         k.files.insert("usr/lib/modules/6.1/vmlinuz".into(), vec![]);
         k.files.insert("usr/lib/modules/6.9/vmlinuz".into(), vec![]);
@@ -428,11 +344,6 @@ mod tests {
         k.files.insert("usr/lib/modules/6.10/vmlinuz".into(), vec![]);
         assert_eq!(k.kver().unwrap(), "6.10");
         k.files.remove("usr/lib/modules/6.10/vmlinuz");
-        for (older, newer) in [("6.9.12-200.fc40", "6.10.3-100.fc40"), ("6.9.4-9.x", "6.9.4-10.x"), ("6.9", "6.9.1")] {
-            assert_eq!(version(older, newer), Ordering::Less, "{older} {newer}");
-            assert_eq!(version(newer, older), Ordering::Greater, "{older} {newer}");
-        }
-        assert_eq!(version("6.09", "6.9"), Ordering::Equal);
         let dep = "kernel/fs/squashfs/squashfs.ko.xz: kernel/lib/lz4/lz4_decompress.ko.xz\nkernel/lib/lz4/lz4_decompress.ko.xz:\nkernel/fs/overlayfs/overlay.ko.xz:\nkernel/fs/ext4/ext4.ko.xz: kernel/fs/jbd2/jbd2.ko.xz\n";
         k.files.insert("usr/lib/modules/6.9/modules.dep".into(), dep.into());
         assert_eq!(
