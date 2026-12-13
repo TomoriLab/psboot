@@ -1,6 +1,6 @@
 //! A platform whose only target is `target=free` ([`crate::free`]), for psboot-install: the catalog's list and its
 //! names from the config a platform's build puts in psboot's initramfs ([`psboot_images::installer::CONF`]). No
-//! boot files, no Wi-Fi handed over, no drives or steps for the method.
+//! boot files, no Wi-Fi handed over, no drives or steps for the method, no progress page.
 use crate::Res;
 use crate::free::Free;
 use crate::platform::{Drive, Names, Platform};
@@ -84,6 +84,11 @@ impl Platform for Generic {
         }
     }
 
+    /// None: psboot's Install Linux… shows the log and cancels the install itself.
+    fn progress_page(&self) -> bool {
+        false
+    }
+
     /// psboot's Install Linux…, or psboot-install auto, runs it.
     fn retry(&self) -> &'static str {
         "install again to retry"
@@ -112,5 +117,6 @@ mod tests {
         let step = |s: &[&str]| GENERIC.step(&s.iter().map(|w| w.to_string()).collect::<Vec<_>>());
         assert_eq!(step(&["devices", "/dev/nvme0n1p5"]), Ok(()));
         assert_eq!(step(&["esp"]), Err("unknown step: esp".into()));
+        assert!(!GENERIC.progress_page());
     }
 }

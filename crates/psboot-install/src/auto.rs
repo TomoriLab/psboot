@@ -75,7 +75,10 @@ pub fn run(root: &str) -> Res {
         dest.find(image, &r)?;
     }
     r.look_in_stores(image, &dest.parts())?;
-    let _ = fs::write(FROM, r.stored.image_from(image));
+    let page = platform().progress_page();
+    if page {
+        let _ = fs::write(FROM, r.stored.image_from(image));
+    }
     // Read when the loader started Linux: newer than time= from when its page wrote the settings.
     let time = fs::read_to_string(Path::new("/").join(names().time)).ok().map(|t| t.trim().to_string());
     let later = |t: &&str| t.parse().is_ok_and(|t: u64| now() < t);
@@ -94,9 +97,8 @@ pub fn run(root: &str) -> Res {
         let check =
             format!("check the Wi-Fi{} or plug in the ethernet cable", ssid.map_or(String::new(), |s| format!(" {s}")));
         if missing.is_empty() {
-            log(&format!(
-                "no network ({check} for the progress page): none needed, the image and the runtime are in image stores"
-            ));
+            let page = if page { format!(" ({check} for the progress page)") } else { String::new() };
+            log(&format!("no network{page}: none needed, the image and the runtime are in image stores"));
             return finish(dest.as_mut(), image, dry, &r);
         }
         offline(&format!(
@@ -108,13 +110,14 @@ pub fn run(root: &str) -> Res {
     let addr = fs::read_to_string(ADDR).ok();
     log(&format!("network on {up}: {}", addr.as_deref().unwrap_or("?")));
     // Its own process: the log stays there when the install fails.
-    if Command::new(me())
-        .arg("serve-log")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+    if page
+        && Command::new(me())
+            .arg("serve-log")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
     {
         let url = format!("http://{}:{PORT}/", addr.as_deref().unwrap_or("?"));
         log(&format!("progress: {url}"));

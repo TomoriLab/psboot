@@ -55,6 +55,11 @@ pub trait Platform: Sync {
     fn drive(&self, target: &str) -> Res<Drive>;
     /// A step the method asks for, run as the runtime's METHOD_PLATFORM ([`crate::runtime::PLATFORM`]).
     fn step(&self, step: &[String]) -> Res;
+    /// Whether `auto` serves its progress page (`serve-log`, its own process, which stays after it): by default, for a
+    /// loader whose screen shows the page's address and not the log.
+    fn progress_page(&self) -> bool {
+        true
+    }
     /// After a failed install, how to try again: a loader's install, by default, which starts with the loader.
     fn retry(&self) -> &'static str {
         "start the loader again to retry"
