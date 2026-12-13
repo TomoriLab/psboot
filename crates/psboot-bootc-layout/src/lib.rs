@@ -13,6 +13,23 @@ fn arg<'a>(args: &[&'a str], key: &str) -> Option<&'a str> {
     args.iter().find_map(|a| a.strip_prefix(key))
 }
 
+/// An entry of the composefs backend.
+pub fn composefs(args: &[impl AsRef<str>]) -> bool {
+    args.iter().any(|a| a.as_ref().starts_with("composefs=") || a.as_ref().starts_with("composefs.digest="))
+}
+
+/// The entry's /var, relative to the root: its stateroot's, which `ostree=/ostree/boot.<n>/<stateroot>/…` names,
+/// or composefs' state.
+pub fn var(args: &[impl AsRef<str>]) -> Option<PathBuf> {
+    match args.iter().find_map(|a| a.as_ref().strip_prefix("ostree=")) {
+        Some(tree) => {
+            let stateroot = tree.strip_prefix("/ostree/boot.")?.split('/').nth(1)?;
+            Some(Path::new("ostree/deploy").join(stateroot).join("var"))
+        }
+        None => composefs(args).then(|| "state/os/default/var".into()),
+    }
+}
+
 impl Layout for Bootc {
     fn id(&self, root: &Path, args: &[&str]) -> Option<String> {
         let deployment = arg(args, "ostree=")
@@ -52,6 +69,22 @@ mod tests {
         fs::create_dir_all(d.join("ostree/deploy/fedora/deploy/abc.0")).unwrap();
         assert_eq!(Bootc.trees(&d), [d.join("ostree/deploy/fedora/deploy/abc.0")]);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn vars() {
+        let ostree = ["root=LABEL=x", "ostree=/ostree/boot.1/fedora/abc/0", "rw"];
+        assert_eq!(var(&ostree), Some("ostree/deploy/fedora/var".into()));
+        assert_eq!(var(&["ostree=/ostree/boot.0/default"]), Some("ostree/deploy/default/var".into()));
+        for cfs in [&["rw", "composefs=fed"][..], &["composefs.digest=v1-sha512-12:fed"]] {
+            assert!(super::composefs(cfs));
+            assert_eq!(var(cfs), Some("state/os/default/var".into()));
+        }
+        assert!(!super::composefs(&ostree));
+        for none in [&["root=/dev/sda2"][..], &["ostree=/ostree/boot.1"], &["ostree=/sysroot/x/y", "composefs=fed"]] {
+            assert_eq!(var(none), None, "{none:?}");
+        }
+        assert_eq!(var(&[String::from("composefs=fed")]), Some("state/os/default/var".into()));
     }
 
     #[test]
