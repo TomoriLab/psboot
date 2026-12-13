@@ -436,3 +436,148 @@ fn not_added_to_a_table_that_changed() {
     assert_eq!(fs::read(&img).unwrap(), before);
     let _ = fs::remove_file(&img);
 }
+/// A loop device with partitions (losetup -P) on a disk image, detached again; anything mounted from it unmounted.
+struct Loop {
+    dev: String,
+    mounted: Vec<PathBuf>,
+}
+
+impl Loop {
+    /// None, said why, when this is not root or there are no loop devices.
+    fn new(img: &Path, sector: u64) -> Option<Loop> {
+        if unsafe { libc::geteuid() } != 0 || !Path::new("/dev/loop-control").exists() {
+            eprintln!("skipped: it needs root and loop devices (/dev/loop-control)");
+            return None;
+        }
+        let b = sector.to_string();
+        let o = Command::new("losetup").args(["-f", "--show", "-P", "-b", &b]).arg(img).output().unwrap();
+        assert!(o.status.success(), "losetup: {}", String::from_utf8_lossy(&o.stderr));
+        let dev = String::from_utf8(o.stdout).unwrap().trim().to_string();
+        // Some kernels attach it without its partitions: partx adds those the kernel lacks (BLKPG).
+        assert!(Command::new("partx").args(["-u", &dev]).status().unwrap().success());
+        Some(Loop { dev, mounted: vec![] })
+    }
+
+    fn part(&self, n: u32) -> String {
+        format!("{}p{n}", self.dev)
+    }
+
+    fn mount(&mut self, n: u32) {
+        let dir = std::env::temp_dir().join(format!("psboot-install-loop-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let st = Command::new("mount").arg(self.part(n)).arg(&dir).status().unwrap();
+        assert!(st.success(), "mount {}", self.part(n));
+        self.mounted.push(dir);
+    }
+
+    fn umount(&mut self) {
+        for dir in self.mounted.drain(..) {
+            let _ = Command::new("umount").arg(&dir).status();
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        fs::read(&self.dev).unwrap()
+    }
+
+    /// The kernel's partitions of it are its table's, each with its node: no reboot, no BLKRRPART.
+    fn kernel_has_the_table(&self, sector: u64) {
+        let (_, table) = gpt::both(&File::open(&self.dev).unwrap(), sector).unwrap();
+        let name = self.dev.trim_start_matches("/dev/");
+        let sys = Path::new("/sys/block").join(name);
+        let read = |p: &Path| fs::read_to_string(p).unwrap().trim().parse::<u64>().unwrap();
+        for e in &table {
+            let part = sys.join(format!("{name}p{}", e.n));
+            let (start, size) = (read(&part.join("start")), read(&part.join("size")));
+            let want = (e.first_lba * sector / 512, (e.last_lba + 1 - e.first_lba) * sector / 512);
+            assert_eq!((start, size), want, "{} in the kernel", self.part(e.n));
+            assert!(Path::new(&self.part(e.n)).exists(), "no {}", self.part(e.n));
+        }
+        let kernel = fs::read_dir(&sys)
+            .unwrap()
+            .flatten()
+            .filter(|d| d.file_name().to_string_lossy().starts_with(&format!("{name}p")))
+            .count();
+        assert_eq!(kernel, table.len(), "the kernel has partitions the table does not");
+    }
+
+    /// sfdisk, sgdisk and fdisk, which read its sector size from it, find nothing wrong.
+    fn verified(&self) {
+        let dev = Path::new(&self.dev);
+        let out = tool("sfdisk", &["-V"], dev, "");
+        assert!(out.contains("No errors detected."), "{out}");
+        let out = tool("fdisk", &[], dev, "v\nq\n");
+        assert!(out.contains("No errors detected."), "{out}");
+        if let Ok(o) = Command::new("sgdisk").arg("-v").arg(dev).output() {
+            let out = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(out.contains("No problems found."), "{out}");
+        }
+    }
+}
+
+impl Drop for Loop {
+    fn drop(&mut self) {
+        self.umount();
+        let _ = Command::new("losetup").args(["-d", &self.dev]).status();
+    }
+}
+
+/// On a loop device with a Mac's table, 4096-byte sectors: a root added before the recovery, then one after it, the
+/// kernel's partitions renumbered with them; refused, the disk byte for byte as it was and the kernel's partitions
+/// too, while a partition that would move is mounted; the first removed, the others moved down in the kernel too.
+#[test]
+#[ignore = "needs root and losetup"]
+fn the_kernel_keeps_the_table_on_a_loop_device() {
+    let (img, _f, _) = mac("loop", 256 * MIB);
+    let Some(mut l) = Loop::new(&img, 4096) else { return };
+    let size = fs::metadata(&img).unwrap().len();
+    l.kernel_has_the_table(4096);
+    // A file system on the recovery, to mount.
+    tool("mkfs.ext4", &["-q", "-F"], Path::new(&l.part(5)), "");
+    let add_one = |l: &Loop, label: &str, bytes: Option<u64>| {
+        let f = File::open(&l.dev).unwrap();
+        let (was, e, _) = plan(&f, 4096, bytes, label).unwrap();
+        (super::put(&l.dev, 4096, size, &was, &e), e)
+    };
+    // The recovery, which would move, mounted: refused.
+    l.mount(5);
+    let before = l.bytes();
+    let (r, _) = add_one(&l, "fedora", Some(64 * MIB));
+    let e = r.unwrap_err();
+    assert!(e.contains(&format!("{} is in use", l.part(5))), "{e}");
+    assert_eq!(l.bytes(), before);
+    l.kernel_has_the_table(4096);
+    l.umount();
+    // Added: the recovery is partition 6, in the table and in the kernel.
+    let (r, a) = add_one(&l, "fedora", Some(64 * MIB));
+    r.unwrap();
+    assert_eq!(a.n, 5);
+    l.kernel_has_the_table(4096);
+    l.verified();
+    // And a second, after it.
+    let (r, b) = add_one(&l, "bazzite", Some(32 * MIB));
+    r.unwrap();
+    assert_eq!((b.n, b.first_lba), (6, a.last_lba + 1));
+    l.kernel_has_the_table(4096);
+    l.verified();
+    // Removing the first while the recovery, which would move down, is mounted, or the first itself: refused.
+    tool("mkfs.ext4", &["-q", "-F"], Path::new(&l.part(5)), "");
+    for n in [7, 5] {
+        l.mount(n);
+        let before = l.bytes();
+        let e = remove(&l.dev, 5, None, true).unwrap_err();
+        assert!(e.contains(&format!("{} is in use", l.part(n))), "{e}");
+        assert_eq!(l.bytes(), before);
+        l.kernel_has_the_table(4096);
+        l.umount();
+    }
+    remove(&l.dev, 5, Some("psboot:fedora"), true).unwrap();
+    l.kernel_has_the_table(4096);
+    l.verified();
+    let names: Vec<String> =
+        gpt::both(&File::open(&l.dev).unwrap(), 4096).unwrap().1.into_iter().map(|e| e.name).collect();
+    assert_eq!(names[4..], ["psboot:bazzite", "RecoveryOSContainer"]);
+    drop(l);
+    let _ = fs::remove_file(&img);
+}
