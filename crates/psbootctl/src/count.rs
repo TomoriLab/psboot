@@ -202,7 +202,7 @@ mod tests {
         t
     }
 
-    // The fixtures and answers of ps5boot's count.rs (psboot-ps5 4a7892c): counted_arg, blessed, health_checks.
+    // The fixtures and answers of psboot-ps5's count.rs as of 4a7892c: counted_arg, blessed, health_checks.
 
     #[test]
     fn counted_arg() {
@@ -255,7 +255,7 @@ mod tests {
         fs::remove_dir_all(&t).unwrap();
     }
 
-    // systemd-bless-boot's bad and status, which ps5boot has not.
+    // systemd-bless-boot's bad and status, which the psboot-ps5 command has not.
 
     #[test]
     fn bad_and_status() {
