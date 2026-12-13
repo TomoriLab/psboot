@@ -1,5 +1,5 @@
 #!/bin/bash
-# The page in <out>: web/, unkernel's SDK, psboot's stage 1, the stage that
+# The site in <out>: home.html as its index, and in try/ the page with web/, unkernel's SDK, psboot's stage 1, the stage that
 # unpacks container images (pull.cpio), network entries for unkernel's
 # distros (from its release), and the sample disks in samples.json: Alpine
 # for arm64 with its own kernel (alpine-arm64.sh). Run `npm ci` in web/ first.
@@ -11,7 +11,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PSBOOT="$(realpath "$1")"
-OUT="$(realpath -m "$2")"
+SITE="$(realpath -m "$2")"
+OUT="$SITE/try"
 REGISTRY_PROXY="${REGISTRY_PROXY:-$(cat "$HERE/registry-proxy/url")}"
 if [ -n "${GITHUB_REPOSITORY:-}" ]; then
     SOURCE="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY"
@@ -86,4 +87,6 @@ bash "$HERE/alpine-arm64.sh" "$W/arm64"
 gpt "$W/arm64/root.ext4" "$S/alpine-arm64.img" alpine-arm64 B921B045-1DF0-41C3-AF44-4C6F280D3FAE
 
 echo '["samples/alpine-arm64.img"]' > "$OUT/samples.json"
-ls -lR "$OUT"
+cp "$HERE/home.html" "$SITE/index.html"
+cp "$HERE/logo.svg" "$HERE/psboot-log.woff2" "$SITE/"
+ls -lR "$SITE"

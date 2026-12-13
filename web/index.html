@@ -13,6 +13,7 @@
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
   main { max-width: 1040px; margin: 0 auto; padding: 16px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
+  h1 small { font-weight: normal; color: var(--dim); }
   p { margin: 0 0 12px; color: var(--dim); }
   form { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 12px; }
   input { font: inherit; max-width: 100%; }
@@ -29,9 +30,9 @@
 </head>
 <body>
 <main>
-  <h1>psboot</h1>
+  <h1>psboot <small>in a browser</small></h1>
   <p>psboot in <a href="https://github.com/pithings/unkernel">unkernel</a>, Linux compiled to WebAssembly: it finds the boot entries on the disks and the network, shows its menu and boots the one picked, all in this tab. A container image with a kernel (a bootc image for arm64) is pulled onto a disk kept in this browser and boots on unkernel's kernel.
-    <a id="source">Source</a></p>
+    <a href="../">psboot.dev</a> <a id="source">Source</a></p>
   <form id="form">
     <label><input type="checkbox" id="samples" checked> Sample disks</label>
     <label>Disk images from this computer <input type="file" id="files" multiple></label>

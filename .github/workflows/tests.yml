@@ -355,7 +355,7 @@ jobs:
           bash web/build.sh target/aarch64-unknown-linux-musl/release/psboot site
       - name: The arm64 Alpine sample boots to a login prompt
         run: |
-          cp site/samples/alpine-arm64.img "$RUNNER_TEMP/alpine-arm64.img"
+          cp site/try/samples/alpine-arm64.img "$RUNNER_TEMP/alpine-arm64.img"
           node web/login.mjs target/aarch64-unknown-linux-musl/release/psboot "$RUNNER_TEMP/alpine-arm64.img" 5
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: github.event_name == 'push'

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>psboot</title>
+<meta name="description" content="psboot, a Pluggable Substrate Bootloader: a Linux kernel and initramfs that finds the systems on every disk, shows a menu and boots the one picked.">
+<link rel="icon" href="logo.svg">
+<link rel="preload" href="psboot-log.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  @font-face { font-family: "psboot log"; src: url("psboot-log.woff2") format("woff2"); font-display: block; }
+  :root {
+    --top: #3a3f47; --bottom: #16181c; --raised: #262a31; --line: #3a3f47;
+    --text: #eceef1; --dim: #9aa0a6; --amber: #fbbf24; --amber-deep: #d97706; --red: #f28b82;
+    --pixel: "psboot log", ui-monospace, monospace;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bottom); }
+  body { margin: 0; color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: linear-gradient(var(--top), var(--bottom) 640px) no-repeat, var(--bottom); }
+  main { max-width: 1000px; margin: 0 auto; padding: 28px 20px 72px; }
+  a { color: var(--amber); text-underline-offset: 3px; }
+  a:hover { color: #fcd34d; }
+  :focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 4px; }
+  .top { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin-bottom: 28px; font-size: 15px; }
+  .top a { color: var(--dim); text-decoration: none; }
+  .top a:hover { color: var(--text); }
+  .top .home { color: var(--text); font: 18px/18px var(--pixel); margin-right: auto; }
+  h1, h2, h3 { font-family: var(--pixel); font-weight: normal; letter-spacing: 0; }
+  h1 { font-size: 54px; line-height: 54px; margin: 0 0 18px; }
+  h2 { font-size: 36px; line-height: 36px; margin: 64px 0 18px; }
+  h3 { font-size: 18px; line-height: 18px; margin: 28px 0 10px; color: var(--amber); }
+  p, li { max-width: 68ch; }
+  p { margin: 0 0 14px; }
+  .lead { font-size: 19px; line-height: 1.55; color: var(--text); }
+  .dim, p.dim { color: var(--dim); }
+  kbd { font: 18px/18px var(--pixel); color: #fff; border: 1px solid var(--line); border-bottom-width: 3px; border-radius: 6px; padding: 1px 6px; }
+  code { font: 18px/18px var(--pixel); color: #fff; }
+  pre { font: 18px/27px var(--pixel); background: var(--bottom); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 18px; margin: 0 0 16px; color: #fff; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre code { font: inherit; }
+  pre .p { color: var(--dim); user-select: none; }
+  ul, ol { padding-left: 24px; margin: 0 0 16px; }
+  li { margin-bottom: 8px; }
+  li::marker { color: var(--dim); }
+  strong { font-weight: 600; color: #fff; }
+  /* The boot screen: psboot's own, a logo with the log over it. */
+  .screen { container-type: inline-size; position: relative; aspect-ratio: 16 / 9; border-radius: 16px; overflow: hidden; margin: 0 0 36px;
+    background: radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(0,0,0,.45)), linear-gradient(var(--top), var(--bottom));
+    box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 24px 60px rgba(0,0,0,.45); }
+  .screen img { position: absolute; left: 50%; top: 38.2%; height: 25%; transform: translate(-50%, -50%); }
+  .log { position: absolute; inset: 0; margin: 0; padding: 1.25cqw 1.5cqw; font: 1.875cqw/1.875cqw var(--pixel); color: #fff;
+    background: none; border: 0; border-radius: 0; overflow: hidden; white-space: pre; text-shadow: 1px 1px 0 #000; }
+  .log .k { color: var(--dim); }
+  .log .e { color: var(--red); }
+  .log span { display: block; }
+  @media (prefers-reduced-motion: no-preference) {
+    .log span { animation: line 1ms both; animation-delay: calc(var(--i) * 140ms + 300ms); }
+    @keyframes line { from { visibility: hidden; } to { visibility: visible; } }
+  }
+  /* Steps are a sequence: their numbers are the boot order. */
+  ol.steps { list-style: none; padding: 0; counter-reset: step; }
+  ol.steps > li { counter-increment: step; position: relative; padding-left: 52px; max-width: none; margin-bottom: 28px; }
+  ol.steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 36px; height: 36px;
+    font: 18px/36px var(--pixel); text-align: center; color: var(--bottom); background: var(--amber); border-radius: 9px; }
+  ol.steps h3 { margin: 6px 0 10px; color: var(--text); }
+  .note { border-left: 3px solid var(--amber-deep); padding: 4px 0 4px 16px; color: var(--dim); }
+  footer { margin-top: 72px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--dim); font-size: 14px; }
+  footer p { max-width: none; }
+  @media (max-width: 640px) {
+    h1 { font-size: 36px; line-height: 36px; }
+    h2 { font-size: 27px; line-height: 27px; margin-top: 48px; }
+    pre { font-size: 13.5px; line-height: 20px; }
+  }
+  .menu { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 8px 0 14px; }
+  .entry { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 18px 8px 16px; border-radius: 18px;
+    text-decoration: none; color: var(--dim); text-align: center; }
+  .entry .tile { width: 104px; height: 104px; border-radius: 24px; display: grid; place-items: center; margin-bottom: 10px;
+    background: linear-gradient(#4a505a, #2a2e35); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 8px 18px rgba(0,0,0,.35); }
+  .entry svg { width: 56px; height: 56px; fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .entry .name { color: var(--text); font-weight: 600; }
+  .entry .sub { font-size: 14px; }
+  .entry:hover, .entry:focus-visible { background: rgba(255,255,255,.07); color: var(--text); outline: none; }
+  .entry:hover .tile, .entry:focus-visible .tile { box-shadow: 0 0 0 3px #fff, 0 8px 18px rgba(0,0,0,.35); }
+  .hint { font: 18px/18px var(--pixel); color: var(--dim); white-space: pre; }
+  @media (max-width: 760px) { .menu { grid-template-columns: repeat(2, 1fr); } .hint { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <nav class="top">
+    <a class="home" href="./">psboot</a>
+    <a href="https://images.psboot.dev/">Images</a>
+    <a href="https://github.com/psboot-dev/psboot/releases/tag/nightly">Downloads</a>
+    <a href="https://github.com/psboot-dev/psboot">Source</a>
+  </nav>
+
+  <div class="screen" role="img" aria-label="psboot's boot screen: its logo, with the kernel's log and psboot's over it">
+    <img src="logo.svg" alt="">
+    <pre class="log" aria-hidden="true"><span class="k" style="--i:0">[    0.000000] Linux version 7.3.8-psboot</span><span class="k" style="--i:1">[    0.402117] nvme nvme0: 16/0/0 default/read/poll queues</span><span class="k" style="--i:2">[    0.731904] usb 1-2: new high-speed USB device number 3</span><span class="k" style="--i:3">[    1.118402] iwlwifi 0000:02:00.0: loaded firmware version 89</span><span style="--i:4">psboot: /dev/nvme0n1p3: 3 entries</span><span style="--i:5">psboot: /dev/nvme1n1p2: Windows Boot Manager</span><span style="--i:6">psboot: booting Fedora Linux 45 (Workstation Edition)</span></pre>
+  </div>
+
+  <h1>psboot</h1>
+  <p class="lead">PSBoot is a Pluggable Substrate Bootloader.</p>
+  <p class="dim">A Linux kernel and a small initramfs that find the BLS entries and unified kernel images on every
+    disk (LUKS and LVM included, all read-only), show a menu, and kexec the one picked. It boots what systemd-boot
+    would, the same way: <code>loader.conf</code>, its keys, the Boot Loader Interface for <code>bootctl</code> and
+    <code>systemctl</code>. Under Secure Boot it boots only signed kernels; with a TPM it measures what it boots as
+    systemd-stub does.</p>
+  <p class="dim">Being Linux, it has Linux's drivers before your system starts: Wi-Fi, wired networks and Bluetooth
+    gamepads in the menu, NVMe where the firmware has no driver. Plugins add what a machine needs, from network boot
+    to a macOS entry on a Mac.</p>
+
+  <h2 id="start">Pick your machine</h2>
+  <div class="menu" id="menu">
+    <a class="entry" href="#pc">
+      <span class="tile"><svg viewBox="0 0 48 48"><rect x="6" y="9" width="36" height="24" rx="3"/><path d="M18 40h12M24 33v7"/></svg></span>
+      <span class="name">PC</span><span class="sub">UEFI, x86_64 or arm64</span>
+    </a>
+    <a class="entry" href="https://ps5.psboot.dev/">
+      <span class="tile"><svg viewBox="0 0 48 48"><path d="M17 6c-3 0-5 2-5 5v26c0 3 2 5 5 5h3V6zM31 6c3 0 5 2 5 5v26c0 3-2 5-5 5h-3V6z"/><path d="M14 44h20"/></svg></span>
+      <span class="name">PlayStation 5</span><span class="sub">a payload, then Linux</span>
+    </a>
+    <a class="entry" href="https://asahi.psboot.dev/">
+      <span class="tile"><svg viewBox="0 0 48 48"><rect x="10" y="10" width="28" height="20" rx="2"/><path d="M5 36h38l-3 3H8z"/></svg></span>
+      <span class="name">Apple Silicon Mac</span><span class="sub">next to macOS</span>
+    </a>
+    <a class="entry" href="try/">
+      <span class="tile"><svg viewBox="0 0 48 48"><rect x="6" y="9" width="36" height="30" rx="3"/><path d="M6 17h36"/><circle cx="11" cy="13" r=".8"/><circle cx="15" cy="13" r=".8"/></svg></span>
+      <span class="name">This browser</span><span class="sub">Linux in WebAssembly</span>
+    </a>
+  </div>
+  <p class="hint" aria-hidden="true">Arrows: choose   Enter: boot</p>
+
+  <h2 id="pc">On a PC</h2>
+  <ol class="steps">
+    <li>
+      <h3>Try it from a USB drive</h3>
+      <p class="dim">Unpack <a href="https://github.com/psboot-dev/psboot/releases/download/nightly/psboot-x86_64.zip">psboot-x86_64.zip</a>
+        (arm64: <a href="https://github.com/psboot-dev/psboot/releases/download/nightly/psboot-aarch64.zip">psboot-aarch64.zip</a>)
+        onto a FAT USB drive and start the PC from it. psboot lists the systems on the PC's disks and writes nothing
+        to them.</p>
+    </li>
+    <li>
+      <h3>Install it from Linux</h3>
+      <p class="dim">The <code>.efi</code> installs itself: it goes on the ESP as <code>EFI/psboot/psboot.efi</code>,
+        first in the firmware's boot order, with <code>psbootctl</code> to manage it.</p>
+      <pre><code><span class="p">$ </span>curl -LO https://github.com/psboot-dev/psboot/releases/download/nightly/psboot-x86_64.efi
+<span class="p">$ </span>sudo sh psboot-x86_64.efi install</code></pre>
+    </li>
+  </ol>
+  <p class="note">The release is unsigned: with Secure Boot on, enroll your own key or turn Secure Boot off. A PC
+    without UEFI starts psboot through U-Boot; the <a href="https://github.com/psboot-dev/psboot#readme">README</a>
+    has that and everything else.</p>
+
+  <h2>Systems to boot</h2>
+  <p class="dim"><a href="https://images.psboot.dev/">images.psboot.dev</a> lists bootc images (Bazzite, Bluefin,
+    Aurora, Fedora Atomic, AlmaLinux and more) built for each machine psboot runs on, with the kernel and pieces that
+    machine needs. They update as a whole and roll back from psboot's menu. An installed system moves to one with:</p>
+  <pre><code><span class="p">$ </span>sudo bootc switch &lt;image&gt;</code></pre>
+
+  <footer>
+    <p>psboot is free software under the Apache-2.0 license. Its boot log font is
+      <a href="https://terminus-font.sourceforge.net/">Terminus Font</a> (SIL OFL 1.1), and its logo's Tux is Larry
+      Ewing's, drawn in vector by Garrett LeSage.</p>
+  </footer>
+</main>
+<script>
+// The menu's keys: arrows move between the machines, Enter opens one.
+const entries = [...document.querySelectorAll("#menu .entry")];
+document.getElementById("menu").addEventListener("keydown", (e) => {
+  const i = entries.indexOf(document.activeElement);
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (i < 0 || !step) return;
+  e.preventDefault();
+  entries[(i + step + entries.length) % entries.length].focus();
+});
+</script>
+</body>
+</html>
