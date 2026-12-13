@@ -1,6 +1,6 @@
-//! tests/qemu.sh's plugin, in no release: with psboot-test.own on psboot's command line, it logs every whole disk
-//! and offers an item that boots the running psboot again, with an archive of its own after psboot's initrd whose
-//! file the runs' /init names on the serial port.
+//! tests/qemu.sh's plugin, in no release: with psboot-test.own on psboot's command line, it offers an item that
+//! logs every whole disk and boots the running psboot again, with an archive of its own after psboot's initrd whose
+//! file the runs' /init names on the serial port. Picked by psboot.entry=, there is no menu and no start hook.
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 use alloc::format;
@@ -24,12 +24,6 @@ fn asked() -> bool {
 }
 
 impl host::Plugin for Qemu {
-    fn start(&self) {
-        if asked() {
-            host::drives().iter().for_each(|d| host::log(&drive(d)));
-        }
-    }
-
     fn items(&self, place: Place) -> Vec<Item> {
         if place != Place::Entries || !asked() {
             return vec![];
@@ -39,6 +33,7 @@ impl host::Plugin for Qemu {
 
     fn picked(&self, _place: Place, id: &str) -> Picked {
         if id == ID {
+            host::drives().iter().for_each(|d| host::log(&drive(d)));
             host::log(&format!("psboot-qemu: {}", again()));
         }
         Picked::Nothing
