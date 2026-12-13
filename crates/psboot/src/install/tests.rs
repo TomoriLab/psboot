@@ -768,9 +768,12 @@ fn free_space_where_it_can_be_used() {
     d[1].parts[1].name = "psboot:bluefindx".into();
     d[1].parts[0].label = "bluefindx-2".into();
     assert_eq!(free::label("Bluefin DX", &d), "bluefindx-3");
-    assert_eq!(free::label("a-very-long-name", &d), "a-very-long-");
-    d[1].parts[1].name = "psboot:a-very-long-".into();
-    assert_eq!(free::label("a-very-long-name", &d), "a-very-lon-2");
+    assert_eq!(free::label("a-very-long-name", &d), "a-very-long");
+    assert_eq!(free::label("almalinux-base", &d), "almalinux");
+    assert_eq!(free::label("averyverylongname", &d), "averyverylon");
+    assert_eq!(free::label("-_-_-_-_-_-_-_", &d), "-_-_-_-_-_-_");
+    d[1].parts[1].name = "psboot:a-very-long".into();
+    assert_eq!(free::label("a-very-long-name", &d), "a-very-2");
     assert_eq!(free::settings("image=x\n".into(), "a", Some(64)), Ok("image=x\nlabel=a\nsize_gib=64\n".into()));
     assert!(free::settings(String::new(), "a b", None).is_err());
 }

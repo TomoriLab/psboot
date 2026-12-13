@@ -115,16 +115,28 @@ pub(crate) fn how_much(s: &mut dyn Screens, free: u64) -> Option<Option<u64>> {
     s.choose("Size of the new partition", &lines, 0).map(|n| choices[n].2)
 }
 
-/// The root's label for the image `name`: its letters, digits, - and _, 12 at most (as XFS takes), "linux" for none;
+/// `s` in `max` bytes: whole, else up to the last - or _ that leaves it so ("almalinux-base" in 12 is "almalinux"),
+/// else cut.
+fn fit(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let words = s[..=max].rfind(['-', '_']).map(|at| s[..at].trim_end_matches(['-', '_']));
+    words.filter(|w| !w.is_empty()).unwrap_or(&s[..max])
+}
+
+/// The root's label for the image `name`: its letters, digits, - and _, 12 at most (as XFS takes) in whole words
+/// where it has them, "linux" for none;
 /// with -2, -3... while a partition on a drive here has it.
 pub(crate) fn label(name: &str, drives: &[Drive]) -> String {
     let ok = |c: &char| c.is_ascii_alphanumeric() || "-_".contains(*c);
-    let base: String = name.chars().map(|c| c.to_ascii_lowercase()).filter(ok).take(12).collect();
+    let all: String = name.chars().map(|c| c.to_ascii_lowercase()).filter(ok).collect();
+    let base = fit(&all, 12).to_string();
     let base = if base.is_empty() { "linux".to_string() } else { base };
     let taken = |l: &str| drives.iter().flat_map(|d| &d.parts).any(|p| p.label == l || p.name == format!("{MARK}{l}"));
     let nth = |n: usize| match n {
         1 => base.clone(),
-        n => format!("{}-{n}", &base[..base.len().min(12 - 1 - n.to_string().len())]),
+        n => format!("{}-{n}", fit(&base, 12 - 1 - n.to_string().len())),
     };
     (1..).map(nth).find(|l| !taken(l)).unwrap_or(base.clone())
 }
