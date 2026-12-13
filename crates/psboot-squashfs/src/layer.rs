@@ -339,7 +339,7 @@ pub fn links<O: Out>(r: &mut dyn Read, w: &mut Writer<O>, later: &Later, keep: &
             let Some((d, base)) = split(w, p) else { continue };
             match first {
                 Some(n) => w.link(d, base, n)?,
-                None => first = Some(w.add(d, base, Kind::File { start: 0, size: 0, blocks: vec![] }, &e.m)?),
+                None => first = Some(w.add(d, base, Kind::File { start: 0, size: e.size, blocks: vec![] }, &e.m)?),
             }
         }
         let mut kept = None;
@@ -435,7 +435,7 @@ fn put<O: Out>(
     let Some(parent) = w.dir(dir) else { return Ok(None) };
     let (major, minor) = (octal(&e.dev[..8]) as u32, octal(&e.dev[8..]) as u32);
     let k = match e.kind {
-        b'0' | 0 | b'7' => Kind::File { start: 0, size: 0, blocks: vec![] },
+        b'0' | 0 | b'7' => Kind::File { start: 0, size: e.size, blocks: vec![] },
         b'2' => Kind::Symlink(e.link.clone()),
         b'3' => Kind::Char(squashfs::dev(major, minor)),
         b'4' => Kind::Block(squashfs::dev(major, minor)),
@@ -550,7 +550,7 @@ mod tests {
         for l in layers {
             unpack(&mut &l[..], &mut w, &mut gone, &mut Kept::default()).unwrap();
         }
-        let (out, size) = w.finish(0).unwrap();
+        let (out, size) = w.finish(0).unwrap().remove(0);
         std::fs::write(dir.join("img"), &out[..size as usize]).unwrap();
         let x = dir.join("x");
         let r = Command::new("unsquashfs").args(["-no-xattrs", "-d"]).arg(&x).arg(dir.join("img")).output().unwrap();
@@ -679,7 +679,7 @@ mod tests {
             links(&mut Tar::new(media, open()).unwrap(), &mut w, &later, &mut kept).unwrap();
         }
         assert_eq!(kept.0, ["usr/lib/modules/6.9/vmlinuz=kernel\n"]);
-        let (out, size) = w.finish(0).unwrap();
+        let (out, size) = w.finish(0).unwrap().remove(0);
         std::fs::write(dir.join("img"), &out[..size as usize]).unwrap();
         let x = dir.join(format!("x-{low}"));
         let r = Command::new("unsquashfs").args(["-no-xattrs", "-d"]).arg(&x).arg(dir.join("img")).output().unwrap();

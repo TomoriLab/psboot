@@ -363,7 +363,7 @@ fn build(
         host::busy(&format!("{r}: labelling its files for SELinux"));
     }
     let policy = label(&mut w, &kept);
-    let (mut out, size) = w.finish(0)?;
+    let (mut out, size) = w.finish(0)?.remove(0);
     if size > CPIO_MAX {
         return Err(format!("the image is {}: more than one initrd file holds", mib(size)));
     }
@@ -521,7 +521,7 @@ mod tests {
         layer::unpack(&mut tar, &mut w, &mut layer::Gone::default(), &mut kept).unwrap();
         let p = label(&mut w, &kept).unwrap().unwrap();
         assert_eq!((p.mode.as_str(), p.name.as_str()), ("enforcing", "targeted"));
-        let (out, size) = w.finish(0).unwrap();
+        let (out, size) = w.finish(0).unwrap().remove(0);
         std::fs::write(dir.join("img"), &out[..size as usize]).unwrap();
         let x = dir.join("x");
         let r = std::process::Command::new("unsquashfs").arg("-d").arg(&x).arg(dir.join("img")).output().unwrap();

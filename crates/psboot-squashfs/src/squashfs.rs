@@ -1,6 +1,10 @@
 //! A squashfs 4.0 image written as files come: their data blocks (LZ4) as they arrive, the tree in memory, its
 //! tables at the end. No fragments, no export table; extended inodes throughout, so any can have xattrs.
+//!
+//! Or the same tree as several images, each under a size (FAT's 4 GiB), for overlayfs to stack: a file's data goes
+//! whole into one of them, which has its paths; each has every directory, with the same metadata.
 use crate::lz4;
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -59,6 +63,8 @@ pub enum Kind {
 
 struct Node {
     kind: Kind,
+    /// The image it is in, but a directory, which is in all.
+    part: usize,
     mode: u16,
     uid: u16,
     gid: u16,
@@ -132,8 +138,9 @@ impl Z {
     }
 }
 
-/// What writing the inodes and directories goes through.
+/// What writing an image's inodes and directories goes through.
 struct Tables<'a> {
+    part: usize,
     number: &'a [u32],
     at: &'a mut [u64],
     inodes: &'a mut Stream,
@@ -141,11 +148,37 @@ struct Tables<'a> {
     z: &'a mut Z,
 }
 
-pub struct Writer<O: Out> {
+/// The next image of a split one: made when the one before is full.
+pub type Next<O> = Box<dyn FnMut(usize) -> Result<O, String>>;
+
+/// An image: where it starts in `out`, and the next data block's place in it.
+struct Part<O> {
     out: O,
-    /// Where the image starts in `out`, and the next data block's place in it.
     base: u64,
     pos: u64,
+}
+
+/// Where a split image's next image comes from, and the most each holds.
+struct Split<O> {
+    next: Next<O>,
+    max: u64,
+    /// What each keeps for its tables: its data ends before `max` less this.
+    reserve: u64,
+}
+
+impl<O: Out> Part<O> {
+    /// `b` at `end`: where it went.
+    fn put(&mut self, end: &mut u64, b: &[u8]) -> Result<u64, String> {
+        let start = *end;
+        self.out.write_at(self.base + start, b)?;
+        *end += b.len() as u64;
+        Ok(start)
+    }
+}
+
+pub struct Writer<O: Out> {
+    parts: Vec<Part<O>>,
+    split: Option<Split<O>>,
     nodes: Vec<Node>,
     ids: Vec<u32>,
     id_of: BTreeMap<u32, u16>,
@@ -178,9 +211,8 @@ impl<O: Out> Writer<O> {
     /// An image at `base` in `out`, holding an empty root.
     pub fn new(out: O, base: u64) -> Self {
         let mut w = Writer {
-            out,
-            base,
-            pos: DATA,
+            parts: vec![Part { out, base, pos: DATA }],
+            split: None,
             nodes: vec![],
             ids: vec![ROOT],
             id_of: BTreeMap::from([(ROOT, 0)]),
@@ -194,9 +226,42 @@ impl<O: Out> Writer<O> {
         w
     }
 
-    /// The size of the image so far.
+    /// Images of at most `max` bytes each, the first `first`, the next ones from `next`: a file goes into the next
+    /// one when its size does not fit in this one's data, `reserve` kept for the tables.
+    pub fn split(first: O, next: Next<O>, max: u64, reserve: u64) -> Self {
+        let mut w = Writer::new(first, 0);
+        w.split = Some(Split { next, max, reserve });
+        w
+    }
+
+    /// The size of the images so far.
     pub fn size(&self) -> u64 {
-        self.pos
+        self.parts.iter().map(|p| p.pos).sum()
+    }
+
+    fn part(&mut self) -> &mut Part<O> {
+        self.parts.last_mut().unwrap()
+    }
+
+    /// The image for a file of `size` bytes: the one being written, or the next one when it is too full.
+    fn room(&mut self, size: u64) -> Result<(), String> {
+        let Some(s) = &mut self.split else { return Ok(()) };
+        let data = s.max.saturating_sub(s.reserve);
+        if DATA + size > data {
+            return Err(format!("a file of {size} bytes: more than one image of {} bytes holds", s.max));
+        }
+        let pos = self.parts.last().map_or(DATA, |p| p.pos);
+        if pos + size > data && pos > DATA {
+            let n = self.parts.len();
+            let out = (s.next)(n)?;
+            self.parts.push(Part { out, base: 0, pos: DATA });
+        }
+        Ok(())
+    }
+
+    /// How many images there are so far.
+    pub fn parts(&self) -> usize {
+        self.parts.len()
     }
 
     /// `id`'s place in the id table.
@@ -229,15 +294,16 @@ impl<O: Out> Writer<O> {
 
     fn node(&mut self, kind: Kind, m: &Meta) -> Result<usize, String> {
         let (uid, gid, xattrs) = (self.id(m.uid)?, self.id(m.gid)?, self.set(&m.xattrs));
-        let mode = (m.mode & 0o7777) as u16;
-        self.nodes.push(Node { kind, mode, uid, gid, mtime: m.mtime, xattrs, links: 1, implied: false });
+        let (mode, part) = ((m.mode & 0o7777) as u16, self.parts.len() - 1);
+        self.nodes.push(Node { kind, part, mode, uid, gid, mtime: m.mtime, xattrs, links: 1, implied: false });
         Ok(self.nodes.len() - 1)
     }
 
     /// A directory made only as a parent, root's and 755 until a layer's entry for it says otherwise.
     fn implied_dir(&mut self) -> usize {
         let kind = Kind::Dir(BTreeMap::new());
-        self.nodes.push(Node { kind, mode: 0o755, uid: 0, gid: 0, mtime: 0, xattrs: NONE32, links: 1, implied: true });
+        let (mode, xattrs) = (0o755, NONE32);
+        self.nodes.push(Node { kind, part: 0, mode, uid: 0, gid: 0, mtime: 0, xattrs, links: 1, implied: true });
         self.nodes.len() - 1
     }
 
@@ -303,12 +369,16 @@ impl<O: Out> Writer<O> {
         Ok(())
     }
 
-    /// Adds `kind` as `name` in the directory `dir`; a file's data follows through [`Writer::data`].
+    /// Adds `kind` as `name` in the directory `dir`; a file's data follows through [`Writer::data`], as many bytes
+    /// as its `size` says at most.
     pub fn add(&mut self, dir: usize, name: &str, kind: Kind, m: &Meta) -> Result<usize, String> {
         self.end_file()?;
         let file = matches!(kind, Kind::File { .. });
         let kind = match kind {
-            Kind::File { .. } => Kind::File { start: self.pos, size: 0, blocks: vec![] },
+            Kind::File { size, .. } => {
+                self.room(size)?;
+                Kind::File { start: self.part().pos, size: 0, blocks: vec![] }
+            }
             k => k,
         };
         let n = self.node(kind, m)?;
@@ -391,8 +461,12 @@ impl<O: Out> Writer<O> {
             0
         } else {
             let (b, raw) = self.z.pack(&self.block);
-            self.out.write_at(self.base + self.pos, b)?;
-            self.pos += b.len() as u64;
+            let p = self.parts.last_mut().unwrap();
+            if self.split.as_ref().is_some_and(|s| p.pos + b.len() as u64 > s.max) {
+                return Err("a file longer than its size said".into());
+            }
+            p.out.write_at(p.base + p.pos, b)?;
+            p.pos += b.len() as u64;
             b.len() as u32 | if raw { 1 << 24 } else { 0 }
         };
         if let Kind::File { size: s, blocks, .. } = &mut self.nodes[f].kind {
@@ -411,29 +485,43 @@ impl<O: Out> Writer<O> {
         Ok(())
     }
 
-    /// Writes the tables and the superblock: the image's size, padded to 4 KiB.
-    pub fn finish(mut self, mtime: u32) -> Result<(O, u64), String> {
+    /// Writes the tables and the superblocks: each image, and its size, padded to 4 KiB.
+    pub fn finish(mut self, mtime: u32) -> Result<Vec<(O, u64)>, String> {
         self.end_file()?;
+        let parts = core::mem::take(&mut self.parts);
+        let mut done = vec![];
+        for (p, part) in parts.into_iter().enumerate() {
+            done.push(self.finish_part(p, part, mtime)?);
+        }
+        Ok(done)
+    }
+
+    /// Whether `n` is in image `p`.
+    fn within(&self, n: usize, p: usize) -> bool {
+        matches!(self.nodes[n].kind, Kind::Dir(_)) || self.nodes[n].part == p
+    }
+
+    fn finish_part(&mut self, p: usize, mut part: Part<O>, mtime: u32) -> Result<(O, u64), String> {
         // Inode numbers in the order the inodes are written: children before their directory.
         let mut number = vec![0u32; self.nodes.len()];
         let mut count = 0;
-        self.number(0, &mut number, &mut count);
+        self.number(0, p, &mut number, &mut count);
         let (mut inodes, mut dirs) = (Stream::default(), Stream::default());
         let mut at = vec![NONE64; self.nodes.len()];
         let mut z = core::mem::take(&mut self.z);
-        let mut t = Tables { number: &number, at: &mut at, inodes: &mut inodes, dirs: &mut dirs, z: &mut z };
+        let mut t = Tables { part: p, number: &number, at: &mut at, inodes: &mut inodes, dirs: &mut dirs, z: &mut z };
         let root = self.write(0, count + 1, &mut t);
-        let mut end = self.pos;
-        let inode_table = self.put(&mut end, &inodes.done(&mut z).0)?;
-        let dir_table = self.put(&mut end, &dirs.done(&mut z).0)?;
+        let mut end = part.pos;
+        let inode_table = part.put(&mut end, &inodes.done(&mut z).0)?;
+        let dir_table = part.put(&mut end, &dirs.done(&mut z).0)?;
         // uid and gid table: its blocks, then where each is.
         let mut ids = Stream::default();
-        for i in self.ids.clone() {
+        for i in &self.ids {
             ids.put(&i.to_le_bytes(), &mut z);
         }
         let (b, starts) = ids.done(&mut z);
-        let id_blocks = self.put(&mut end, &b)?;
-        let id_table = self.put(&mut end, &index(id_blocks, &starts))?;
+        let id_blocks = part.put(&mut end, &b)?;
+        let id_table = part.put(&mut end, &index(id_blocks, &starts))?;
         let mut flags = NO_FRAGMENTS | COMP_OPTS;
         let mut xattr_table = NONE64;
         if self.sets.is_empty() {
@@ -459,20 +547,27 @@ impl<O: Out> Writer<O> {
                 le32(&mut e, size);
                 list.put(&e, &mut z);
             }
-            let kv_start = self.put(&mut end, &kv.done(&mut z).0)?;
+            let kv_start = part.put(&mut end, &kv.done(&mut z).0)?;
             let (b, starts) = list.done(&mut z);
-            let list_blocks = self.put(&mut end, &b)?;
+            let list_blocks = part.put(&mut end, &b)?;
             let mut head = vec![];
             le64(&mut head, kv_start);
             le32(&mut head, self.sets.len() as u32);
             le32(&mut head, 0);
             head.extend(index(list_blocks, &starts));
-            xattr_table = self.put(&mut end, &head)?;
+            xattr_table = part.put(&mut end, &head)?;
         }
+        self.z = z;
         let used = end;
         let padded = used.next_multiple_of(4096);
+        if let Some(s) = self.split.as_ref().filter(|s| padded > s.max) {
+            return Err(format!(
+                "image {p}: {padded} bytes, more than {}: its tables took more than kept for them",
+                s.max
+            ));
+        }
         if padded > used {
-            self.put(&mut end, &vec![0; (padded - used) as usize])?;
+            part.put(&mut end, &vec![0; (padded - used) as usize])?;
         }
         let mut sb = vec![];
         le32(&mut sb, 0x73717368);
@@ -493,25 +588,17 @@ impl<O: Out> Writer<O> {
         le16(&mut sb, 8 | 0x8000);
         le32(&mut sb, 1);
         le32(&mut sb, 0);
-        self.out.write_at(self.base, &sb)?;
-        Ok((self.out, padded))
+        part.out.write_at(part.base, &sb)?;
+        Ok((part.out, padded))
     }
 
-    /// `b` at `end`: where it went.
-    fn put(&mut self, end: &mut u64, b: &[u8]) -> Result<u64, String> {
-        let start = *end;
-        self.out.write_at(self.base + start, b)?;
-        *end += b.len() as u64;
-        Ok(start)
-    }
-
-    fn number(&self, n: usize, number: &mut [u32], count: &mut u32) {
+    fn number(&self, n: usize, p: usize, number: &mut [u32], count: &mut u32) {
         if number[n] != 0 {
             return;
         }
         if let Kind::Dir(d) = &self.nodes[n].kind {
-            for &c in d.values() {
-                self.number(c, number, count);
+            for &c in d.values().filter(|&&c| self.within(c, p)) {
+                self.number(c, p, number, count);
             }
         }
         *count += 1;
@@ -536,8 +623,12 @@ impl<O: Out> Writer<O> {
         };
         match &x.kind {
             Kind::Dir(d) => {
-                let children: Vec<(&String, usize, u64)> =
-                    d.iter().map(|(k, &c)| (k, c, self.write(c, number[n], t))).collect();
+                let part = t.part;
+                let children: Vec<(&String, usize, u64)> = d
+                    .iter()
+                    .filter(|&(_, &c)| self.within(c, part))
+                    .map(|(k, &c)| (k, c, self.write(c, number[n], t)))
+                    .collect();
                 let start = t.dirs.at();
                 let mut list = vec![];
                 let mut i = 0;
@@ -655,7 +746,7 @@ mod tests {
         assert!(fifo(&mut w, 70_000).is_err());
         assert!(w.describe(0, &owned(70_000)).is_err());
         fifo(&mut w, 1).unwrap();
-        let (out, _) = w.finish(0).unwrap();
+        let (out, _) = w.finish(0).unwrap().remove(0);
         assert_eq!(out[26..28], u16::MAX.to_le_bytes(), "the superblock's id count");
     }
 
@@ -691,7 +782,7 @@ mod tests {
         assert!(w.find("usr/bin/new").is_none());
         assert!(w.find("etc/link/x").is_none());
         assert!(w.dir("etc/link").is_none());
-        let (out, size) = w.finish(1_700_000_000).unwrap();
+        let (out, size) = w.finish(1_700_000_000).unwrap().remove(0);
         assert_eq!(size % 4096, 0);
         let img = dir.join("img");
         std::fs::write(&img, &out[7..7 + size as usize]).unwrap();
@@ -714,6 +805,75 @@ mod tests {
         assert_eq!(std::fs::read_to_string(x.join("etc/f0599")).unwrap(), "599");
         let stat = Command::new("unsquashfs").arg("-s").arg(&img).output().unwrap();
         assert!(String::from_utf8_lossy(&stat.stdout).contains("Xattrs are compressed"), "xattrs");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Bytes LZ4 does not make smaller.
+    fn noise(n: usize, seed: u32) -> Vec<u8> {
+        let mut x = seed.wrapping_mul(2654435761) | 1;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect()
+    }
+
+    /// Split under a size: each file whole in one image with its hard links, each image under the size, every
+    /// directory in each with the same metadata; a file no image holds is an error.
+    #[test]
+    fn split_under_a_size() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("psboot-squashfs-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        const MAX: u64 = 1 << 20;
+        let file = |size| Kind::File { start: 0, size, blocks: vec![] };
+        let mut w = Writer::split(vec![], Box::new(|_| Ok(vec![])), MAX, 64 << 10);
+        let empty = w.dir("empty").unwrap();
+        w.describe(empty, &m(0o700)).unwrap();
+        let d = w.dir("usr/lib").unwrap();
+        let mut sizes = vec![];
+        for (i, n) in [300_000usize, 300_000, 300_000, 300_000, 5, 300_000].into_iter().enumerate() {
+            w.add(d, &format!("f{i}"), file(n as u64), &m(0o644)).unwrap();
+            w.data(&noise(n, i as u32)).unwrap();
+            sizes.push(n);
+        }
+        assert_eq!(w.parts(), 2);
+        let f0 = w.find("usr/lib/f0").unwrap();
+        let etc = w.dir("etc").unwrap();
+        w.link(etc, "hard", f0).unwrap();
+        w.add(etc, "link", Kind::Symlink("../usr/lib/f5".into()), &m(0o777)).unwrap();
+        let usr = w.find("usr").unwrap();
+        w.describe(usr, &m(0o750)).unwrap();
+        assert!(w.add(d, "big", file(MAX), &m(0o644)).is_err());
+        let parts = w.finish(0).unwrap();
+        assert_eq!(parts.len(), 2);
+        let mut found = std::collections::BTreeMap::new();
+        for (p, (out, size)) in parts.iter().enumerate() {
+            assert!(*size <= MAX, "image {p}: {size}");
+            let img = dir.join(format!("{p}.img"));
+            std::fs::write(&img, &out[..*size as usize]).unwrap();
+            let x = dir.join(format!("x{p}"));
+            let r = Command::new("unsquashfs").args(["-no-xattrs", "-d"]).arg(&x).arg(&img).output().unwrap();
+            assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+            let mode = |p: &str| std::fs::symlink_metadata(x.join(p)).unwrap().permissions().mode() & 0o7777;
+            assert_eq!((mode("empty"), mode("usr"), mode("usr/lib"), mode("etc")), (0o700, 0o750, 0o755, 0o755));
+            for e in ["usr/lib", "etc"].iter().flat_map(|d| std::fs::read_dir(x.join(d)).unwrap()) {
+                let e = e.unwrap();
+                assert!(found.insert(e.file_name(), (p, e.path())).is_none(), "{:?} twice", e.file_name());
+            }
+        }
+        for (i, n) in sizes.iter().enumerate() {
+            let (p, path) = &found[std::ffi::OsStr::new(&format!("f{i}"))];
+            assert_eq!(*p, if i < 3 { 0 } else { 1 }, "f{i}");
+            assert_eq!(std::fs::read(path).unwrap(), noise(*n, i as u32), "f{i}");
+        }
+        let (p, hard) = &found[std::ffi::OsStr::new("hard")];
+        assert_eq!((*p, std::fs::metadata(hard).unwrap().nlink()), (0, 2));
+        assert_eq!(found[std::ffi::OsStr::new("link")].0, 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
