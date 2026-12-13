@@ -1,0 +1,17 @@
+# Puts the image's psboot, /usr/lib/psboot/psboot.efi (and psboot/uboot-shim from beside it), on the ESP when it is
+# newer, as systemd-boot-update.service does for systemd-boot. After the ESP's mount: it is nofail, so
+# local-fs.target does not wait for it. Not before sysinit.target, as systemd-boot-update is: that would wait out a
+# missing device.
+[Unit]
+Description=Update psboot on the boot partition
+ConditionPathExists=!/etc/initrd-release
+ConditionPathExists=/usr/lib/psboot/psboot.efi
+After=local-fs.target boot.mount boot-efi.mount efi.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/psbootctl --graceful update /usr/lib/psboot/psboot.efi
+
+[Install]
+WantedBy=multi-user.target

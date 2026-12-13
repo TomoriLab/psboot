@@ -130,6 +130,14 @@ it once it is up, as systemd-bless-boot does with LoaderBootCountPath. Without E
 only with `psboot.count=always`, and not a signed UKI whose own command line takes no argument. An entry out of
 tries is shown "(failed)" and sorted last.
 
+`psbootctl bless good|bad|status` does for `psboot.counted=` what systemd-bless-boot does, and `psbootctl health` runs
+the programs in `/usr/lib/psboot/health.d` and `/etc/psboot/health.d` (`/etc`'s in place of one of the same name, each
+within 90 s); one that fails keeps `boot-complete.target`, and so the bless, from happening. An OS image copies
+[`crates/psbootctl/rootfs/`](crates/psbootctl/rootfs/) to its `/`: `psboot-health.service` before
+`boot-complete.target`, `psboot-bless.service` after it, and `psboot-update.service`, which runs
+`psbootctl --graceful update` with `/usr/lib/psboot/psboot.efi` (and `uboot-shim` beside it) at every boot; they
+run `/usr/bin/psbootctl`.
+
 A UKI it boots gets what systemd-stub would give it: its microcode first in the initrd; on arm64 its `.dtbauto` for
 the machine (by the compatible of the DeviceTree psboot's kernel has, else by hardware ID through its `.hwids`), else
 its `.dtb`; the credentials, extensions and addons (`*.addon.efi`, under Secure Boot only signed ones) beside it and

@@ -1,6 +1,7 @@
 //! psbootctl: psboot on an ESP from Linux, and what it boots next; `usage()` says how. It comes in psboot.efi:
 //! `sh psboot.efi <command>` puts it in /usr/local/bin and runs it.
 mod bootvar;
+mod count;
 
 use psboot_core::{config, efivar, uki};
 use sha2::{Digest, Sha256};
@@ -32,6 +33,9 @@ fn usage() -> &'static str {
        psbootctl once <word>...          options for psboot's next boot only (none: no more)
        psbootctl set-default <id> | set-oneshot <id> | set-timeout <seconds>
                                          as bootctl's, for systems without it; \"\" removes
+       psbootctl bless [good | bad | status]
+                                         as systemd-bless-boot, for the entry psboot.counted= names
+       psbootctl health                  the checks in /usr/lib/psboot/health.d and /etc/psboot/health.d
   --esp <dir>        the ESP, else /efi, /boot/efi or /boot, the first that is FAT with EFI/ on it
   --no-variables     no boot entry
   --graceful         (update) nothing to do without an ESP or psboot on it
@@ -83,6 +87,9 @@ fn main() -> ExitCode {
         ["set-default", id] => loader("LoaderEntryDefault", id),
         ["set-oneshot", id] => loader("LoaderEntryOneShot", id),
         ["set-timeout", s] => loader("LoaderConfigTimeout", s),
+        ["bless"] => count::bless("status"),
+        ["bless", v @ ("good" | "bad" | "status")] => count::bless(v),
+        ["health"] => count::health(),
         _ => Err(usage().into()),
     };
     match r {

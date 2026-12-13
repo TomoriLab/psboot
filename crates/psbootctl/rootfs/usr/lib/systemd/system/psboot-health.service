@@ -1,0 +1,13 @@
+# Before a boot counts as good: the checks in /usr/lib/psboot/health.d and /etc/psboot/health.d.
+[Unit]
+Description=Check the boot for psboot
+After=default.target
+Before=boot-complete.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/psbootctl health
+
+[Install]
+RequiredBy=boot-complete.target

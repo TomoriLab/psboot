@@ -1,0 +1,19 @@
+# The entry psboot counted (psboot.counted=) loses its counter, as systemd-bless-boot.service does for
+# LoaderBootCountPath. No default dependencies, as systemd-bless-boot: multi-user.target would otherwise wait for
+# it, and so for boot-complete.target, which comes after it. After systemd-bless-boot, which may mark the same file.
+[Unit]
+Description=Mark the boot as good for psboot
+DefaultDependencies=no
+ConditionKernelCommandLine=psboot.counted
+Requires=boot-complete.target
+After=local-fs.target boot-complete.target systemd-bless-boot.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/psbootctl bless good
+
+[Install]
+WantedBy=multi-user.target
