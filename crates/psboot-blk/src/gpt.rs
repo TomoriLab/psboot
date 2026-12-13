@@ -184,7 +184,12 @@ fn header_at(f: &File, lba: u64, sector: u64, checked: bool) -> Option<(Header, 
 
 /// The used entries of the GPT whose header is at `lba`, checked as UEFI checks one ([`header_at`]).
 pub fn read_at(f: &File, lba: u64, sector: u64) -> Option<Vec<Entry>> {
-    header_at(f, lba, sector, true).map(|(h, e)| used(&e, h.size))
+    usable_at(f, lba, sector).map(|t| t.1)
+}
+
+/// [`read_at`], with the first and last LBA its header says the partitions may use.
+pub fn usable_at(f: &File, lba: u64, sector: u64) -> Option<((u64, u64), Vec<Entry>)> {
+    header_at(f, lba, sector, true).map(|(h, e)| (h.usable, used(&e, h.size)))
 }
 
 /// The used entries of whatever header is at `lba`, nothing checked: to tell what a disk holds, not to trust it.
@@ -195,8 +200,13 @@ pub fn table_at(f: &File, lba: u64, sector: u64) -> Option<Vec<Entry>> {
 /// The used entries of the GPT on `f`: its primary header's, else its backup's at the last LBA, each checked as
 /// UEFI does.
 pub fn read(f: &File, sector: u64) -> Option<Vec<Entry>> {
+    usable(f, sector).map(|t| t.1)
+}
+
+/// [`read`], with the first and last LBA the partitions may use.
+pub fn usable(f: &File, sector: u64) -> Option<((u64, u64), Vec<Entry>)> {
     let last = (f.metadata().ok()?.len().max(seek_end(f)) / sector).checked_sub(1);
-    read_at(f, 1, sector).or_else(|| read_at(f, last?, sector))
+    usable_at(f, 1, sector).or_else(|| usable_at(f, last?, sector))
 }
 
 /// A block device's size: its metadata says 0.
@@ -208,7 +218,12 @@ fn seek_end(f: &File) -> u64 {
 
 /// The used entries of a disk's GPT ([`read`]), else of the one [`elsewhere`] knows for this disk.
 pub fn table(disk: &Path, sector: u64) -> Vec<Entry> {
-    table_or(disk, sector, &|d| ELSEWHERE.get().and_then(|f| f(d)))
+    table_or(disk, sector, &elsewhere_of)
+}
+
+/// The LBA of a header [`elsewhere`] knows for `disk`.
+pub fn elsewhere_of(disk: &Path) -> Option<u64> {
+    ELSEWHERE.get().and_then(|f| f(disk))
 }
 
 /// [`table`], `elsewhere` naming the LBA of the disk's other header; that GPT is checked like any.

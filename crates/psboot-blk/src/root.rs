@@ -147,11 +147,15 @@ fn disk_in(sys: &Path, name: &str) -> String {
 /// enclosure says it is not removable).
 fn removable(sys: &Path, name: &str) -> bool {
     let disk = sys.join(disk_in(sys, name));
+    fs::read_to_string(disk.join("removable")).is_ok_and(|r| r.trim() == "1") || on_usb(&disk)
+}
+
+/// Whether the device whose sysfs directory is `dir` is on a USB bus.
+pub(crate) fn on_usb(dir: &Path) -> bool {
     let usb = |c: std::path::Component| {
         c.as_os_str().to_str().and_then(|c| c.strip_prefix("usb")).is_some_and(|n| n.parse::<u32>().is_ok())
     };
-    fs::read_to_string(disk.join("removable")).is_ok_and(|r| r.trim() == "1")
-        || fs::canonicalize(&disk).is_ok_and(|d| d.components().any(usb))
+    fs::canonicalize(dir).is_ok_and(|d| d.components().any(usb))
 }
 
 fn ordered(v: Vec<String>) -> Vec<String> {

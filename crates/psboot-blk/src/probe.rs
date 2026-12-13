@@ -86,13 +86,17 @@ pub fn fs_in(b: &[u8]) -> Option<Fs> {
 }
 
 pub fn probe(dev: &Path) -> Option<Fs> {
+    probe_at(&File::open(dev).ok()?, 0)
+}
+
+/// [`probe`] for the file system at byte `at` of `f`: a partition of a whole disk.
+pub fn probe_at(f: &File, at: u64) -> Option<Fs> {
     let mut b = vec![0; PROBE];
-    let f = File::open(dev).ok()?;
-    f.read_exact_at(&mut b, 0).ok()?;
+    f.read_exact_at(&mut b, at).ok()?;
     let mut fs = fs_in(&b)?;
     let label = match fs.kind {
-        "exfat" => exfat_label(&f, &b),
-        "ntfs" => ntfs_label(&f, &b),
+        "exfat" => exfat_label(f, &b, at),
+        "ntfs" => ntfs_label(f, &b, at),
         _ => None,
     };
     if let Some(l) = label {
@@ -118,14 +122,14 @@ pub fn hibernated(dev: &Path) -> bool {
 }
 
 /// The volume label entry in the root directory's first cluster.
-fn exfat_label(f: &File, b: &[u8]) -> Option<String> {
+fn exfat_label(f: &File, b: &[u8], base: u64) -> Option<String> {
     let (sector, cluster) = (u32::from(*b.get(0x6c)?), u32::from(*b.get(0x6d)?));
     // As the spec has them: 512-byte to 4 KiB sectors, clusters of up to 32 MiB.
     if !(9..=12).contains(&sector) || sector + cluster > 25 {
         return None;
     }
     let (heap, root) = (le(b, 0x58, 4)?, le(b, 0x60, 4)?.checked_sub(2)?);
-    let at = heap.checked_add(root << cluster)? << sector;
+    let at = (heap.checked_add(root << cluster)? << sector).checked_add(base)?;
     let mut dir = vec![0; (1u64 << (sector + cluster)).min(LABEL_READ) as usize];
     f.read_exact_at(&mut dir, at).ok()?;
     let e = dir.chunks_exact(32).take_while(|e| e[0] != 0).find(|e| e[0] == 0x83)?;
@@ -134,7 +138,7 @@ fn exfat_label(f: &File, b: &[u8]) -> Option<String> {
 }
 
 /// The volume name attribute of $Volume, the MFT's fourth record.
-fn ntfs_label(f: &File, b: &[u8]) -> Option<String> {
+fn ntfs_label(f: &File, b: &[u8], base: u64) -> Option<String> {
     let cluster = le(b, 0xb, 2)?.checked_mul(le(b, 0xd, 1)?)?;
     // Clusters per record, or a negative n for 2^-n bytes.
     let size = match *b.get(0x40)? as i8 {
@@ -143,7 +147,7 @@ fn ntfs_label(f: &File, b: &[u8]) -> Option<String> {
         _ => return None,
     };
     let mut r = vec![0; size.min(LABEL_READ) as usize];
-    let at = le(b, 0x30, 8)?.checked_mul(cluster)?.checked_add(size.checked_mul(3)?)?;
+    let at = le(b, 0x30, 8)?.checked_mul(cluster)?.checked_add(size.checked_mul(3)?)?.checked_add(base)?;
     f.read_exact_at(&mut r, at).ok()?;
     if r.get(..4)? != b"FILE" {
         return None;
@@ -260,7 +264,7 @@ mod tests {
                         let (mut e, mut n) = (b.clone(), b.clone());
                         (e[0x6c], e[0x6d]) = (x, y);
                         (n[0x40], n[0x0d]) = (x, y);
-                        let _ = (exfat_label(&f, &e), ntfs_label(&f, &n));
+                        let _ = (exfat_label(&f, &e, 0), ntfs_label(&f, &n, 1 << 20));
                     }
                 }
             }
