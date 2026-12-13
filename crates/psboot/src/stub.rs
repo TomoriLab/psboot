@@ -162,7 +162,9 @@ fn beside(u: &measure::Uki, initrd: PathBuf) -> PathBuf {
             out
         }
         // Without its own initrds, a plugin's boot is no other.
-        Err(e) if !u.more.is_empty() => crate::failed_boot(format!("{}: {e}", u.path.display())),
+        Err(e) if !u.more.is_empty() => {
+            crate::failed_boot(format!("cannot add the initrds to {}: {e}", u.path.display()))
+        }
         Err(e) => {
             log!("cannot add what is beside {} ({e}); booting without it", u.path.display());
             initrd
@@ -184,17 +186,23 @@ fn listed(u: &measure::Uki) -> String {
 }
 
 /// `front`, the file `initrd`, `back` and the files `more` as the file `out`, each at a multiple of 4, where the
-/// kernel looks for the next archive.
+/// kernel looks for the next archive. An error names its file.
 fn joined(front: &[&[u8]], initrd: &Path, back: &[&[u8]], more: &[PathBuf], out: &Path) -> io::Result<()> {
-    let mut f = fs::File::create(out)?;
+    fn at(p: &Path) -> impl Fn(io::Error) -> io::Error + '_ {
+        move |e| io::Error::new(e.kind(), format!("{}: {e}", p.display()))
+    }
+    // A plugin's UKI is split elsewhere: nothing made the directory yet.
+    fs::create_dir_all(out.parent().unwrap_or(Path::new("/"))).map_err(at(out))?;
+    let mut f = fs::File::create(out).map_err(at(out))?;
     let mut put = |r: &mut dyn io::Read| -> io::Result<()> {
         let n = io::copy(r, &mut f)?;
         f.write_all(&[0; 3][..(n.next_multiple_of(4) - n) as usize])
     };
-    front.iter().try_for_each(|&(mut b)| put(&mut b))?;
-    put(&mut psboot_core::open_file(initrd, 0)?)?;
-    back.iter().try_for_each(|&(mut b)| put(&mut b))?;
-    more.iter().try_for_each(|m| put(&mut psboot_core::open_file(m, 0)?))
+    let open = |p: &Path| psboot_core::open_file(p, 0).map_err(at(p));
+    front.iter().try_for_each(|&(mut b)| put(&mut b)).map_err(at(out))?;
+    put(&mut open(initrd)?).map_err(at(out))?;
+    back.iter().try_for_each(|&(mut b)| put(&mut b)).map_err(at(out))?;
+    more.iter().try_for_each(|m| put(&mut open(m)?).map_err(at(out)))
 }
 
 #[cfg(test)]
@@ -210,8 +218,12 @@ mod tests {
         let more = [d.join("plugin"), d.join("plugin")];
         joined(&[b"U2", b"U1"], &d.join("initrd"), &[b"CRED5", b"MORE"], &more, &d.join("out")).unwrap();
         assert_eq!(fs::read(d.join("out")).unwrap(), b"U2\0\0U1\0\0INITRD\0\0CRED5\0\0\0MOREPLUGIN\0\0PLUGIN\0\0");
-        assert!(joined(&[], &d.join("none"), &[], &[], &d.join("out")).is_err());
+        let none = joined(&[], &d.join("none"), &[], &[], &d.join("out")).unwrap_err();
+        assert!(none.to_string().starts_with(&format!("{}: ", d.join("none").display())));
         assert!(joined(&[], &d.join("initrd"), &[], &[d.join("none")], &d.join("out")).is_err());
+        // Its directory made.
+        joined(&[], &d.join("initrd"), &[], &[], &d.join("new/out")).unwrap();
+        assert_eq!(fs::read(d.join("new/out")).unwrap(), b"INITRD\0\0");
         fs::remove_dir_all(d).unwrap();
     }
 }
