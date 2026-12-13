@@ -1,11 +1,13 @@
 //! psboot's own installer, psboot-install, where a platform's build put it in psboot's initramfs with its config
-//! (psboot_images::installer): the image in a new partition in a drive's free space, sized here, nothing else on the
-//! drive changed; and "Remove Linux…", which deletes such a partition again.
-use super::{Doing, Drive, Found, Installer, Line, Outcome, Screens, Target, line, model, run_child, size};
+//! (psboot_images::installer): the image in a new partition in a drive's free space, sized here, nothing on another
+//! partition changed but the number of those after it; and "Remove Linux…", which deletes such a partition again.
+use super::{Doing, Drive, Found, Installer, Line, Outcome, Room, Screens, Target, line, model, run_child, size};
 use crate::log;
+use crate::stores::{part_node, with_store};
 use psboot_blk::drives::{Partition, Table};
 use psboot_blk::free::{self as room, MARK};
 use psboot_blk::gpt::Entry;
+use psboot_core::bls;
 use psboot_images::installer::{CANCEL, COMMAND, CONF, FREE, LIST};
 use psboot_images::settings::{self, Backend, get};
 use std::fs;
@@ -40,38 +42,54 @@ pub(crate) fn installer() -> Option<&'static dyn Installer> {
     found.as_ref().map(|f| f as &dyn Installer)
 }
 
-/// The bytes a new partition can take on `d`, as psboot_blk::free finds them; psboot-install checks the table
-/// itself when it starts.
-pub(crate) fn room_on(d: &Drive) -> Result<u64, String> {
+/// The partitions of `d` as its GPT has them.
+fn entries(d: &Drive) -> Vec<Entry> {
+    let s = d.sector.max(1);
+    let entry = |p: &Partition| Entry {
+        n: p.n,
+        kind: p.kind.clone(),
+        uuid: String::new(),
+        name: p.name.clone(),
+        first_lba: p.start / s,
+        last_lba: ((p.start + p.size) / s).saturating_sub(1),
+        attrs: 0,
+    };
+    d.parts.iter().map(entry).collect()
+}
+
+/// Where a new partition goes on `d`, as psboot_blk::free finds it in the table psboot read (the primary copy, else
+/// the backup), with as many slots as it has; psboot-install checks both copies itself when it starts.
+pub(crate) fn room_on(d: &Drive) -> Result<Room, String> {
     if d.table != Table::Gpt {
         return Err("no GPT".into());
     }
-    let s = d.sector;
-    let entries: Vec<Entry> = d
-        .parts
-        .iter()
-        .map(|p| Entry {
-            n: p.n,
-            kind: p.kind.clone(),
-            uuid: String::new(),
-            name: p.name.clone(),
-            first_lba: p.start / s,
-            last_lba: ((p.start + p.size) / s).saturating_sub(1),
-            attrs: 0,
-        })
-        .collect();
+    let s = d.sector.max(1);
     let usable = (d.usable.0 / s, (d.usable.1 / s).saturating_sub(1));
-    room::room(s, usable, 128, &entries).map(|r| r.bytes(s))
+    room::room(s, usable, d.slots, &entries(d))
+}
+
+/// Where `r` is on `d`, in words: "between partition 4 (EFI system) and partition 5 (Apple recovery)".
+pub(crate) fn place(d: &Drive, r: &Room) -> String {
+    room::place(r, &entries(d))
+}
+
+/// What a partition put in slot `n` of `d` (`up`), or taking partition `n` out, does to the numbers of the others,
+/// as a sentence: "Partition 5 (Apple recovery) becomes partition 6. "; empty when nothing.
+pub(crate) fn renumbered(d: &Drive, n: u32, up: bool) -> String {
+    let all = entries(d);
+    let Some(r) = room::renumbered(&room::moved(&all, n, up), up) else { return String::new() };
+    let mut c = r.chars();
+    c.next().map_or(String::new(), |f| format!("{}{}. ", f.to_uppercase(), c.as_str()))
 }
 
 /// The drives with [`MIN`] free or more, where it can be used.
 pub(crate) fn targets(drives: &[Drive]) -> Vec<Target> {
     let target = |d: &Drive| {
-        let free = room_on(d).ok().filter(|&b| b >= MIN)?;
+        room_on(d).ok().filter(|r| r.bytes(d.sector) >= MIN)?;
         let (t, drive, bytes) = (settings::TARGET, settings::DRIVE, settings::DRIVE_SIZE);
         let settings = format!("{t}={FREE}\n{drive}={}\n{bytes}={}\n", d.name, d.size);
         let what = if d.usb { "USB drive" } else { "Drive" };
-        Some(Target { drive: d.name.clone(), what: what.into(), settings, running: true, free })
+        Some(Target { drive: d.name.clone(), what: what.into(), settings, running: true })
     };
     drives.iter().filter_map(target).collect()
 }
@@ -147,6 +165,10 @@ impl Installer for Free {
         targets(drives)
     }
 
+    fn room(&self, drive: &Drive) -> Option<Room> {
+        room_on(drive).ok()
+    }
+
     /// ostree's: composefs keeps its boot files on an ESP, and this installer writes none.
     fn backends(&self) -> Vec<Backend> {
         vec![Backend::Ostree]
@@ -189,63 +211,76 @@ impl Installer for Free {
     }
 }
 
-/// A partition "Remove Linux…" offers: its drive, it, and why it may not be removed, if so.
+/// A partition "Remove Linux…" offers: its drive, it, and the system on it, where its root can be read.
 pub(crate) struct Ours<'a> {
     pub drive: &'a Drive,
     pub part: &'a Partition,
-    pub out: Option<String>,
+    pub system: Option<String>,
 }
 
-/// The partitions an installer made in free space ([`MARK`]), each removable only from the end of its table.
-pub(crate) fn ours(found: &Found) -> Vec<Ours<'_>> {
+/// The partitions an installer made in free space ([`MARK`]).
+pub(crate) fn ours<'a>(found: &'a Found, system: &dyn Fn(&Drive, &Partition) -> Option<String>) -> Vec<Ours<'a>> {
     let mut v = vec![];
     for d in found.drives.iter().filter(|d| d.table == Table::Gpt) {
         for p in d.parts.iter().filter(|p| p.name.starts_with(MARK)) {
-            let after = d.parts.iter().map(|q| q.n).filter(|&n| n > p.n).max();
-            let out = after.map(|n| format!("partition {n} comes after it in the table; remove that first"));
-            v.push(Ours { drive: d, part: p, out });
+            v.push(Ours { drive: d, part: p, system: system(d, p) });
         }
     }
     v
 }
 
-/// "fedora on Samsung SSD (nvme0n1)".
+/// The system on partition `p` of `d`: the title of the first of its boot entries, read with the partition mounted
+/// read-only; None where there is none.
+pub(crate) fn system(d: &Drive, p: &Partition) -> Option<String> {
+    let entries = with_store(&part_node(&d.name, p.n), |top| bls::Root(top).entries()).ok()?;
+    entries.first().map(|(conf, e)| bls::title(conf, e)).filter(|t| !t.is_empty())
+}
+
+/// "fedora on Samsung SSD (nvme0n1)": its label, else its GPT name without the mark.
 pub(crate) fn our_title(o: &Ours) -> String {
     let name = o.part.name.strip_prefix(MARK).unwrap_or(&o.part.name);
     format!("{} on {}", if o.part.label.is_empty() { name } else { &o.part.label }, model(o.drive))
 }
 
-/// "Remove Linux…": a partition an installer made in free space picked, deleted once agreed to.
-pub(crate) fn remove_flow(s: &mut dyn Screens, i: &dyn Installer, look: &dyn Fn(bool) -> Found) -> Outcome {
+/// "Partition 5 of nvme0n1, 64 GB, Fedora Linux 42".
+fn our_about(o: &Ours) -> String {
+    let system = o.system.as_ref().map_or(String::new(), |s| format!(", {s}"));
+    format!("Partition {} of {}, {}{system}", o.part.n, o.drive.name, size(o.part.size))
+}
+
+/// "Remove Linux…": a partition an installer made in free space picked, deleted once agreed to twice.
+pub(crate) fn remove_flow(
+    s: &mut dyn Screens,
+    i: &dyn Installer,
+    look: &dyn Fn(bool) -> Found,
+    system: &dyn Fn(&Drive, &Partition) -> Option<String>,
+) -> Outcome {
     s.busy("Looking for systems");
     let found = look(false);
-    let all = ours(&found);
-    let usable: Vec<&Ours> = all.iter().filter(|o| o.out.is_none()).collect();
-    if usable.is_empty() {
-        let why: Vec<String> =
-            all.iter().map(|o| format!("{}: {}", our_title(o), o.out.as_deref().unwrap_or(""))).collect();
-        let note = match why.is_empty() {
-            true => "No partition here was made by Install Linux… in free space.".to_string(),
-            false => why.join("\n"),
-        };
-        s.tell("Nothing to remove", &note);
+    let all = ours(&found, system);
+    if all.is_empty() {
+        s.tell("Nothing to remove", "No partition here was made by Install Linux… in free space.");
         return Outcome::Nothing;
     }
     loop {
-        let about = |o: &Ours| format!("Partition {}, {}", o.part.n, size(o.part.size));
-        let lines: Vec<Line> = usable.iter().map(|o| line(our_title(o), about(o), "disk")).collect();
+        let lines: Vec<Line> = all.iter().map(|o| line(our_title(o), our_about(o), "disk")).collect();
         let Some(n) = s.choose("Remove", &lines, 0) else { return Outcome::Nothing };
-        let o = usable[n];
+        let o = &all[n];
         let (p, drive) = (o.part, model(o.drive));
+        let then = renumbered(o.drive, p.n, false);
         let confirm = [
             line("Back", "", "advanced"),
             line(
                 format!("Delete partition {} of {drive}", p.n),
-                format!("{}, {}: all on it goes; nothing else on the drive changes.", p.name, size(p.size)),
+                format!("{}. All on it is deleted. {then}Nothing else on the drive changes.", our_about(o)),
                 "warning",
             ),
         ];
-        if s.choose(&format!("Delete {}?", our_title(o)), &confirm, 0) != Some(1) {
+        if s.choose(&format!("Remove {}?", our_title(o)), &confirm, 0) != Some(1) {
+            continue;
+        }
+        let again = [line("Back", "", "advanced"), line("Delete it", "This cannot be undone.", "warning")];
+        if s.choose(&format!("Delete partition {} of {drive} for good?", p.n), &again, 0) != Some(1) {
             continue;
         }
         log!("remove: partition {} ({}) of {}", p.n, p.name, o.drive.name);

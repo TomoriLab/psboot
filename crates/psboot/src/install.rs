@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use psboot_blk::drives::Drive;
+pub use psboot_blk::free::Room;
 
 /// A platform's installer, in its psboot.
 pub trait Installer: Sync {
@@ -58,6 +59,12 @@ pub trait Installer: Sync {
         let _ = (image, dev, live);
         Err("the installer has no store command".into())
     }
+    /// Where a new partition for the system goes on `drive`, for an installer that installs in a drive's free space
+    /// rather than erasing it: None, the default, for one that erases the drive.
+    fn room(&self, drive: &Drive) -> Option<Room> {
+        let _ = drive;
+        None
+    }
     /// Whether it removes a system it installed in free space ([`Installer::remove`]).
     fn removes(&self) -> bool {
         false
@@ -81,8 +88,6 @@ pub struct Target {
     pub settings: String,
     /// It may be the drive psboot was started from.
     pub running: bool,
-    /// The bytes of free space a new partition takes there, nothing on the drive erased; 0: the drive is erased.
-    pub free: u64,
 }
 
 const ITEM: &str = "Install Linux…";
@@ -135,7 +140,7 @@ impl Plugin for Install {
         let Some(i) = installer() else { return Picked::Nothing };
         log!("{}", if n == 1 { REMOVE_ITEM } else { ITEM });
         let outcome = match n {
-            1 => remove_flow(&mut Ui(None), i, &found),
+            1 => remove_flow(&mut Ui(None), i, &found, &free::system),
             _ => flow(&mut Ui(None), i, &found, net().as_deref()),
         };
         match outcome {
@@ -229,6 +234,8 @@ pub(crate) struct Shown<'a> {
     pub target: Target,
     pub drive: &'a Drive,
     pub out: Option<&'static str>,
+    /// Where the new partition goes, for an installer that installs in free space ([`Installer::room`]).
+    pub room: Option<Room>,
 }
 
 /// The installer's targets of `found`'s drives: not the drive psboot was started from unless the installer installs
@@ -238,7 +245,8 @@ pub(crate) fn targets<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Shown<'a>>
     let mut v = vec![];
     for t in i.targets(&found.drives) {
         let Some(drive) = found.drives.iter().find(|d| d.name == t.drive) else { continue };
-        let out = if t.free > 0 {
+        let room = i.room(drive);
+        let out = if room.is_some() {
             None
         } else if found.running.contains(&t.drive) && !t.running {
             Some("psboot was started from it")
@@ -247,7 +255,7 @@ pub(crate) fn targets<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Shown<'a>>
         } else {
             None
         };
-        v.push(Shown { target: t, drive, out });
+        v.push(Shown { target: t, drive, out, room });
     }
     v
 }
@@ -296,9 +304,14 @@ pub(crate) fn about(s: &Shown) -> String {
         ("", false) => "Drive",
         (w, _) => w,
     };
-    let line = match s.target.free {
-        0 => format!("{what}, {}: {}", size(s.drive.size), contents(s.drive)),
-        free => format!("{what}, {}: {} free after {}", size(s.drive.size), size(free), contents(s.drive)),
+    let line = match &s.room {
+        None => format!("{what}, {}: {}", size(s.drive.size), contents(s.drive)),
+        Some(r) => format!(
+            "{what}, {}: {} free {}",
+            size(s.drive.size),
+            size(r.bytes(s.drive.sector)),
+            free::place(s.drive, r)
+        ),
     };
     match s.out {
         Some(why) => format!("{line}. Not this one: {why}"),
@@ -485,17 +498,17 @@ fn after_image(
         let n = s.choose(&format!("Install {} on", image.name), &lines, 0)?;
         let t = usable[n];
         // In free space: how much of it.
-        let gib = match t.target.free {
-            0 => None,
-            free => match free::how_much(s, free) {
+        let gib = match &t.room {
+            None => None,
+            Some(r) => match free::how_much(s, r.bytes(t.drive.sector)) {
                 Some(g) => g,
                 None => continue,
             },
         };
         let Some(fs) = pick(s, "File system", &i.filesystems(), |f| f.name) else { continue };
         let Some(backend) = pick(s, "bootc backend", &i.backends(), |b| b.name()) else { continue };
-        let (head, confirm) = match t.target.free {
-            0 => {
+        let (head, confirm) = match &t.room {
+            None => {
                 let what = if t.target.what.is_empty() { "drive" } else { t.target.what.as_str() };
                 let erase = format!("Erase the {what} {}, {}", model(t.drive), size(t.drive.size));
                 let gone = match contents(t.drive).as_str() {
@@ -507,11 +520,14 @@ fn after_image(
                     line(&erase, format!("{gone} Then {} is installed.", image.name), "warning"),
                 )
             }
-            free => {
-                let new = size(gib.map_or(free, |g| g << 30));
+            Some(r) => {
+                let new = size(gib.map_or(r.bytes(t.drive.sector), |g| g << 30));
                 let what = format!(
-                    "A new partition of {new} in free space on {}; nothing on it is erased. Then {} is installed.",
+                    "A new partition of {new} on {}, in the free space {}. {}Nothing on the drive is erased. Then {} \
+                     is installed.",
                     model(t.drive),
+                    free::place(t.drive, r),
+                    free::renumbered(t.drive, r.slot, true),
                     image.name
                 );
                 (
@@ -523,9 +539,9 @@ fn after_image(
         if s.choose(&head, &[line("Back", "", "advanced"), confirm], 0) != Some(1) {
             continue;
         }
-        let text = match t.target.free {
-            0 => settings_text(image, &t.target, fs, backend),
-            _ => settings_text(image, &t.target, fs, backend)
+        let text = match t.room {
+            None => settings_text(image, &t.target, fs, backend),
+            Some(_) => settings_text(image, &t.target, fs, backend)
                 .and_then(|text| free::settings(text, &free::label(&image.name, &found.drives), gib)),
         };
         let text = match text {
