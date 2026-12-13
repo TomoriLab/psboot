@@ -9,6 +9,11 @@ fn d(c: char) -> String {
 
 const O: &str = "ghcr.io/o/ps5-";
 
+/// The runtime [`catalog_json`] names.
+fn runtime() -> String {
+    format!("{O}install-runtime@sha256:{}", "e".repeat(64))
+}
+
 /// A catalog whose ps5 list has bazzite (digest a), bluefin (b), an image not pushed yet, and the runtime (e).
 fn catalog_json(bluefin: char) -> String {
     format!(
@@ -238,16 +243,19 @@ fn the_settings_for_each_choice() {
         settings: "target=usb\ndrive=sda\ndrive_size=32017047552\n".into(),
         ..Default::default()
     };
-    let text = settings_text(&image("bazzite"), &usb, &settings::BTRFS, Backend::Composefs).unwrap();
+    let rt = runtime();
+    let text = settings_text(&image("bazzite"), &usb, &settings::BTRFS, Backend::Composefs, Some(&rt)).unwrap();
     assert_eq!(
         text,
         format!(
-            "image={O}bazzite:stable\nfilesystem=btrfs\nbackend=composefs\ntarget=usb\ndrive=sda\ndrive_size=32017047552\n"
+            "image={O}bazzite:stable\nfilesystem=btrfs\nbackend=composefs\nruntime={rt}\ntarget=usb\ndrive=sda\n\
+             drive_size=32017047552\n"
         )
     );
     assert_eq!(settings::drive(&text), Ok(Some(("sda", 32017047552))));
     let m2 = Target { settings: "target=m2\n\ndrive=nvme0n1\ndrive_size=2000398934016".into(), ..Default::default() };
-    let text = settings_text(&image("bluefin"), &m2, &settings::EXT4, Backend::Ostree).unwrap();
+    // No catalog came: the installer's own runtime, or a store's.
+    let text = settings_text(&image("bluefin"), &m2, &settings::EXT4, Backend::Ostree, None).unwrap();
     assert!(
         text.ends_with("filesystem=ext4\nbackend=ostree\ntarget=m2\ndrive=nvme0n1\ndrive_size=2000398934016\n"),
         "{text}"
@@ -255,14 +263,15 @@ fn the_settings_for_each_choice() {
     // What the installer would refuse is refused here.
     let bad = Target { settings: "drive=/dev/sda\n".into(), ..Default::default() };
     assert_eq!(
-        settings_text(&image("x"), &bad, &settings::EXT4, Backend::Ostree),
+        settings_text(&image("x"), &bad, &settings::EXT4, Backend::Ostree, None),
         Err("drive /dev/sda: a disk's name, as sda".into())
     );
     let bare = Target { settings: "usb\n".into(), ..Default::default() };
-    assert!(settings_text(&image("x"), &bare, &settings::EXT4, Backend::Ostree).is_err());
+    assert!(settings_text(&image("x"), &bare, &settings::EXT4, Backend::Ostree, None).is_err());
     let mut broken = image("x");
     broken.image = "a\nb".into();
-    assert!(settings_text(&broken, &usb, &settings::EXT4, Backend::Ostree).is_err());
+    assert!(settings_text(&broken, &usb, &settings::EXT4, Backend::Ostree, None).is_err());
+    assert!(settings_text(&image("x"), &usb, &settings::EXT4, Backend::Ostree, Some("a\nb")).is_err());
 }
 
 /// Keys pressed: each screen's answer in turn, and what the screens showed.
@@ -365,7 +374,9 @@ fn an_install_from_the_screens() {
         started[0],
         (
             format!(
-                "image={O}bluefin:stable\nfilesystem=ext4\nbackend=ostree\ntarget=usb\ndrive=sda\ndrive_size=32017047552\n"
+                "image={O}bluefin:stable\nfilesystem=ext4\nbackend=ostree\nruntime={}\ntarget=usb\ndrive=sda\n\
+                 drive_size=32017047552\n",
+                runtime()
             ),
             Some("eth0".into())
         )
@@ -793,8 +804,9 @@ fn an_install_in_free_space() {
         started[..],
         [(
             format!(
-                "image={O}bluefin:stable\nfilesystem=xfs\nbackend=ostree\ntarget=free\ndrive=sda\n\
-                 drive_size=274877906944\nlabel=bluefin\n"
+                "image={O}bluefin:stable\nfilesystem=xfs\nbackend=ostree\nruntime={}\ntarget=free\ndrive=sda\n\
+                 drive_size=274877906944\nlabel=bluefin\n",
+                runtime()
             ),
             Some("eth0".into())
         )]

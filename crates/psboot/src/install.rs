@@ -320,10 +320,18 @@ pub(crate) fn about(s: &Shown) -> String {
 }
 
 /// The settings the installer is started with.
-pub(crate) fn settings_text(image: &Image, t: &Target, fs: &Filesystem, backend: Backend) -> Result<String, String> {
+pub(crate) fn settings_text(
+    image: &Image,
+    t: &Target,
+    fs: &Filesystem,
+    backend: Backend,
+    runtime: Option<&str>,
+) -> Result<String, String> {
     let mut text = String::new();
     for (k, v) in
         [(settings::IMAGE, image.image.as_str()), (settings::FILESYSTEM, fs.name), (settings::BACKEND, backend.name())]
+            .into_iter()
+            .chain(runtime.map(|r| (settings::RUNTIME, r)))
     {
         settings::check(k, v)?;
         text.push_str(&format!("{k}={v}\n"));
@@ -465,7 +473,9 @@ pub(crate) fn flow(s: &mut dyn Screens, i: &dyn Installer, look: &dyn Fn(bool) -
                 None => continue,
             }
         }
-        match after_image(s, i, &found, &image, net) {
+        // The catalog's runtime makes the root; a store that has the image names its own.
+        let runtime = list.as_ref().and_then(|l| l.runtime.as_deref());
+        match after_image(s, i, &found, &image, runtime, net) {
             Some(o) => return o,
             None => continue,
         }
@@ -478,6 +488,7 @@ fn after_image(
     i: &dyn Installer,
     found: &Found,
     image: &Image,
+    runtime: Option<&str>,
     net: Option<&str>,
 ) -> Option<Outcome> {
     // Its only store is no target.
@@ -540,8 +551,8 @@ fn after_image(
             continue;
         }
         let text = match t.room {
-            None => settings_text(image, &t.target, fs, backend),
-            Some(_) => settings_text(image, &t.target, fs, backend)
+            None => settings_text(image, &t.target, fs, backend, runtime),
+            Some(_) => settings_text(image, &t.target, fs, backend, runtime)
                 .and_then(|text| free::settings(text, &free::label(&image.name, &found.drives), gib)),
         };
         let text = match text {
