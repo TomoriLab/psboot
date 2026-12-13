@@ -34,9 +34,9 @@ fn guid() -> Res<String> {
     Ok(gpt::guid(&g))
 }
 
-/// The used entries of the GPT on `f` and the one to add for a root labelled `label`: in the room psboot_blk::free
-/// finds, `bytes` of it or all of it. Writes nothing.
-pub fn plan(f: &File, sector: u64, bytes: Option<u64>, label: &str) -> Res<(Vec<Entry>, Entry)> {
+/// The used entries of the GPT on `f`, the one to add for a root labelled `label` in the room psboot_blk::free
+/// finds, `bytes` of it or all of it, and where that is, in words. Writes nothing.
+pub fn plan(f: &File, sector: u64, bytes: Option<u64>, label: &str) -> Res<(Vec<Entry>, Entry, String)> {
     let (l, was) = gpt::both(f, sector)?;
     let room = free::room(sector, (l.first_usable, l.last_usable), l.entries, &was)?;
     let (first_lba, last_lba) = free::sized(&room, sector, bytes)?;
@@ -46,22 +46,42 @@ pub fn plan(f: &File, sector: u64, bytes: Option<u64>, label: &str) -> Res<(Vec<
     }
     let kind = if gpt::ROOT.is_empty() { gpt::LINUX_DATA } else { gpt::ROOT };
     let e = Entry { n: room.slot, kind: kind.into(), uuid: guid()?, name, first_lba, last_lba, attrs: 0 };
-    Ok((was, e))
+    let mut place = format!("in the free space {}", free::place(&room, &was));
+    if let Some(r) = free::renumbered(&free::moved(&was, e.n, true), true) {
+        place += &format!("; {r}");
+    }
+    Ok((was, e, place))
 }
 
-/// `e` added to the GPT on `f`, which still has `was`: the first MiB of its partition emptied, then the entry, read
-/// back.
-pub fn add(f: &File, sector: u64, was: &[Entry], e: &Entry) -> Res {
-    if gpt::both(f, sector)?.1 != was {
-        return Err("its partitions changed since they were read".into());
+/// `was` with `e` put in its slot, those from there on one slot up.
+pub fn with(was: &[Entry], e: &Entry) -> Vec<Entry> {
+    let up = |x: &Entry| Entry { n: if x.n >= e.n { x.n + 1 } else { x.n }, ..x.clone() };
+    let mut now: Vec<Entry> = was.iter().map(up).chain([e.clone()]).collect();
+    now.sort_by_key(|x| x.n);
+    now
+}
+
+/// `was` without partition `n`, those after it one slot down.
+pub fn without(was: &[Entry], n: u32) -> Vec<Entry> {
+    let down = |x: &Entry| Entry { n: if x.n > n { x.n - 1 } else { x.n }, ..x.clone() };
+    was.iter().filter(|x| x.n != n).map(down).collect()
+}
+
+fn unchanged(f: &File, sector: u64, was: &[Entry]) -> Res {
+    match gpt::both(f, sector)?.1 == was {
+        true => Ok(()),
+        false => Err("its partitions changed since they were read".into()),
     }
+}
+
+/// `e` added to the GPT on `f`, which still has `was`, those from its slot on moved one slot up (gpt::shift): the
+/// first MiB of its partition emptied, then the table, read back.
+pub fn add(f: &File, sector: u64, was: &[Entry], e: &Entry) -> Res {
+    unchanged(f, sector, was)?;
     let mib = vec![0; ALIGN.min((e.last_lba + 1 - e.first_lba) * sector) as usize];
     f.write_all_at(&mib, e.first_lba * sector).and_then(|_| f.sync_data()).map_err(|e| e.to_string())?;
-    gpt::set_entry(f, sector, was, e.n, Some(e)).map_err(|e| e.to_string())?;
-    let mut want = was.to_vec();
-    want.push(e.clone());
-    want.sort_by_key(|x| x.n);
-    read_back(f, sector, &want)
+    gpt::shift(f, sector, was, e.n, Some(e)).map_err(|e| e.to_string())?;
+    read_back(f, sector, &with(was, e))
 }
 
 fn read_back(f: &File, sector: u64, want: &[Entry]) -> Res {
@@ -84,11 +104,54 @@ pub fn removal(f: &File, sector: u64, n: u32, name: Option<&str>) -> Res<(Vec<En
     Ok((was, e))
 }
 
-/// Partition `n` taken out of the GPT on `f`, which still has `was`; read back.
+/// Partition `n` taken out of the GPT on `f`, which still has `was`, those after it moved one slot down; read back.
 pub fn delete(f: &File, sector: u64, was: &[Entry], n: u32) -> Res {
-    gpt::set_entry(f, sector, was, n, None).map_err(|e| e.to_string())?;
-    let want: Vec<Entry> = was.iter().filter(|e| e.n != n).cloned().collect();
-    read_back(f, sector, &want)
+    unchanged(f, sector, was)?;
+    gpt::shift(f, sector, was, n, None).map_err(|e| e.to_string())?;
+    read_back(f, sector, &without(was, n))
+}
+
+fn lbas(v: &[Entry]) -> Vec<(u32, u64, u64)> {
+    v.iter().map(|e| (e.n, e.first_lba, e.last_lba)).collect()
+}
+
+/// The table of `disk` changed from `was` to `now` by `write`, the kernel's partitions kept the table's: first the
+/// partitions of `was` whose number or LBAs change (`out`) are taken out of the kernel's, which is refused, nothing
+/// written, while one is in use; after the write, those `now` has and the kernel lacks are added (BLKPG: BLKRRPART
+/// fails while any partition of the disk is in use). When the write fails, the kernel is given the table the disk
+/// has then as UEFI and Linux read it (the primary, else the backup): the old one or the new one. A disk image
+/// (no block device) only has the write.
+fn kernel_kept(
+    disk: &str,
+    sector: u64,
+    was: &[Entry],
+    out: &[Entry],
+    now: &[Entry],
+    write: impl FnOnce() -> Res,
+) -> Res {
+    if !is_block(disk) {
+        return write();
+    }
+    blkpg::kernel_take(disk, sector, &lbas(out))?;
+    let wrote = write();
+    let table = match wrote {
+        Ok(()) => now.to_vec(),
+        Err(_) => File::open(disk).ok().and_then(|f| gpt::read(&f, sector)).unwrap_or_default(),
+    };
+    let told = blkpg::kernel_parts(disk, sector, &lbas(&table));
+    let which = if table == was {
+        "the old one"
+    } else if table == now {
+        "the new one"
+    } else {
+        "neither"
+    };
+    match (wrote, told) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(e)) => Err(format!("{e}: {disk}'s table is the new one; a restart reads it")),
+        (Err(w), Ok(())) => Err(format!("{w}; {disk}'s table read now is {which}, and the kernel has it")),
+        (Err(w), Err(e)) => Err(format!("{w}; {disk}'s table read now is {which}; {e}; a restart reads it")),
+    }
 }
 
 fn whole_disk(drive: &str) -> Res<String> {
@@ -103,9 +166,9 @@ fn open_rw(disk: &str) -> Res<File> {
     OpenOptions::new().read(true).write(true).open(disk).map_err(|e| format!("{disk}: {e}"))
 }
 
-/// `remove DRIVE N`: partition N of the whole disk DRIVE deleted from its table once agreed to, when psboot's
-/// installer made it and it is the table's last; with `name`, only while it is named so. The kernel lets go of it
-/// first, which it does not while it is in use.
+/// `remove DRIVE N`: partition N of the whole disk DRIVE taken out of its table once agreed to, when psboot's
+/// installer made it, those after it moved one slot down; with `name`, only while it is named so. Refused, nothing
+/// written, while it or one that moves is in use.
 pub fn remove(drive: &str, n: u32, name: Option<&str>, yes: bool) -> Res {
     let disk = whole_disk(drive)?;
     let sector = sector_of(&disk);
@@ -115,13 +178,30 @@ pub fn remove(drive: &str, n: u32, name: Option<&str>, yes: bool) -> Res {
     let part = part_path(&disk, n);
     let mib = ((e.last_lba + 1 - e.first_lba) * sector) >> 20;
     log(&format!("{part}: {}, {mib} MiB", e.name));
-    ask(yes, &format!("This deletes {part} and all on it; nothing else on {disk} changes."), "DELETE")?;
-    if is_block(&disk) {
-        blkpg::kernel_del(&disk, n)?;
-    }
-    delete(&open_rw(&disk)?, sector, &was, n).map_err(|e| format!("{disk}: {e}"))?;
-    log(&format!("{part} ({}) deleted; the rest of {disk} is as it was", e.name));
+    let moved = free::moved(&was, n, false);
+    let then = free::renumbered(&moved, false).map_or(String::new(), |r| format!(" Then {r}."));
+    let what = format!("This deletes {part} and all on it.{then} Nothing else on {disk} changes.");
+    ask(yes, &what, "DELETE")?;
+    let out: Vec<Entry> = was.iter().filter(|x| x.n >= n).cloned().collect();
+    let now = without(&was, n);
+    kernel_kept(&disk, sector, &was, &out, &now, || delete(&open_rw(&disk)?, sector, &was, n))
+        .map_err(|e| format!("{disk}: {e}"))?;
+    log(&format!("{part} ({}) deleted{}", e.name, then.trim_end_matches('.').replace(" Then", ";")));
     Ok(())
+}
+
+/// `e` added to `disk` of `bytes`, whose GPT still has `was` (as [`plan`] found them), the kernel's partitions kept
+/// the table's ([`kernel_kept`]): refused, nothing written, while a partition that moves is in use.
+pub fn put(disk: &str, sector: u64, bytes: u64, was: &[Entry], e: &Entry) -> Res {
+    let mut f = open_rw(disk)?;
+    let size = f.seek(SeekFrom::End(0)).map_err(|e| format!("{disk}: {e}"))?;
+    if size != bytes {
+        return Err(format!("{disk} has {size} bytes now, not {bytes}; not changing it"));
+    }
+    unchanged(&f, sector, was).map_err(|e| format!("{disk}: {e}; not changing it"))?;
+    log(&format!("{disk}: adding partition {} ({})", e.n, e.name));
+    let out: Vec<Entry> = was.iter().filter(|x| x.n >= e.n).cloned().collect();
+    kernel_kept(disk, sector, was, &out, &with(was, e), || add(&f, sector, was, e)).map_err(|e| format!("{disk}: {e}"))
 }
 
 /// Where [`Free::find`] puts the root.
@@ -166,11 +246,11 @@ impl Target for Free {
         let disk = named_disk(&self.name, self.bytes)?;
         let sector = sector_of(&disk);
         let f = File::open(&disk).map_err(|e| format!("{disk}: {e}"))?;
-        let (was, entry) =
+        let (was, entry, place) =
             plan(&f, sector, self.size, &root.label).map_err(|e| format!("{disk}: {e}; not changing it"))?;
         log(&format!(
-            "{disk}: partition {} ({}), {} MiB of its free space, once the image and the runtime are found; \
-             nothing else on it changes",
+            "{disk}: partition {} ({}), {} MiB {place}, once the image and the runtime are found; nothing on any \
+             other partition changes",
             entry.n,
             entry.name,
             ((entry.last_lba + 1 - entry.first_lba) * sector) >> 20
@@ -183,17 +263,8 @@ impl Target for Free {
         let a = self.at()?;
         let (disk, e) = (&a.disk, &a.entry);
         let step = Step::start("adding the partition")?;
-        let mut f = open_rw(disk)?;
-        let size = f.seek(SeekFrom::End(0)).map_err(|e| format!("{disk}: {e}"))?;
-        if size != self.bytes {
-            return Err(format!("{disk} has {size} bytes now, not {}; not changing it", self.bytes));
-        }
-        log(&format!("{disk}: adding partition {} ({})", e.n, e.name));
-        add(&f, a.sector, &a.was, e).map_err(|e| format!("{disk}: {e}"))?;
-        drop((f, step));
-        if is_block(disk) {
-            blkpg::kernel_parts(disk, a.sector, &[(e.n, e.first_lba, e.last_lba)])?;
-        }
+        put(disk, a.sector, self.bytes, &a.was, e)?;
+        drop(step);
         log(&format!("installing to {}", part_path(disk, e.n)));
         Ok(())
     }

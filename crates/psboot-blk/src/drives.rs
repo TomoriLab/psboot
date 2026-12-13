@@ -55,6 +55,8 @@ pub struct Drive {
     pub table: Table,
     /// A GPT's room for partitions: bytes from its first usable LBA to after its last; else 0 and 0.
     pub usable: (u64, u64),
+    /// A GPT's slots, used or not (128 for one whose header is elsewhere); else 0.
+    pub slots: u32,
     /// A file system on the whole disk, and its label.
     pub fs: String,
     pub label: String,
@@ -105,6 +107,7 @@ fn drive(dir: &Path, node: &Path, name: String) -> Option<Drive> {
     if let Some(((first, last), entries)) = found {
         d.table = Table::Gpt;
         d.usable = (first * sector, (last + 1) * sector);
+        d.slots = gpt::slots(&f, sector).unwrap_or(128);
         d.parts = entries
             .into_iter()
             .map(|e| part(&f, e.n, e.first_lba * sector, (e.last_lba + 1 - e.first_lba) * sector, e.name, e.kind))
@@ -306,7 +309,7 @@ mod tests {
             (a.size, a.sector, a.table, a.model.as_str(), a.removable, a.usb),
             (32 << 20, 512, Table::Gpt, "QEMU HARDDISK", false, false)
         );
-        assert_eq!(a.usable, (1 << 20, (32 << 20) - 33 * 512));
+        assert_eq!((a.usable, a.slots), ((1 << 20, (32 << 20) - 33 * 512), 128));
         let esp = Partition {
             n: 1,
             start: 1 << 20,

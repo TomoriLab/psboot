@@ -7,7 +7,8 @@ pub const CONF: &str = "etc/psboot/install.conf";
 pub const LIST: &str = "list";
 pub const TITLE: &str = "title";
 pub const RESTART_INTO: &str = "restart_into";
-/// Its target (the settings' `target=`): a new partition in a drive's free space, nothing else on it changed.
+/// Its target (the settings' `target=`): a new partition in a drive's free space, the partitions
+/// after it one number higher, nothing on them changed.
 pub const FREE: &str = "free";
 /// Made while an install or a store runs, by any installer on psboot-install: it stops at its next safe point.
 pub const CANCEL: &str = "/run/psboot-install.cancel";

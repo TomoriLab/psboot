@@ -1,6 +1,6 @@
 //! psboot-install: psboot's own installer, psboot_install with the generic platform ([`psboot_install::generic`]),
-//! as psboot's "Install Linux…" runs it: a new partition in a drive's free space, nothing else on the drive changed;
-//! `remove` deletes one again.
+//! as psboot's "Install Linux…" runs it: a new partition in a drive's free space, nothing on another partition
+//! changed but the number of those after it; `remove` deletes one again.
 use psboot_images::installer::CONF;
 use psboot_install::generic::{self, GENERIC};
 use psboot_install::platform;
@@ -10,16 +10,16 @@ use std::path::Path;
 use std::process::exit;
 
 const USAGE: &str = "\
-Installs a Linux image from an image list in a new partition in a drive's free space, nothing else on the drive
-changed: psboot's Install Linux… runs it.
+Installs a Linux image from an image list in a new partition in a drive's free space, nothing on the drive's
+other partitions changed but the number of those after it: psboot's Install Linux… runs it.
 
 Usage:
   psboot-install auto ROOT --settings FILE [--net IFACE]
                                  install as FILE says (image=, target=free, drive= and drive_size=, size_gib=,
                                  label=...); ROOT is LABEL=<the root's label>
   psboot-install remove DRIVE N  delete partition N of DRIVE (sda, /dev/nvme0n1) and all on it, when this
-                                 installer made it (its GPT name starts with psboot:) and no partition comes
-                                 after it in the table
+                                 installer made it (its GPT name starts with psboot:); the partitions after
+                                 it get a number one lower
   psboot-install store IMAGE --to DRIVE [--live]
                                  store IMAGE and the installer runtime in the image store (psboot/images/) on
                                  DRIVE, a FAT, exFAT or ext4 partition or the directory one is mounted on, for an

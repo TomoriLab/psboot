@@ -72,21 +72,33 @@ pub fn kernel_parts(disk: &str, sector: u64, parts: &[(u32, u64, u64)]) -> Res {
     Ok(())
 }
 
-/// disk's partition n gone from the kernel, where it has one: refused while it is in use (mounted, say).
-pub fn kernel_del(disk: &str, n: u32) -> Res {
+/// disk's partitions `parts` (n, first LBA, last LBA, as its table has them now) taken out of the kernel's, the
+/// highest number first, those it has: refused when one is in use (mounted, say), the ones taken out by then put
+/// back as they were, so that nothing changed. For a table that is about to change their numbers: a partition the
+/// kernel has may not take a number or LBAs another has, and BLKRRPART fails while any partition of the disk is in
+/// use.
+pub fn kernel_take(disk: &str, sector: u64, parts: &[(u32, u64, u64)]) -> Res {
     ok("udevadm", &["settle", "--timeout=10"]);
     let name = dev_name(disk).ok_or_else(|| format!("{disk}: no such device"))?;
-    if !Path::new(&part_path(&format!("/sys/class/block/{name}"), n)).exists() {
-        return Ok(());
-    }
     let f = File::open(disk).map_err(|e| format!("{disk}: {e}"))?;
-    let mut p = BlkpgPart { start: 0, length: 0, pno: n as i32, devname: [0; 64], volname: [0; 64] };
-    let a = BlkpgArg { op: BLKPG_DEL_PARTITION, flags: 0, datalen: size_of::<BlkpgPart>() as i32, data: &mut p };
-    if unsafe { libc::ioctl(f.as_raw_fd(), BLKPG, &a) } != 0 {
+    let mut parts = parts.to_vec();
+    parts.sort_by_key(|p| std::cmp::Reverse(p.0));
+    let mut taken = vec![];
+    for &(n, first, last) in &parts {
+        if !Path::new(&part_path(&format!("/sys/class/block/{name}"), n)).exists() {
+            continue;
+        }
+        let mut p = BlkpgPart { start: 0, length: 0, pno: n as i32, devname: [0; 64], volname: [0; 64] };
+        let a = BlkpgArg { op: BLKPG_DEL_PARTITION, flags: 0, datalen: size_of::<BlkpgPart>() as i32, data: &mut p };
+        if unsafe { libc::ioctl(f.as_raw_fd(), BLKPG, &a) } == 0 {
+            taken.push((n, first, last));
+            continue;
+        }
         let e = io::Error::last_os_error();
+        let back = kernel_parts(disk, sector, &taken).err().map_or(String::new(), |b| format!("; {b}"));
         return Err(match e.raw_os_error() {
-            Some(libc::EBUSY) => format!("{}: in use (mounted?); not removing it", part_path(disk, n)),
-            _ => format!("the kernel did not let go of partition {n} of {disk}: {e}"),
+            Some(libc::EBUSY) => format!("{} is in use (mounted?): not changing {disk}{back}", part_path(disk, n)),
+            _ => format!("the kernel did not let go of partition {n} of {disk}: {e}; not changing it{back}"),
         });
     }
     Ok(())

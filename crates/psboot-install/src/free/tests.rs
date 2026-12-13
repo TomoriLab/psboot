@@ -99,6 +99,26 @@ fn changed(before: &[u8], after: &[u8], sector: u64) -> Vec<u64> {
     (0..before.len() / s).filter(|&i| before[i * s..][..s] != after[i * s..][..s]).map(|i| i as u64).collect()
 }
 
+/// The sectors that differ outside those a change may write: both headers, both entry arrays (128 entries) and the
+/// first MiB of each partition in `new`.
+fn outside(before: &[u8], after: &[u8], sector: u64, new: &[&Entry]) -> Vec<u64> {
+    let (last, es) = (before.len() as u64 / sector - 1, 128 * 128 / sector);
+    let mib = MIB / sector;
+    let allowed = |i: &u64| {
+        (1..2 + es).contains(i)
+            || (last - es..=last).contains(i)
+            || new.iter().any(|e| (e.first_lba..e.first_lba + mib).contains(i))
+    };
+    changed(before, after, sector).into_iter().filter(|i| !allowed(i)).collect()
+}
+
+/// Slot n's 128 bytes in each copy.
+fn slot(img: &[u8], sector: u64, n: u32) -> [Vec<u8>; 2] {
+    let (last, es) = (img.len() as u64 / sector - 1, 128 * 128 / sector);
+    let at = |lba: u64| img[(lba * sector) as usize + (n as usize - 1) * 128..][..128].to_vec();
+    [at(2), at(last - es)]
+}
+
 /// Slot n's bytes in both copies changed by `f`, their CRC32s made again: a table the tools would not write.
 fn patch(img: &File, sector: u64, n: u32, f: impl Fn(&mut [u8])) {
     let last = img.metadata().unwrap().len() / sector - 1;
@@ -129,9 +149,10 @@ fn pc_512(name: &str) -> (PathBuf, File) {
 #[test]
 fn added_and_removed_with_512_byte_sectors() {
     let (img, f) = pc_512("pc");
-    let (was, e) = plan(&f, 512, Some(10 * MIB + 5), "fedora").unwrap();
+    let (was, e, place) = plan(&f, 512, Some(10 * MIB + 5), "fedora").unwrap();
     assert_eq!((was.len(), e.n, e.first_lba, e.last_lba), (2, 3, 40960, 40960 + 20480 - 1));
     assert_eq!((e.name.as_str(), e.kind.as_str()), ("psboot:fedora", gpt::ROOT));
+    assert_eq!(place, "in the free space after partition 2 (Linux)");
     // Something of an old file system where it goes.
     f.write_all_at(b"old", e.first_lba * 512 + 1024).unwrap();
     let before = fs::read(&img).unwrap();
@@ -161,7 +182,7 @@ fn added_and_removed_with_4096_byte_sectors() {
     fdisk_4k(&img, &[(256, 2303, ESP, "esp"), (2304, 5119, LINUX_DATA, "home")]);
     verified(&img, 4096);
     let before = fs::read(&img).unwrap();
-    let (was, e) = plan(&f, 4096, None, "bazzite").unwrap();
+    let (was, e, _) = plan(&f, 4096, None, "bazzite").unwrap();
     let last = 64 * MIB / 4096 - 1;
     // All of the free space, whole MiB: 256 sectors each.
     assert_eq!((was.len(), e.n, e.first_lba, e.last_lba), (2, 3, 5120, (last - 4) / 256 * 256 - 1));
@@ -178,38 +199,120 @@ fn added_and_removed_with_4096_byte_sectors() {
     let _ = fs::remove_file(&img);
 }
 
-/// A Mac's disk as the Asahi installer leaves it with "UEFI environment only": the iBoot system container,
-/// macOS, the stub, psboot's ESP, free space, the system recovery last; or with free space after that too.
+/// A Mac's disk as the Asahi installer leaves it with "UEFI environment only", 4096-byte sectors: the iBoot system
+/// container, macOS, the stub, psboot's ESP, free space, the system recovery last.
+fn mac(name: &str, size: u64) -> (PathBuf, File, (u64, u64)) {
+    let (img, f) = image(name, size);
+    let recovery = (256 * MIB / 4096 - 6 - 2560, 256 * MIB / 4096 - 6);
+    fdisk_4k(
+        &img,
+        &[
+            (256, 1535, APPLE_ISC, "iBootSystemContainer"),
+            (1536, 15359, APFS, "Container"),
+            (15360, 20479, APFS, "Container"),
+            (20480, 25599, ESP, "EFI"),
+            (recovery.0, recovery.1, APPLE_RECOVERY, "RecoveryOSContainer"),
+        ],
+    );
+    verified(&img, 4096);
+    (img, f, recovery)
+}
+
+/// Two roots between the ESP and the recovery, the recovery's entry moved up each time, byte for byte; the first
+/// removed, the second and the recovery moved down; then the second. Each table clean to fdisk and to
+/// psboot_blk::gpt, and nothing written outside the headers, the entries and the new partitions' first MiB.
 #[test]
-fn a_macs_disk_is_left_as_it_is() {
-    for (size, after) in [(256 * MIB, false), (300 * MIB, true)] {
-        let (img, f) = image("mac", size);
-        let recovery = (256 * MIB / 4096 - 6 - 2560, 256 * MIB / 4096 - 6);
-        fdisk_4k(
-            &img,
-            &[
-                (256, 1535, APPLE_ISC, "iBootSystemContainer"),
-                (1536, 15359, APFS, "Container"),
-                (15360, 20479, APFS, "Container"),
-                (20480, 25599, ESP, "EFI"),
-                (recovery.0, recovery.1, APPLE_RECOVERY, "RecoveryOSContainer"),
-            ],
+fn a_macs_disk_gains_roots_before_its_recovery() {
+    for size in [256 * MIB, 300 * MIB] {
+        let (img, f, recovery) = mac("mac", size);
+        let original = fs::read(&img).unwrap();
+        let rec = slot(&original, 4096, 5);
+        // The first: 64 MiB.
+        let (was, a, place) = plan(&f, 4096, Some(64 * MIB), "fedora").unwrap();
+        assert_eq!((a.n, a.first_lba, a.last_lba), (5, 25600, 25600 + 64 * 256 - 1));
+        assert_eq!(
+            place,
+            "in the free space between partition 4 (EFI system) and partition 5 (Apple recovery); partition 5 \
+             (Apple recovery) becomes partition 6"
         );
+        add(&f, 4096, &was, &a).unwrap();
         verified(&img, 4096);
-        let before = fs::read(&img).unwrap();
-        let e = plan(&f, 4096, Some(64 * MIB), "fedora").unwrap_err();
-        let want = match after {
-            false => "an Apple Silicon disk: its free space is before its last partition (5)",
-            true => "an Apple Silicon disk: nothing goes after its last partition (5)",
-        };
-        assert!(e.starts_with(want), "{e}");
+        let one = fs::read(&img).unwrap();
+        assert_eq!(slot(&one, 4096, 6), rec, "the recovery's entry, byte for byte, one slot up");
+        for n in 1..=4 {
+            assert_eq!(slot(&one, 4096, n), slot(&original, 4096, n));
+        }
+        assert_eq!(outside(&original, &one, 4096, &[&a]), Vec::<u64>::new());
+        let names: Vec<String> = listed(&img, 4096).into_iter().map(|p| p.4).collect();
+        assert_eq!(
+            names,
+            ["iBootSystemContainer", "Container", "Container", "EFI", "psboot:fedora", "RecoveryOSContainer"]
+        );
+        assert_eq!(listed(&img, 4096)[5].1..=listed(&img, 4096)[5].2, recovery.0..=recovery.1);
+        // The second, all of what is left: after the first.
+        let (was, b, place) = plan(&f, 4096, None, "bazzite").unwrap();
+        assert_eq!((b.n, b.first_lba, b.last_lba), (6, a.last_lba + 1, recovery.0 / 256 * 256 - 1));
+        let want = "in the free space between partition 5 (psboot:fedora) and partition 6 (Apple recovery); \
+                    partition 6 (Apple recovery) becomes partition 7";
+        assert_eq!(place, want);
+        add(&f, 4096, &was, &b).unwrap();
+        verified(&img, 4096);
+        let two = fs::read(&img).unwrap();
+        assert_eq!(slot(&two, 4096, 7), rec);
+        assert_eq!(slot(&two, 4096, 5), slot(&one, 4096, 5));
+        assert_eq!(outside(&one, &two, 4096, &[&b]), Vec::<u64>::new());
+        // No more room: refused, nothing written.
+        assert!(plan(&f, 4096, None, "x").unwrap_err().starts_with("an Apple Silicon disk with no free MiB"));
+        // The first removed: the second and the recovery one slot down, byte for byte.
+        let (was, _) = removal(&f, 4096, 5, Some("psboot:fedora")).unwrap();
+        delete(&f, 4096, &was, 5).unwrap();
+        verified(&img, 4096);
+        let three = fs::read(&img).unwrap();
+        assert_eq!(slot(&three, 4096, 5), slot(&two, 4096, 6));
+        assert_eq!(slot(&three, 4096, 6), rec);
+        assert_eq!(slot(&three, 4096, 7), [vec![0; 128], vec![0; 128]]);
+        assert_eq!(outside(&two, &three, 4096, &[]), Vec::<u64>::new());
+        // Then the second: the disk as it was, but for the two partitions' first MiB.
+        let (was, _) = removal(&f, 4096, 5, Some("psboot:bazzite")).unwrap();
+        delete(&f, 4096, &was, 5).unwrap();
+        verified(&img, 4096);
+        let four = fs::read(&img).unwrap();
+        assert_eq!(outside(&original, &four, 4096, &[&a, &b]), Vec::<u64>::new());
+        assert_eq!(
+            changed(&original, &four, 4096).into_iter().filter(|&i| i < 25600).collect::<Vec<_>>(),
+            Vec::<u64>::new()
+        );
         // Neither Apple's nor the ESP are ours to remove.
         for n in 1..=5 {
             assert!(removal(&f, 4096, n, None).unwrap_err().contains("not made by psboot's installer"));
         }
-        assert_eq!(fs::read(&img).unwrap(), before);
         let _ = fs::remove_file(&img);
     }
+}
+
+/// A Mac's disk with no free space between its ESP and its recovery, and free space after the recovery and before
+/// the iBoot system container: refused, the image as it was.
+#[test]
+fn a_full_macs_disk_is_left_as_it_is() {
+    let (img, f) = image("macfull", 300 * MIB);
+    let recovery = (256 * MIB / 4096 - 6 - 2560, 256 * MIB / 4096 - 6);
+    fdisk_4k(
+        &img,
+        &[
+            (1024, 1535, APPLE_ISC, "iBootSystemContainer"),
+            (1536, 15359, APFS, "Container"),
+            (15360, recovery.0 - 1, ESP, "EFI"),
+            (recovery.0, recovery.1, APPLE_RECOVERY, "RecoveryOSContainer"),
+        ],
+    );
+    let before = fs::read(&img).unwrap();
+    let e = plan(&f, 4096, None, "fedora").unwrap_err();
+    assert!(
+        e.starts_with("an Apple Silicon disk with no free MiB between its first partition (1) and its last (4)"),
+        "{e}"
+    );
+    assert_eq!(fs::read(&img).unwrap(), before);
+    let _ = fs::remove_file(&img);
 }
 
 #[test]
@@ -264,7 +367,7 @@ fn refused_tables() {
     assert_eq!(fs::read(&img).unwrap(), good);
     let _ = fs::remove_file(&img);
 
-    // An unused slot before a used one.
+    // An unused slot before a used one; slots out of the disk's order.
     let (img, f) = image("gap", 64 * MIB);
     let p = img.display();
     tool(
@@ -274,10 +377,13 @@ fn refused_tables() {
         &format!("label: gpt\n{p}1 : start=2048, size=2048\n{p}3 : start=4096, size=2048\n"),
     );
     refused(&f, "slot 2 of its table is unused, and a partition comes after it");
-    // Free space between partitions only.
-    let script = "label: gpt\nstart=2048, size=2048\nstart=100000, size=30000\n";
-    tool("sfdisk", &["--quiet"], &img, script);
-    refused(&f, "its free space is between partitions");
+    tool(
+        "sfdisk",
+        &["--quiet"],
+        &img,
+        &format!("label: gpt\n{p}1 : start=8192, size=2048\n{p}2 : start=2048, size=2048\n"),
+    );
+    refused(&f, "its table is not in the disk's order: partition 2 comes before partition 1 on the disk");
     let _ = fs::remove_file(&img);
 }
 
@@ -287,27 +393,34 @@ fn verified_not(img: &Path) {
     assert!(!String::from_utf8_lossy(&o.stdout).contains("No errors detected."));
 }
 
+/// Free space between partitions is used, the partition after it moved up; ours are removed in any order, only
+/// ours.
 #[test]
-fn removed_only_ours_from_the_end() {
-    let (img, f) = pc_512("ours");
+fn between_partitions_and_removed_in_any_order() {
+    let (img, f) = image("between", 64 * MIB);
+    let script = "label: gpt\nstart=2048, size=2048, type=uefi, name=esp\nstart=100000, size=20000, name=home\n";
+    tool("sfdisk", &["--quiet"], &img, script);
     let before = fs::read(&img).unwrap();
+    let home = slot(&before, 512, 2);
+    let mut added = vec![];
     for (label, size) in [("a", 10 * MIB), ("b", 5 * MIB)] {
-        let (was, e) = plan(&f, 512, Some(size), label).unwrap();
+        let (was, e, _) = plan(&f, 512, Some(size), label).unwrap();
         add(&f, 512, &was, &e).unwrap();
+        verified(&img, 512);
+        added.push(e);
     }
-    verified(&img, 512);
     let names: Vec<String> = listed(&img, 512).into_iter().map(|p| p.4).collect();
-    assert_eq!(names, ["esp", "home", "psboot:a", "psboot:b"]);
-    let e = removal(&f, 512, 3, None).unwrap_err();
-    assert!(e.ends_with("remove partition 4 first"), "{e}");
-    assert!(removal(&f, 512, 2, None).unwrap_err().contains("its name does not start with psboot:"));
-    assert_eq!(removal(&f, 512, 4, Some("psboot:a")).unwrap_err(), "partition 4 is named psboot:b, not psboot:a");
-    for n in [4, 3] {
+    assert_eq!(names, ["esp", "psboot:a", "psboot:b", "home"]);
+    assert_eq!(slot(&fs::read(&img).unwrap(), 512, 4), home);
+    assert!(removal(&f, 512, 4, None).unwrap_err().contains("its name does not start with psboot:"));
+    assert_eq!(removal(&f, 512, 3, Some("psboot:a")).unwrap_err(), "partition 3 is named psboot:b, not psboot:a");
+    for n in [2, 2] {
         let (was, _) = removal(&f, 512, n, None).unwrap();
         delete(&f, 512, &was, n).unwrap();
         verified(&img, 512);
     }
-    assert_eq!(fs::read(&img).unwrap(), before);
+    let after = fs::read(&img).unwrap();
+    assert_eq!(outside(&before, &after, 512, &added.iter().collect::<Vec<_>>()), Vec::<u64>::new());
     let _ = fs::remove_file(&img);
 }
 
@@ -315,7 +428,7 @@ fn removed_only_ours_from_the_end() {
 #[test]
 fn not_added_to_a_table_that_changed() {
     let (img, f) = pc_512("changed");
-    let (was, e) = plan(&f, 512, Some(10 * MIB), "a").unwrap();
+    let (was, e, _) = plan(&f, 512, Some(10 * MIB), "a").unwrap();
     tool("sfdisk", &["--quiet", "--append"], &img, "start=40960, size=2048, name=theirs\n");
     f.write_all_at(b"theirs", 40960 * 512 + 1024).unwrap();
     let before = fs::read(&img).unwrap();
