@@ -6,6 +6,7 @@ pub mod auto;
 pub mod blkpg;
 pub mod config;
 pub mod kmod;
+pub mod live;
 pub mod method;
 pub mod mounts;
 pub mod net;
@@ -43,8 +44,8 @@ pub fn out(line: &str) {
 /// A line of the log, after the program's name.
 pub fn log(msg: &str) {
     static NAME: OnceLock<String> = OnceLock::new();
-    let name =
-        NAME.get_or_init(|| me().file_name().map_or(names().command.into(), |n| n.to_string_lossy().into_owned()));
+    let name = NAME
+        .get_or_init(|| me().file_name().map_or_else(|| names().command.into(), |n| n.to_string_lossy().into_owned()));
     out(&format!("{name}: {msg}"));
 }
 

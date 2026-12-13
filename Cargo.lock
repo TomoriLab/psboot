@@ -829,9 +829,12 @@ dependencies = [
  "psboot-blk",
  "psboot-bootc-layout",
  "psboot-core",
+ "psboot-formats",
  "psboot-images",
  "psboot-net",
  "psboot-registry",
+ "psboot-selinux",
+ "psboot-squashfs",
  "serde_json",
  "tar",
 ]

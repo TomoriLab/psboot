@@ -29,6 +29,7 @@ psboot-bootcfg = { path = "crates/psboot-bootcfg" }
 psboot-plugin = { path = "crates/psboot-plugin" }
 psboot-registry = { path = "crates/psboot-registry" }
 psboot-selinux = { path = "crates/psboot-selinux" }
+psboot-squashfs = { path = "crates/psboot-squashfs" }
 psboot-url = { path = "crates/psboot-url" }
 libc = "0.2"
 serde_json = "1"

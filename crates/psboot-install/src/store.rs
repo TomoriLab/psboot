@@ -387,16 +387,30 @@ fn destination(to: &str) -> Res<(Mount, FileSystem)> {
     Ok((Mount { dev, dir, ours: false }, fs))
 }
 
-/// `store IMAGE --to DRIVE`: IMAGE and the runtime the catalog names, by their digests, into the image store on
-/// DRIVE, with the catalog.
-pub fn command(image: &str, to: &str, url: Option<&str>) -> Res {
+/// `store IMAGE --to DRIVE [--live]`: IMAGE and the runtime the catalog names, by their digests, into the image store
+/// on DRIVE, with the catalog; with `live`, the image's live files beside it (crate::live), for psboot to try it.
+pub fn command(image: &str, to: &str, url: Option<&str>, live: bool) -> Res {
     let (m, fs) = destination(to)?;
     log(&format!("storing {image} in the image store on {} ({fs:?}, {})", m.dev, m.dir.display()));
     let catalog = catalog(url)?;
-    psboot_registry::store::store(&m.dir, names().list, fs, free(&m.dir), &catalog, image)?;
+    let layout = psboot_registry::store::store(&m.dir, names().list, fs, free(&m.dir), &catalog, image)?;
+    if live {
+        let r = live_files(&layout, &catalog, image, fs, free(&m.dir));
+        unsafe { libc::sync() };
+        r?;
+        log(&format!("psboot's Try Linux… boots {image} from {}", m.dev));
+    }
     unsafe { libc::sync() };
     log(&format!("done: {} take {image} from {}", names().store_users, m.dev));
     Ok(())
+}
+
+/// The live files of the image `layout` holds, which `catalog` stored as `image`.
+fn live_files(layout: &Path, catalog: &[u8], image: &str, fs: FileSystem, free: Option<u64>) -> Res {
+    let list = psboot_images::catalog::list(catalog, names().list)?;
+    let o = st::offer(&list, image).ok_or_else(|| format!("the catalog does not name {image}"))?;
+    let digest = o.digest.ok_or_else(|| format!("{}: the catalog has no digest for it", o.image))?;
+    crate::live::make(layout, &o.image, &digest, fs, free)
 }
 
 #[cfg(test)]

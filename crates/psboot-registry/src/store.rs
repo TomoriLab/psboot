@@ -345,7 +345,7 @@ fn remove(dir: &Path) -> Result<(), String> {
 }
 
 /// The offer `image` names: its reference or an alias of it, or the first image of that name.
-fn offer(list: &List, image: &str) -> Option<Offer> {
+pub fn offer(list: &List, image: &str) -> Option<Offer> {
     list.find(image).or_else(|| list.offered().into_iter().find(|o| o.name == image))
 }
 
