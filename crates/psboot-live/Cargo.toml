@@ -10,4 +10,5 @@ publish.workspace = true
 [dependencies]
 libc.workspace = true
 psboot-core.workspace = true
+psboot-images.workspace = true
 psboot-selinux.workspace = true

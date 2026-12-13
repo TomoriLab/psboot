@@ -849,6 +849,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "psboot-core",
+ "psboot-images",
  "psboot-selinux",
 ]
 

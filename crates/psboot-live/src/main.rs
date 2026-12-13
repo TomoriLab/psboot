@@ -1,6 +1,9 @@
-//! /init of the bootc plugin's live initrd: loads its modules, mounts /root.squashfs under an overlay in memory,
-//! loads the image's SELinux policy, sets up the logins psboot was asked for (labelled), and starts the image's init.
+//! /init of a live initrd, the bootc plugin's or psboot's "Try Linux…": loads its modules, mounts the image under an
+//! overlay in memory, loads the image's SELinux policy, sets up the logins psboot was asked for (labelled), and starts
+//! the image's init. The image is /root.squashfs in the initrd (the plugin's, in memory), or squashfs files on a
+//! drive that /drive names (psboot_images::live::Drive): its file system mounted read-only, the files stacked.
 use psboot_core::disk;
+use psboot_images::live;
 use psboot_selinux::{Kind, Labels};
 use std::ffi::CString;
 use std::fs;
@@ -9,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const SHADOW: &str = "/etc/shadow";
 
@@ -232,23 +236,62 @@ fn upper(dir: &Path, at: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// How long a drive has to come.
+const DRIVE_WAIT: Duration = Duration::from_secs(60);
+
+/// The file system /drive names, once its device is there, mounted read-only on /drive; its squashfs files
+/// loop-mounted on /lower/<n>: overlayfs' lowerdir.
+fn drive(t: &str) -> io::Result<String> {
+    let d = live::Drive::parse(t).map_err(|e| io::Error::other(format!("/drive: {e}")))?;
+    let start = Instant::now();
+    let mut dev = disk::node(&d.fs);
+    if dev.is_none() {
+        eprintln!("psboot-live: waiting for {}", d.fs);
+    }
+    while dev.is_none() && start.elapsed() < DRIVE_WAIT {
+        std::thread::sleep(Duration::from_millis(250));
+        dev = disk::node(&d.fs);
+    }
+    let dev = dev.ok_or_else(|| io::Error::other(format!("{}: not there after {} s", d.fs, DRIVE_WAIT.as_secs())))?;
+    fs::create_dir_all("/drive")?;
+    disk::peek_at(&dev, "/drive", false).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dev.display())))?;
+    let mut lower = vec![];
+    for (n, s) in d.squashfs.iter().enumerate() {
+        let file = Path::new("/drive").join(s);
+        let (l, open) = disk::loop_device(&file).map_err(|e| io::Error::new(e.kind(), format!("{s}: {e}")))?;
+        let at = format!("/lower/{n}");
+        mount(&l.display().to_string(), &at, "squashfs", libc::MS_RDONLY, None)?;
+        drop(open);
+        lower.push(at);
+    }
+    eprintln!("psboot-live: {} from {}", d.squashfs.join(", "), dev.display());
+    Ok(lower.join(":"))
+}
+
 fn run() -> io::Result<std::convert::Infallible> {
     mount("devtmpfs", "/dev", "devtmpfs", 0, None)?;
     mount("proc", "/proc", "proc", 0, None)?;
     mount("sysfs", "/sys", "sysfs", 0, None)?;
-    for m in fs::read_to_string("/lib/modules/order").unwrap_or_default().lines().filter(|m| !m.is_empty()) {
+    for m in fs::read_to_string(format!("/{}", live::ORDER)).unwrap_or_default().lines().filter(|m| !m.is_empty()) {
         // The image may boot without it (a driver for hardware that is not there).
-        if let Err(e) = load(&Path::new("/lib/modules").join(m)) {
+        if let Err(e) = load(&Path::new("/").join(live::MODULES_DIR).join(m)) {
             eprintln!("psboot-live: {e}");
         }
     }
-    let (dev, open) = disk::loop_device(Path::new("/root.squashfs"))?;
-    mount(&dev.display().to_string(), "/lower", "squashfs", libc::MS_RDONLY, None)?;
-    drop(open);
+    let lower = match fs::read_to_string(format!("/{}", live::DRIVE)) {
+        Ok(t) => drive(&t)?,
+        Err(_) => {
+            let (dev, open) = disk::loop_device(Path::new("/root.squashfs"))?;
+            mount(&dev.display().to_string(), "/lower", "squashfs", libc::MS_RDONLY, None)?;
+            drop(open);
+            "/lower".to_string()
+        }
+    };
     mount("tmpfs", "/rw", "tmpfs", 0, Some("mode=0755"))?;
     fs::create_dir_all("/rw/upper")?;
     fs::create_dir_all("/rw/work")?;
-    mount("overlay", "/sysroot", "overlay", 0, Some("lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work"))?;
+    let options = format!("lowerdir={lower},upperdir=/rw/upper,workdir=/rw/work");
+    mount("overlay", "/sysroot", "overlay", 0, Some(&options))?;
     // Read before it is out of reach, and gone from memory.
     let asked = fs::read_to_string("/login").unwrap_or_default();
     let _ = fs::remove_file("/login");
