@@ -663,6 +663,14 @@ name = "psboot-formats"
 version = "0.1.0"
 
 [[package]]
+name = "psboot-images"
+version = "0.1.0"
+dependencies = [
+ "psboot-json",
+ "sha2",
+]
+
+[[package]]
 name = "psboot-json"
 version = "0.1.0"
 
