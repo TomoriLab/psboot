@@ -176,16 +176,22 @@ fn keys(at: &Path) -> Vec<Keys> {
 
 /// What loader.conf and loader/keys/ say of enrolling Secure Boot keys.
 pub fn enroll() -> &'static Enroll {
-    &CONF.get_or_init(Conf::default).enroll
+    &conf_read().enroll
 }
 
 /// loader.conf as read.
 pub fn loader_conf() -> Option<&'static str> {
-    CONF.get_or_init(Conf::default).text.as_deref()
+    conf_read().text.as_deref()
 }
 
 static ASKED: OnceLock<Asked> = OnceLock::new();
 static CONF: OnceLock<Conf> = OnceLock::new();
+
+/// loader.conf as read, else none so far: a root that comes behind the menu has its own read then.
+fn conf_read() -> &'static Conf {
+    static NONE: OnceLock<Conf> = OnceLock::new();
+    CONF.get().unwrap_or_else(|| NONE.get_or_init(Conf::default))
+}
 
 /// Read the first time; the one-shot ones are removed then, so a boot they break is not tried again.
 fn asked() -> &'static Asked {
@@ -328,7 +334,7 @@ fn timeout(t: &str) -> Option<u64> {
 /// where the menu starts when no entry is named, in systemd-boot's order: the preferred entry that has tries
 /// left, the variable's before loader.conf's, then the default one.
 pub fn apply(o: &mut Opts) {
-    with(o, asked(), CONF.get_or_init(Conf::default));
+    with(o, asked(), conf_read());
 }
 
 fn with(o: &mut Opts, a: &Asked, c: &Conf) {
@@ -354,7 +360,7 @@ pub fn sysfail() -> Option<Want> {
 /// Whether the default is the entry booted last, and LoaderEntryLastBooted is to be kept: systemd-boot writes
 /// it then only.
 fn saving() -> bool {
-    let c = CONF.get_or_init(Conf::default);
+    let c = conf_read();
     asked().default.as_deref().or(c.default.as_deref()) == Some(SAVED)
 }
 
