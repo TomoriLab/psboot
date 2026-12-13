@@ -36,21 +36,36 @@ pub const TREE: &str = "/run/psboot-install/tree";
 pub const PLATFORM: &str = "/run/psboot-install/platform";
 const FS_IOC_SETFSLABEL: libc::Ioctl = 0x4100_9432;
 const WATCH_INTERVAL: Duration = Duration::from_secs(20);
+/// How long a busy mount is given, and how often it is tried.
+const BUSY: Duration = Duration::from_secs(5);
+const BUSY_AGAIN: Duration = Duration::from_millis(250);
 
 fn mounts_under(dir: &Path) -> Vec<PathBuf> {
     mount_points().into_iter().filter(|p| p.starts_with(dir)).collect()
 }
 
-/// Unmounts what is mounted under dir, deepest first: umount -R, which busybox has not.
+/// Unmounts what is mounted under dir, deepest first: umount -R, which busybox has not. A busy one is tried again
+/// for [`BUSY`]: a loop device lets go of its file, and udev of a partition it probes, a moment after the unmount
+/// before.
 pub fn unmount(dir: &Path) -> Res {
-    let mut m = mounts_under(dir);
-    m.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
-    for p in &m {
-        let _ = Command::new("umount").arg(p).status();
-    }
-    match mounts_under(dir).first() {
-        Some(p) => Err(format!("{} is still mounted", p.display())),
-        None => Ok(()),
+    let end = Instant::now() + BUSY;
+    let mut quiet = false;
+    loop {
+        let mut m = mounts_under(dir);
+        m.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
+        for p in &m {
+            let mut c = Command::new("umount");
+            if quiet {
+                c.stderr(Stdio::null());
+            }
+            let _ = c.arg(p).status();
+        }
+        match mounts_under(dir).first() {
+            None => return Ok(()),
+            Some(p) if Instant::now() >= end => return Err(format!("{} is still mounted", p.display())),
+            Some(_) => thread::sleep(BUSY_AGAIN),
+        }
+        quiet = true;
     }
 }
 
