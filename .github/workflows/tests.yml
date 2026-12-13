@@ -53,6 +53,8 @@ jobs:
           for f in "" bootc bt commands handoff install live luks lvm net plugins svg uefi wifi; do
             cargo check -q --locked -p psboot --no-default-features --features "$f"
           done
+          # What the qemu job's live runs build, before they run.
+          cargo check -q --locked -p psboot-test --features live
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
 
