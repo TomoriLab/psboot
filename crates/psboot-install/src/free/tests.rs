@@ -325,6 +325,7 @@ fn refused_tables() {
     refused(&f, "no GPT at LBA 1 that passes its checks");
     tool("sfdisk", &["--quiet"], &img, "label: dos\nstart=2048, size=4096, type=83\n");
     refused(&f, "no GPT at LBA 1");
+    let _ = fs::remove_file(&img);
 
     let (img, f) = pc_512("bad");
     let good = fs::read(&img).unwrap();
