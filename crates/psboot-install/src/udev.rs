@@ -1,0 +1,186 @@
+//! udev properties for a GPT that only a platform's kernel reads, where libblkid does not find it: lsblk and bootc
+//! would see no partition types, and bootc no ESP.
+use psboot_blk::gpt::Entry;
+use psboot_blk::probe::probe;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const SYS: &str = "/sys/class/block";
+
+/// A disk's GPT that only the platform's kernel reads: its entries, of sectors of the size given; None for a disk
+/// with an ordinary one, which udev reads itself.
+pub type Table = fn(&Path, u64) -> Option<Vec<Entry>>;
+
+fn read(p: PathBuf) -> Option<String> {
+    fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+}
+
+/// udev's `_ENC` form, which lsblk and findmnt read: \xNN for what is not safe.
+fn enc(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            _ if c.is_ascii_alphanumeric() || "#+-.:=@_".contains(c) || !c.is_ascii() => c.to_string(),
+            _ => format!("\\x{:02x}", c as u8),
+        })
+        .collect()
+}
+
+/// The disk a block device is or is on, and its partition number.
+fn disk_of(sys: &Path, name: &str) -> Option<(String, Option<u32>)> {
+    let dir = sys.join(name);
+    match read(dir.join("partition")) {
+        Some(n) => {
+            let disk = fs::canonicalize(&dir).ok()?.parent()?.file_name()?.to_string_lossy().into_owned();
+            Some((disk, n.parse().ok()))
+        }
+        None => Some((name.to_string(), None)),
+    }
+}
+
+/// What udev's blkid builtin would say of name (nvme0n1, nvme0n1p2), had it
+/// found its disk's `table`; nothing for disks with an ordinary one.
+pub fn props(name: &str, table: Table) -> Vec<(String, String)> {
+    props_in(Path::new(SYS), Path::new("/dev"), name, table)
+}
+
+fn props_in(sys: &Path, dev: &Path, name: &str, table: Table) -> Vec<(String, String)> {
+    let Some((disk, n)) = disk_of(sys, name) else { return vec![] };
+    let sector = read(sys.join(&disk).join("queue/logical_block_size")).and_then(|s| s.parse().ok());
+    let Some(table) = table(&dev.join(&disk), sector.unwrap_or(512)) else { return vec![] };
+    let mut v = vec![];
+    let mut add = |k: &str, val: String| {
+        if !val.is_empty() {
+            v.push((k.to_string(), val));
+        }
+    };
+    let Some(n) = n else {
+        add("ID_PART_TABLE_TYPE", "gpt".into());
+        return v;
+    };
+    let Some(e) = table.iter().find(|e| e.n == n) else { return v };
+    add("ID_PART_ENTRY_SCHEME", "gpt".into());
+    add("ID_PART_ENTRY_TYPE", e.kind.clone());
+    add("ID_PART_ENTRY_UUID", e.uuid.clone());
+    add("ID_PART_ENTRY_NAME", e.name.clone());
+    add("ID_PART_ENTRY_NUMBER", n.to_string());
+    add("ID_PART_ENTRY_OFFSET", e.first_lba.to_string());
+    add("ID_PART_ENTRY_SIZE", (e.last_lba - e.first_lba + 1).to_string());
+    add("ID_PART_ENTRY_DISK", read(sys.join(&disk).join("dev")).unwrap_or_default());
+    if let Some(f) = probe(&dev.join(name)) {
+        add("ID_FS_USAGE", "filesystem".into());
+        add("ID_FS_TYPE", f.kind.into());
+        add("ID_FS_UUID_ENC", enc(&f.uuid));
+        add("ID_FS_UUID", f.uuid);
+        add("ID_FS_LABEL_ENC", enc(&f.label));
+        add("ID_FS_LABEL", f.label);
+    }
+    v
+}
+
+/// A udev database under root (`run/udev/data`) for the disk name is or is
+/// on and its partitions, by `table`, for lsblk where no udev runs; false when that
+/// disk's table is an ordinary one.
+pub fn write_db(root: &Path, name: &str, table: Table) -> std::io::Result<bool> {
+    write_db_in(Path::new(SYS), Path::new("/dev"), root, name, table)
+}
+
+fn write_db_in(sys: &Path, dev: &Path, root: &Path, name: &str, table: Table) -> std::io::Result<bool> {
+    let Some((disk, _)) = disk_of(sys, name) else { return Ok(false) };
+    if props_in(sys, dev, &disk, table).is_empty() {
+        return Ok(false);
+    }
+    let dir = root.join("run/udev/data");
+    fs::create_dir_all(&dir)?;
+    let mut names = vec![disk.clone()];
+    for e in fs::read_dir(sys.join(&disk))?.flatten() {
+        if e.path().join("partition").exists() {
+            names.push(e.file_name().to_string_lossy().into_owned());
+        }
+    }
+    for name in names {
+        let Some(devno) = read(sys.join(&name).join("dev")) else { continue };
+        let text: String = props_in(sys, dev, &name, table).iter().map(|(k, v)| format!("E:{k}={v}\n")).collect();
+        fs::write(dir.join(format!("b{devno}")), format!("I:1\n{text}"))?;
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psboot_blk::gpt;
+    use std::fs::File;
+    use std::os::unix::fs::FileExt;
+
+    /// A table at LBA 65537, none for a disk with one at LBA 1.
+    fn at_65537(disk: &Path, sector: u64) -> Option<Vec<Entry>> {
+        let f = File::open(disk).ok()?;
+        match gpt::table_at(&f, 1, sector) {
+            Some(_) => None,
+            None => gpt::table_at(&f, 65537, sector),
+        }
+    }
+
+    /// A disk with its GPT at LBA 65537, nothing at LBA 1.
+    fn disk_at_65537(path: &Path) {
+        let f = File::create(path).unwrap();
+        f.set_len(70000 * 512).unwrap();
+        let mut entries = vec![0u8; 32 * 128];
+        // Entry 2: the ESP.
+        let e = &mut entries[128..256];
+        e[..16].copy_from_slice(&gpt::guid_bytes(gpt::ESP));
+        e[16..32].copy_from_slice(&gpt::guid_bytes("01234567-89ab-cdef-0123-456789abcdef"));
+        gpt::put(e, 32, 67584, 8);
+        gpt::put(e, 40, 69631, 8);
+        for (i, c) in "linux-esp".encode_utf16().enumerate() {
+            gpt::put(e, 56 + 2 * i, c as u64, 2);
+        }
+        let mut h = vec![0u8; 512];
+        h[..8].copy_from_slice(gpt::SIGNATURE);
+        gpt::put(&mut h, 72, 65538, 8);
+        gpt::put(&mut h, 80, 32, 4);
+        gpt::put(&mut h, 84, 128, 4);
+        f.write_all_at(&h, 65537 * 512).unwrap();
+        f.write_all_at(&entries, 65538 * 512).unwrap();
+    }
+
+    #[test]
+    fn a_platforms_gpt() {
+        let w = std::env::temp_dir().join(format!("psboot-install-udev-{}", std::process::id()));
+        let (sys, dev, root) = (w.join("sys"), w.join("dev"), w.join("root"));
+        let devices = w.join("devices/nvme0n1");
+        for d in [&devices.join("nvme0n1p2"), &sys, &dev] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(devices.join("dev"), "259:0\n").unwrap();
+        fs::write(devices.join("nvme0n1p2/dev"), "259:2\n").unwrap();
+        fs::write(devices.join("nvme0n1p2/partition"), "2\n").unwrap();
+        std::os::unix::fs::symlink(&devices, sys.join("nvme0n1")).unwrap();
+        std::os::unix::fs::symlink(devices.join("nvme0n1p2"), sys.join("nvme0n1p2")).unwrap();
+        disk_at_65537(&dev.join("nvme0n1"));
+
+        let p = props_in(&sys, &dev, "nvme0n1p2", at_65537);
+        let get = |k: &str| p.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("ID_PART_ENTRY_TYPE"), Some(gpt::ESP));
+        assert_eq!(get("ID_PART_ENTRY_UUID"), Some("01234567-89ab-cdef-0123-456789abcdef"));
+        assert_eq!(get("ID_PART_ENTRY_NAME"), Some("linux-esp"));
+        assert_eq!(get("ID_PART_ENTRY_NUMBER"), Some("2"));
+        assert_eq!(get("ID_PART_ENTRY_SIZE"), Some("2048"));
+        assert_eq!(get("ID_PART_ENTRY_DISK"), Some("259:0"));
+        assert_eq!(props_in(&sys, &dev, "nvme0n1", at_65537), [("ID_PART_TABLE_TYPE".into(), "gpt".into())]);
+        assert_eq!(enc("a root/é"), "a\\x20root\\x2fé");
+
+        assert!(write_db_in(&sys, &dev, &root, "nvme0n1p2", at_65537).unwrap());
+        let db = fs::read_to_string(root.join("run/udev/data/b259:2")).unwrap();
+        assert!(db.starts_with("I:1\n") && db.contains(&format!("E:ID_PART_ENTRY_TYPE={}\n", gpt::ESP)));
+        assert!(root.join("run/udev/data/b259:0").exists());
+
+        // An ordinary GPT: blkid's job.
+        let f = File::options().read(true).write(true).open(dev.join("nvme0n1")).unwrap();
+        let mut h = vec![0; 512];
+        f.read_exact_at(&mut h, 65537 * 512).unwrap();
+        f.write_all_at(&h, 512).unwrap();
+        assert!(props_in(&sys, &dev, "nvme0n1p2", at_65537).is_empty());
+        let _ = fs::remove_dir_all(&w);
+    }
+}

@@ -1,0 +1,72 @@
+//! The kernel's partitions of a disk, told with BLKPG where the kernel does not read the disk's table itself.
+use crate::{Res, dev_name, ok, part_path, wait_for};
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::AsRawFd;
+use std::path::Path;
+
+const BLKPG: libc::Ioctl = 0x1269;
+const BLKPG_ADD_PARTITION: i32 = 1;
+const BLKPG_DEL_PARTITION: i32 = 2;
+const BLKPG_RESIZE_PARTITION: i32 = 3;
+
+#[repr(C)]
+struct BlkpgPart {
+    start: i64,
+    length: i64,
+    pno: i32,
+    devname: [u8; 64],
+    volname: [u8; 64],
+}
+
+#[repr(C)]
+struct BlkpgArg {
+    op: i32,
+    flags: i32,
+    datalen: i32,
+    data: *mut BlkpgPart,
+}
+
+/// disk's partitions n, first..=last (LBAs of `sector` bytes), as its table says: those the kernel has otherwise
+/// are moved, those it lacks added.
+pub fn kernel_parts(disk: &str, sector: u64, parts: &[(u32, u64, u64)]) -> Res {
+    ok("udevadm", &["settle", "--timeout=10"]);
+    let name = dev_name(disk).ok_or_else(|| format!("{disk}: no such device"))?;
+    // sysfs counts 512-byte sectors.
+    let now = |n: u32| -> Option<(u64, u64)> {
+        let p = part_path(&format!("/sys/class/block/{name}"), n);
+        let v = |f: &str| fs::read_to_string(format!("{p}/{f}")).ok()?.trim().parse::<u64>().ok();
+        Some((v("start")?, v("size")?))
+    };
+    let f = File::open(disk).map_err(|e| format!("{disk}: {e}"))?;
+    for &(n, first, last) in parts {
+        let (start, length) = (first * sector, (last - first + 1) * sector);
+        let want = (start / 512, length / 512);
+        let have = now(n);
+        if have == Some(want) {
+            continue;
+        }
+        let mut p =
+            BlkpgPart { start: start as i64, length: length as i64, pno: n as i32, devname: [0; 64], volname: [0; 64] };
+        let mut call = |op: i32| {
+            let a = BlkpgArg { op, flags: 0, datalen: size_of::<BlkpgPart>() as i32, data: &mut p };
+            unsafe { libc::ioctl(f.as_raw_fd(), BLKPG, &a) }
+        };
+        let r = match have {
+            Some((s, _)) if s == want.0 => call(BLKPG_RESIZE_PARTITION),
+            Some(_) => {
+                call(BLKPG_DEL_PARTITION);
+                call(BLKPG_ADD_PARTITION)
+            }
+            None => call(BLKPG_ADD_PARTITION),
+        };
+        let path = part_path(disk, n);
+        if r != 0 || !wait_for(10, || now(n) == Some(want) && Path::new(&path).exists()) {
+            return Err(format!(
+                "the kernel did not take partition {n} of {disk} as LBA {first}..{last}: {}",
+                io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}

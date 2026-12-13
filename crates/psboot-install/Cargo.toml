@@ -1,0 +1,23 @@
+[package]
+name = "psboot-install"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The PSBOOT_INSTALL_ overrides the tests point it at files with, and psboot-registry's.
+test-hooks = ["psboot-registry/test-hooks"]
+
+[dependencies]
+libc.workspace = true
+psboot-blk.workspace = true
+psboot-bootc-layout.workspace = true
+psboot-core.workspace = true
+psboot-images.workspace = true
+psboot-net.workspace = true
+psboot-registry.workspace = true
+serde_json.workspace = true
+tar = { version = "0.4", default-features = false }
