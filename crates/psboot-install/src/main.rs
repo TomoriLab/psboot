@@ -3,7 +3,7 @@
 //! changed but the number of those after it; `remove` deletes one again.
 use psboot_images::installer::CONF;
 use psboot_install::generic::{self, GENERIC};
-use psboot_install::platform;
+use psboot_install::platform::{self, Platform};
 use psboot_install::runtime::PLATFORM;
 use psboot_install::{Res, auto, config, free, log, me, method, net, store};
 use std::path::Path;
@@ -98,11 +98,14 @@ fn usage_error(msg: &str) -> ! {
 }
 
 fn main() {
-    // The copy in the runtime, which a method runs for the platform's steps: this platform has none.
+    // The copy in the runtime, which a method runs for the platform's steps: they need no configuration.
     if me() == Path::new(PLATFORM) {
         let step: Vec<String> = std::env::args().skip(1).collect();
-        eprintln!("psboot-install: unknown step: {}", step.join(" "));
-        exit(1);
+        if let Err(e) = GENERIC.step(&step) {
+            eprintln!("psboot-install: {e}");
+            exit(1);
+        }
+        return;
     }
     let a = Args::parse(std::env::args().skip(1)).unwrap_or_else(|e| usage_error(&e));
     if a.help {
