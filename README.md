@@ -40,7 +40,7 @@ request's from this repository: its head commit's, and `pr-<n>`), hold, for x86_
 | `psboot-<arch>-minimal.efi`, `-minimal.initrd` | disks, USB, input and file systems only |
 | `psboot-<arch>-<name>.psb` | plugins (below) |
 | `psbootctl-<arch>` | installs and manages psboot from Linux (below); each `.efi` has it too |
-| `psboot-build-<arch>`, `psboot-stub-<arch>.efi` | static psboot-build and the UKIs' stub, for platform repositories (ghcr.io only) |
+| `psboot-build-<arch>`, `psboot-stub-<arch>.efi`, `psboot-https-<arch>.so` | static psboot-build, the UKIs' stub and the https plugin's program (`PSBOOT_HTTPS`), for platform repositories (ghcr.io only) |
 | `psboot-rootfs.tar` | the units an OS image unpacks at its `/` ([`crates/psbootctl/rootfs/`](crates/psbootctl/rootfs/); ghcr.io only) |
 
 ## Install
