@@ -54,6 +54,19 @@ fn read_url(url: &str, https_only: bool) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("{url}: {e}"))
 }
 
+/// The Date header of the answer image's registry gives to GET /v2/, whatever its status: its time, for a machine
+/// whose clock is not set.
+pub fn date(image: &str) -> Result<String, String> {
+    date_at(&Repo::of(&Reference::parse(image)?).endpoint)
+}
+
+fn date_at(endpoint: &str) -> Result<String, String> {
+    let url = format!("{endpoint}/v2/");
+    let r = agent().get(&url).config().http_status_as_error(false).build().call().map_err(|e| format!("{url}: {e}"))?;
+    let d = r.headers().get("date").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("{url}: no Date"))?;
+    Ok(d.trim().to_string())
+}
+
 /// One repository's API: https://<registry>, or PSBOOT_REGISTRY for every registry (the tests').
 #[derive(Clone, Debug)]
 pub(crate) struct Repo {
@@ -357,6 +370,29 @@ mod tests {
         assert!(read_url(&url, true).unwrap_err().contains("https only"));
         server.set_nonblocking(true).unwrap();
         assert!(server.accept().is_err(), "connected over http");
+    }
+
+    /// A stand-in registry that answers each connection with `head` and no body.
+    fn answering(head: &'static str) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in server.incoming().flatten() {
+                let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
+                while lines.next().and_then(Result::ok).is_some_and(|l| !l.is_empty()) {}
+                let _ = s.write_all(format!("{head}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+            }
+        });
+        endpoint
+    }
+
+    #[test]
+    fn date_header() {
+        let e = answering("HTTP/1.1 401 Unauthorized\r\nDate: Sun, 13 Dec 2026 23:30:00 GMT \r\n");
+        assert_eq!(date_at(&e).unwrap(), "Sun, 13 Dec 2026 23:30:00 GMT");
+        let e = answering("HTTP/1.1 200 OK\r\n");
+        assert!(date_at(&e).unwrap_err().ends_with("/v2/: no Date"));
     }
 
     #[test]

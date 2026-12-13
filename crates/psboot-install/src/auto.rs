@@ -112,6 +112,12 @@ pub fn run(root: &str) -> Res {
         Some(a) => format!("network on {up}: {a}"),
         None => format!("network on {up}"),
     });
+    // What no store has comes from a registry, over https: the image's, else the runtime's.
+    if !missing.is_empty()
+        && let Some(first) = if r.stored.image.is_none() { Some(image) } else { r.runtime.as_deref() }
+    {
+        crate::clock::set_if_unset(first);
+    }
     // Its own process: the log stays there when the install fails.
     if page
         && Command::new(me())

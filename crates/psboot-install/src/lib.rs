@@ -5,6 +5,7 @@
 //! ([`generic`]), whose one target adds a partition in a drive's free space ([`free`]).
 pub mod auto;
 pub mod blkpg;
+pub mod clock;
 pub mod config;
 pub mod free;
 pub mod generic;

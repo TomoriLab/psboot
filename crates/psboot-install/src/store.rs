@@ -396,6 +396,7 @@ pub fn command(image: &str, to: &str, url: Option<&str>, live: bool) -> Res {
     let (m, fs) = destination(to)?;
     log(&format!("storing {image} in the image store on {} ({fs:?}, {})", m.dev, m.dir.display()));
     watch_cancel();
+    crate::clock::set_if_unset(image);
     let catalog = match catalog(url) {
         Ok(c) => c,
         Err(e) => match stored_catalog(&m.dir, image) {
