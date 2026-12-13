@@ -157,16 +157,21 @@ INIT
     echo "file /init $W/final 755"
 } | t cpio > "$W/final.img"
 
+# plugins/qemu's, beside the files plugin unless named.
+[ -n "${PSBOOT_QEMU_PLUGIN:-}" ] || [ -z "${PSBOOT_FILES:-}" ] || PSBOOT_QEMU_PLUGIN="$(dirname "$PSBOOT_FILES")/libpsboot_qemu.so"
+[ -e "${PSBOOT_QEMU_PLUGIN:-/nonexistent}" ] || PSBOOT_QEMU_PLUGIN=
+
 {
     base
     echo "file /init $W/init 755"
     echo "file /bin/psboot $PSBOOT 755"
     for m in "$W"/mods/*.ko; do echo "file /lib/${m##*/} $m 644"; done
-    if [ -n "${PSBOOT_FILES:-}${PSBOOT_WINDOWS:-}" ]; then
+    if [ -n "${PSBOOT_FILES:-}${PSBOOT_WINDOWS:-}${PSBOOT_QEMU_PLUGIN}" ]; then
         printf '%s\n' "dir /usr 755" "dir /usr/lib 755" "dir /usr/lib/psboot 755" "dir /usr/lib/psboot/plugins 755"
     fi
     [ -z "${PSBOOT_FILES:-}" ] || echo "file /usr/lib/psboot/plugins/files.so $(realpath "$PSBOOT_FILES") 644"
     [ -z "${PSBOOT_WINDOWS:-}" ] || echo "file /usr/lib/psboot/plugins/windows.so $(realpath "$PSBOOT_WINDOWS") 644"
+    [ -z "$PSBOOT_QEMU_PLUGIN" ] || echo "file /usr/lib/psboot/plugins/qemu.so $(realpath "$PSBOOT_QEMU_PLUGIN") 644"
     [ -z "${PSBOOT_WINPE:-}" ] || echo "file /usr/lib/psboot/winpe.exe $(realpath "$PSBOOT_WINPE") 644"
     if [ -n "${HOSTAP:-}" ]; then
         printf '%s\n' "${WIFI[@]}" "dir /srv 755" "dir /srv/loader 755" "dir /srv/loader/entries 755" \

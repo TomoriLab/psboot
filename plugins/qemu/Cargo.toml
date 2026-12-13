@@ -1,0 +1,15 @@
+[package]
+name = "psboot-qemu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# tests/qemu.sh's, in no release.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+psboot-plugin.workspace = true
+rustix = { version = "1.1", default-features = false, features = ["fs", "alloc"] }

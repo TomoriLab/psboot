@@ -17,6 +17,8 @@
 #   UBOOT_SHIM=<uefi/build.sh's out>      through U-Boot's UEFI; with PSBOOT_OUT, a BIOS PC's disk
 #   PSBOOT_FILES=<libpsboot_files.so>     the Advanced menu's file browser and ISO images
 #   PSBOOT_WINDOWS=<libpsboot_windows.so> with OVMF, Windows by BootNext (its boot manager a UKI of the test's)
+#   PSBOOT_QEMU_PLUGIN=<libpsboot_qemu.so> with OVMF and STUB, a plugin boots the running psboot again with an archive
+#                                         of its own (default: beside PSBOOT_FILES)
 #   PSBOOT_WINPE=<psboot-winpe.exe>       with PSBOOT_FILES and STUB, Windows Setup from an installer ISO
 #   STUB=<psboot-stub.efi>                psboot's UKIs on it, with systemd-stub's addons and profiles
 #   DRIVER=<EFI driver>                   tests/driver's, a drop-in driver the stub starts

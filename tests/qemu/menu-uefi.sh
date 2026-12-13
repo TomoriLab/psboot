@@ -110,6 +110,25 @@ if [ "$ARCH" != aarch64 ] && group uefi && have "uefi, uefi-kms, efi, windows, w
     told uefi "psboot: plugin boot.psb" && ! told uefi -E "psboot: (plugin test\.psb|themes: classic)" ||
         { echo "uefi: not the plugin in its psboot/"; grep -aE "psboot: (plugin|themes|its directory|no )" "$OUT/uefi.log"; exit 1; }
     other uefi
+    # A plugin boots the running psboot again, the file the stub named, with an archive of its own after psboot's
+    # initrd, to boot the entry test; it lists every whole disk first: psboot's, the whole-disk FAT, a blank one.
+    if have own STUB PSBOOT_QEMU_PLUGIN; then
+        truncate -s 64M "$W/blank.img"
+        WRITTEN="$W/blank.img" FW=uefi run own "PSBOOT-QEMU-FINAL.*psboot-test=final" \
+            "psboot.root=LABEL=kroot psboot.entry=auto-psboot-test-own psboot-test.own"
+        if ! told own "psboot: booting psboot again" || ! told own "PSBOOT-QEMU-MORE plugin"; then
+            echo "own: not psboot again with the plugin's archive"
+            grep -a "psboot: \(psboot-qemu\|booting\|with\)\|PSBOOT-QEMU-MORE" "$OUT/own.log"
+            exit 1
+        fi
+        if ! told own -E "psboot-qemu: vd[a-z] [0-9]+ 512 gpt psboot : 1:1048576:167772160:vfat:PSBOOT" ||
+            ! told own -E "psboot-qemu: vd[a-z] 268435456 512 none - vfat:KESP" ||
+            ! told own -E "psboot-qemu: vd[a-z] 67108864 512 none - :.?$"; then
+            echo "own: not every whole disk"
+            grep -a "psboot-qemu" "$OUT/own.log"
+            exit 1
+        fi
+    fi
     # On an MBR disk only psboot's stub names the partition. With loader.conf's console-mode (80x50, or the mode after
     # it where there is none): OVMF's are all one resolution, so the run shows no more than that the boot goes on.
     CONSOLE_MODE=1 TABLE=dos FW=uefi run uefi-kms "PSBOOT-QEMU-FINAL.*psboot-test=final" "psboot.root=LABEL=kroot psboot.ui=kms"

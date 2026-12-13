@@ -220,6 +220,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "psboot-qemu"
+version = "0.1.0"
+dependencies = [
+ "psboot-plugin",
+ "rustix",
+]
+
+[[package]]
 name = "psboot-selinux"
 version = "0.1.0"
 
