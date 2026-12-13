@@ -1,11 +1,13 @@
 //! Installs a Linux image from an image list (psboot-images' catalog) on a platform's drive: the runtime that makes
 //! the root with the list's method, image stores, the network, and `auto`, the install a loader starts with
 //! settings. A platform ([`platform::Platform`]) brings its targets, its boot files and its names; its installer
-//! (psboot-ps5's ps5-install) is this with it.
+//! (psboot-ps5's ps5-install) is this with it. psboot-install, this crate's own, has the generic platform
+//! ([`generic`]), whose one target adds a partition in a drive's free space ([`free`]).
 pub mod auto;
 pub mod blkpg;
 pub mod config;
 pub mod free;
+pub mod generic;
 pub mod kmod;
 pub mod live;
 pub mod method;

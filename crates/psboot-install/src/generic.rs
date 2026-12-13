@@ -1,0 +1,103 @@
+//! A platform whose only target is `target=free` ([`crate::free`]), for psboot-install: the catalog's list and its
+//! names from the config a platform's build puts in psboot's initramfs ([`psboot_images::installer::CONF`]). No
+//! boot files, no Wi-Fi handed over, no drives or steps for the method.
+use crate::Res;
+use crate::free::Free;
+use crate::platform::{Drive, Names, Platform};
+use crate::target::Target;
+use psboot_images::installer::{COMMAND, FREE, LIST, RESTART_INTO, TITLE};
+use psboot_images::settings::{self, get};
+use std::path::Path;
+use std::sync::OnceLock;
+
+pub struct Generic;
+
+pub static GENERIC: Generic = Generic;
+
+static NAMES: OnceLock<Names> = OnceLock::new();
+
+fn leak(s: &str) -> &'static str {
+    Box::leak(s.into())
+}
+
+/// The names the config `conf` gives.
+pub fn names_from(conf: &str) -> Res<Names> {
+    let list = get(conf, LIST).ok_or("no list= in the installer's config")?;
+    Ok(Names {
+        list: leak(list),
+        command: "psboot-install",
+        installer: COMMAND,
+        runtime: "usr/lib/psboot/install-runtime",
+        settings: "psboot-install.conf",
+        time: "psboot-install.time",
+        title: leak(get(conf, TITLE).unwrap_or("Linux install")),
+        restart_into: leak(get(conf, RESTART_INTO).unwrap_or("the system the firmware starts")),
+        store_how: "store them on a USB drive beforehand (psboot's \"Download to a USB drive\" in Install Linux…, or \
+                    psboot-install store IMAGE --to DRIVE in Linux)",
+        store_again: "psboot-install store, or psboot's \"Download to a USB drive\"",
+        store_users: "psboot-install and psboot's Install Linux…",
+    })
+}
+
+/// The config at `path`, before the platform is set.
+pub fn load(path: &Path) -> Res {
+    let conf = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let names = names_from(&conf).map_err(|e| format!("{}: {e}", path.display()))?;
+    let _ = NAMES.set(names);
+    Ok(())
+}
+
+impl Platform for Generic {
+    fn names(&self) -> &'static Names {
+        NAMES.get().expect("the installer's config is loaded first")
+    }
+
+    /// The drive drive= and drive_size= name, with size_gib= of its free space or all of it.
+    fn target(&self, conf: &str) -> Res<Box<dyn Target>> {
+        match get(conf, settings::TARGET) {
+            Some(FREE) => {
+                let (name, bytes) = settings::drive(conf)?.ok_or("target=free without drive= and drive_size=")?;
+                Ok(Box::new(Free::new(name, bytes, settings::size_gib(conf)?)))
+            }
+            t => Err(format!("the installer settings have target={}, not target={FREE}", t.unwrap_or(""))),
+        }
+    }
+
+    fn installs_to(&self, _disk: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn handed_wifi(&self) -> Option<(String, Option<String>)> {
+        None
+    }
+
+    fn drive(&self, target: &str) -> Res<Drive> {
+        Err(format!("--target {target}: this installer names no drives for the method"))
+    }
+
+    fn step(&self, step: &[String]) -> Res {
+        Err(format!("unknown step: {}", step.join(" ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_by_its_config() {
+        let n = names_from("# Apple Silicon Macs\nlist=asahi\ntitle=Mac Linux install\n").unwrap();
+        assert_eq!((n.list, n.title, n.restart_into), ("asahi", "Mac Linux install", "the system the firmware starts"));
+        assert_eq!(names_from("title=x\n").err().as_deref(), Some("no list= in the installer's config"));
+        let _ = NAMES.set(n);
+        crate::platform::set(&GENERIC);
+        let target = |conf: &str| GENERIC.target(conf).map(|t| t.name());
+        assert!(target("target=free\ndrive=psboot-none\ndrive_size=1\n").is_ok());
+        assert_eq!(target("target=free\n"), Err("target=free without drive= and drive_size=".into()));
+        assert_eq!(
+            target("target=free\ndrive=sda\ndrive_size=1\nsize_gib=x\n"),
+            Err("size_gib=x: not a number of GiB".into())
+        );
+        assert_eq!(target("target=usb\n"), Err("the installer settings have target=usb, not target=free".into()));
+    }
+}
