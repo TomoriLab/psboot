@@ -27,10 +27,10 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 /// syslog(2)'s actions.
 const SYSLOG_ACTION_READ_ALL: libc::c_int = 3;
 const SYSLOG_ACTION_SIZE_BUFFER: libc::c_int = 10;
-/// For serve-log, its own process: the token every request needs, the page's cancel request and the step the install
-/// is in when that step writes to the disk.
+/// For serve-log, its own process: the token every request needs, the page's cancel request (a loader's menu makes it
+/// too) and the step the install is in when that step writes to the disk.
 const TOKEN: &str = "/run/psboot-install.token";
-const CANCEL: &str = "/run/psboot-install.cancel";
+pub const CANCEL: &str = "/run/psboot-install.cancel";
 const STEP: &str = "/run/psboot-install.step";
 /// Where the image comes from, for the page.
 const FROM: &str = "/run/psboot-install.from";
@@ -172,10 +172,10 @@ fn token_from(random: &mut impl Iterator<Item = u8>) -> Option<String> {
     (0..TOKEN_LEN).map(|_| fair_bytes.next().map(|b| TOKEN_CHARS[b as usize % n] as char)).collect()
 }
 
-/// A safe point between steps: stops the install when the page asked to.
+/// A safe point between steps: stops the install when the page or the menu asked to.
 pub fn cancel_point() -> Res {
     match Path::new(CANCEL).exists() {
-        true => Err("cancelled from the progress page".into()),
+        true => Err("cancelled".into()),
         false => Ok(()),
     }
 }

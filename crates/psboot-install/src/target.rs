@@ -1,9 +1,10 @@
 //! Where an install goes: a platform's drive, as its settings' `target=` names it.
+use crate::config::config;
 use crate::root::{Root, write_root};
 use crate::{Dev, Res};
 use psboot_blk::probe::probe;
-use psboot_images::settings::Filesystem;
-use std::fs::File;
+use psboot_images::settings::{self, Filesystem};
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
@@ -30,6 +31,29 @@ pub fn install(t: &mut dyn Target, image: &str, yes: bool, root: &Root) -> Res {
     write_root(image, &part, p, root, esp.as_deref(), yes, |d| t.boot_files(d, root))?;
     t.done(root);
     Ok(())
+}
+
+/// The disk the settings name by `drive=` and `drive_size=`, as /dev/<name>: None without them, refused when the
+/// two do not name one whole disk. Writes nothing.
+pub fn named(conf: &str) -> Res<Option<String>> {
+    let Some((name, size)) = settings::drive(conf)? else { return Ok(None) };
+    named_in(&config().sys_block, name, size).map(Some)
+}
+
+fn named_in(sys: &Path, name: &str, size: u64) -> Res<String> {
+    let dir = sys.join(name);
+    if !dir.exists() {
+        return Err(format!("no disk {name}: was the drive unplugged?"));
+    }
+    if dir.join("partition").exists() {
+        return Err(format!("{name} is a partition, not a whole disk"));
+    }
+    let sectors = fs::read_to_string(dir.join("size")).ok().and_then(|s| s.trim().parse::<u64>().ok());
+    match sectors.map(|s| s * 512) {
+        Some(n) if n == size => Ok(format!("/dev/{name}")),
+        Some(n) => Err(format!("{name} has {n} bytes, not {size}: another drive than the one chosen; not changing it")),
+        None => Err(format!("{name}: no size")),
+    }
 }
 
 /// Nothing there, or a root without its label yet.
@@ -59,4 +83,27 @@ fn other_signature(part: &str) -> Option<&'static str> {
     let mut b = vec![0; 4096];
     File::open(part).ok()?.read_exact(&mut b).ok()?;
     OTHER_SIGNATURES.iter().find(|(at, magic, _)| b[*at..].starts_with(magic)).map(|s| s.2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_by_name_and_size() {
+        let sys = std::env::temp_dir().join(format!("psboot-install-named-{}", std::process::id()));
+        for (name, sectors, part) in [("sda", 1000u64, false), ("sda1", 10, true)] {
+            fs::create_dir_all(sys.join(name)).unwrap();
+            fs::write(sys.join(name).join("size"), format!("{sectors}\n")).unwrap();
+            if part {
+                fs::write(sys.join(name).join("partition"), "1\n").unwrap();
+            }
+        }
+        assert_eq!(named_in(&sys, "sda", 512_000), Ok("/dev/sda".into()));
+        let other = named_in(&sys, "sda", 512_512).unwrap_err();
+        assert_eq!(other, "sda has 512000 bytes, not 512512: another drive than the one chosen; not changing it");
+        assert_eq!(named_in(&sys, "sda1", 5120), Err("sda1 is a partition, not a whole disk".into()));
+        assert_eq!(named_in(&sys, "sdb", 1), Err("no disk sdb: was the drive unplugged?".into()));
+        fs::remove_dir_all(&sys).unwrap();
+    }
 }

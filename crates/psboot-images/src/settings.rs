@@ -12,6 +12,11 @@ pub const IMAGE: &str = "image";
 pub const TARGET: &str = "target";
 /// The USB drive of this many bytes, partitioned when it is not yet.
 pub const USB_SIZE: &str = "usb_size";
+/// The drive to install to by the kernel's name (`sda`, `nvme0n1`) and its exact size in bytes, as a chooser in
+/// Linux names it: refused when the two do not name one disk. With it `target=` says which of the platform's
+/// layouts the drive gets, and the whole drive is erased.
+pub const DRIVE: &str = "drive";
+pub const DRIVE_SIZE: &str = "drive_size";
 /// A data partition of this many GiB at the end of a USB drive partitioned for the install.
 pub const USB_DATA_GIB: &str = "usb_data_gib";
 /// The root's label, its file system ([`Filesystem`]) and bootc's backend ([`Backend`]); empty: the defaults.
@@ -51,6 +56,19 @@ pub fn usb_data_gib(conf: &str) -> Result<u64, String> {
     Ok(gib.transpose()?.unwrap_or(0))
 }
 
+/// [`DRIVE`] and [`DRIVE_SIZE`]: both or neither.
+pub fn drive(conf: &str) -> Result<Option<(&str, u64)>, String> {
+    match (get(conf, DRIVE), get(conf, DRIVE_SIZE)) {
+        (None, None) => Ok(None),
+        (Some(d), Some(s)) => {
+            check(DRIVE, d)?;
+            Ok(Some((d, s.parse().map_err(|_| format!("{DRIVE_SIZE}={s}: not a size in bytes"))?)))
+        }
+        (Some(d), None) => Err(format!("{DRIVE}={d} without {DRIVE_SIZE}=")),
+        (None, Some(_)) => Err(format!("{DRIVE_SIZE}= without {DRIVE}=")),
+    }
+}
+
 /// conf's lines but those of `keys`, each ended by a newline.
 pub fn without(conf: &str, keys: &[&str]) -> String {
     let keep = |l: &&str| l.split_once('=').is_none_or(|(k, _)| !keys.contains(&k.trim()));
@@ -73,6 +91,7 @@ pub fn check(key: &str, v: &str) -> Result<(), String> {
         LABEL if v.len() > XFS.label_max || !label_chars(v) => {
             Err(format!("label {v}: up to {} letters, digits, -, _ or .", XFS.label_max))
         }
+        DRIVE if v.contains('/') || v.starts_with('.') => Err(format!("drive {v}: a disk's name, as sda")),
         USB_DATA_GIB if !v.parse::<u32>().is_ok_and(|g| g > 0) => {
             Err(format!("data partition {v}: a whole number of GiB"))
         }
@@ -191,6 +210,17 @@ mod tests {
         assert_eq!(usb_data_gib("usb_data_gib=64\n"), Ok(64));
         assert_eq!(usb_data_gib(""), Ok(0));
         assert_eq!(usb_data_gib("usb_data_gib=6.5\n"), Err("usb_data_gib=6.5: not a number".into()));
+    }
+
+    #[test]
+    fn a_drive_by_name_and_size() {
+        assert_eq!(drive("image=x\n"), Ok(None));
+        assert_eq!(drive("drive=sda\ndrive_size=32017047552\n"), Ok(Some(("sda", 32017047552))));
+        assert_eq!(drive("drive=sda\n"), Err("drive=sda without drive_size=".into()));
+        assert_eq!(drive("drive_size=1\n"), Err("drive_size= without drive=".into()));
+        assert_eq!(drive("drive=sda\ndrive_size=32G\n"), Err("drive_size=32G: not a size in bytes".into()));
+        assert_eq!(drive("drive=../sda\ndrive_size=1\n"), Err("drive ../sda: a disk's name, as sda".into()));
+        assert_eq!(check(DRIVE, "/dev/sda"), Err("drive /dev/sda: a disk's name, as sda".into()));
     }
 
     #[test]
