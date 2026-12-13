@@ -5,7 +5,6 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, Mode, OFlags};
-use sha2::{Digest, Sha256};
 
 pub const DIR: &str = "/tmp/psboot-bootc";
 
@@ -55,12 +54,12 @@ pub fn write(p: &str, b: &[u8]) -> Result<(), String> {
 
 /// "sha256:<hex>" of the file.
 pub fn digest(p: &str) -> Result<String, String> {
-    let mut hash = Sha256::new();
+    let mut hash = psboot_images::oci::Sha256::new();
     each(p, &mut |c| {
         hash.update(c);
         Ok(())
     })?;
-    Ok(format!("sha256:{}", hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    Ok(hash.finish())
 }
 
 /// What /proc/meminfo says of `key` ("MemAvailable"), in bytes.

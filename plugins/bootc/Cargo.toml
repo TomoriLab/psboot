@@ -10,7 +10,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-psboot-json.workspace = true
+psboot-images.workspace = true
 psboot-plugin.workspace = true
 psboot-selinux.workspace = true
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }

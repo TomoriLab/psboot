@@ -356,7 +356,7 @@ fn build(
         let what = format!("Layer {} of {n}, {}", n - i, mib(l.size));
         host::busy(&format!("{r}: {what}, downloading"));
         let at = files::tmp("layer");
-        c.get(&format!("blobs/{}", l.digest), &at, l.size, None)?;
+        c.get(&c.r.blob_url(&l.digest), &at, l.size, None)?;
         host::busy(&format!("{r}: {what}, unpacking ({} so far)", mib(w.size())));
         unpack(&at, l, &mut w, &mut gone, &mut kept)?;
         files::remove(&at);

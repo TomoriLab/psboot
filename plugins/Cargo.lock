@@ -144,7 +144,7 @@ name = "psboot-bootc"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide",
- "psboot-json",
+ "psboot-images",
  "psboot-plugin",
  "psboot-selinux",
  "rustix",
@@ -190,6 +190,14 @@ dependencies = [
  "rustix",
  "rustls",
  "webpki-roots",
+]
+
+[[package]]
+name = "psboot-images"
+version = "0.1.0"
+dependencies = [
+ "psboot-json",
+ "sha2",
 ]
 
 [[package]]
