@@ -2,11 +2,8 @@
 //! install set), with its config: `key=value` lines, as the settings have them.
 pub const COMMAND: &str = "usr/lib/psboot/psboot-install";
 pub const CONF: &str = "etc/psboot/install.conf";
-/// The config's catalog list of the platform's images (`asahi`), which it must have; the progress page's title and
-/// the system its restart button starts.
+/// The config's catalog list of the platform's images (`asahi`), which it must have.
 pub const LIST: &str = "list";
-pub const TITLE: &str = "title";
-pub const RESTART_INTO: &str = "restart_into";
 /// Its target (the settings' `target=`): a new partition in a drive's free space, the partitions
 /// after it one number higher, nothing on them changed.
 pub const FREE: &str = "free";

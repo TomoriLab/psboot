@@ -135,7 +135,6 @@ fn main() {
         },
         ["method", ref args @ ..] if !args.is_empty() => method::run(args),
         ["auto", root] => auto::run(root),
-        ["serve-log"] => auto::serve_log(),
         [event @ ("deconfig" | "bound" | "renew" | "leasefail" | "nak")] => {
             net::dhcp_event(event);
             Ok(())

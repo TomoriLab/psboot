@@ -5,7 +5,7 @@ use crate::Res;
 use crate::free::Free;
 use crate::platform::{Drive, Names, Platform};
 use crate::target::Target;
-use psboot_images::installer::{COMMAND, FREE, LIST, RESTART_INTO, TITLE};
+use psboot_images::installer::{COMMAND, FREE, LIST};
 use psboot_images::settings::{self, get};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -30,8 +30,9 @@ pub fn names_from(conf: &str) -> Res<Names> {
         runtime: "usr/lib/psboot/install-runtime",
         settings: "psboot-install.conf",
         time: "psboot-install.time",
-        title: leak(get(conf, TITLE).unwrap_or("Linux install")),
-        restart_into: leak(get(conf, RESTART_INTO).unwrap_or("the system the firmware starts")),
+        // The progress page's, which this platform does not serve.
+        title: "",
+        restart_into: "",
         store_how: "store them on a USB drive beforehand (psboot's \"Download to a USB drive\" in Install Linux…, or \
                     psboot-install store IMAGE --to DRIVE in Linux)",
         store_again: "psboot-install store, or psboot's \"Download to a USB drive\"",
@@ -101,9 +102,9 @@ mod tests {
 
     #[test]
     fn named_by_its_config() {
-        let n = names_from("# Apple Silicon Macs\nlist=asahi\ntitle=Mac Linux install\n").unwrap();
-        assert_eq!((n.list, n.title, n.restart_into), ("asahi", "Mac Linux install", "the system the firmware starts"));
-        assert_eq!(names_from("title=x\n").err().as_deref(), Some("no list= in the installer's config"));
+        let n = names_from("# Apple Silicon Macs\nlist=asahi\n").unwrap();
+        assert_eq!(n.list, "asahi");
+        assert_eq!(names_from("lists=x\n").err().as_deref(), Some("no list= in the installer's config"));
         let _ = NAMES.set(n);
         crate::platform::set(&GENERIC);
         let target = |conf: &str| GENERIC.target(conf).map(|t| t.name());
