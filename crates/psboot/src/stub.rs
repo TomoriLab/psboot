@@ -16,7 +16,7 @@ pub enum Step {
     Addons,
     /// The SMBIOS OEM string's kernel arguments, at the end of a UKI's command line.
     SmbiosCmdline,
-    /// A UKI's initrd as systemd-stub lays it out ([`beside`]).
+    /// A UKI's initrd as systemd-stub lays it out ([`beside`]), then the initrds a plugin added.
     Extras,
     /// The boot counted, the random seed of its boot partition used and replaced ([`bli::before_boot`]).
     Seed,
@@ -25,6 +25,9 @@ pub enum Step {
 }
 
 const UKI: &[Step] = &[Step::Addons, Step::SmbiosCmdline, Step::Extras, Step::Seed, Step::Measure];
+/// A plugin's: its boot is not counted, nor the random seed of a partition used.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+const PLUGIN_UKI: &[Step] = &[Step::Addons, Step::SmbiosCmdline, Step::Extras, Step::Measure];
 const ENTRY: &[Step] = &[Step::Seed, Step::Measure];
 const OTHER: &[Step] = &[Step::Measure];
 
@@ -48,8 +51,17 @@ impl Stub {
             sets: vec![],
             addons: extras::Addons::default(),
             smbios: None,
+            more: vec![],
         });
         Stub { steps: if uki.is_some() { UKI } else { ENTRY }, uki, sealed: false, tree: None }
+    }
+
+    /// A UKI a plugin handed over (its file, the copy [`measure::staged`] made of it), with initrds of its own
+    /// for the end of the UKI's, copies [`measure::staged`] made too.
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub fn plugin(path: PathBuf, image: PathBuf, more: Vec<PathBuf>) -> Stub {
+        let u = measure::Uki { more, ..Stub::entry(Some((path, image, 0))).uki.unwrap() };
+        Stub { steps: PLUGIN_UKI, uki: Some(u), sealed: false, tree: None }
     }
 
     /// A kernel typed or handed over by a plugin.
@@ -129,17 +141,17 @@ fn trusted(addon: &Path, b: &[u8]) -> bool {
 }
 
 /// The UKI's `initrd` as systemd-stub lays it out: the addons' microcode before it, the last first; after it
-/// what is beside the UKI, the sections of its own that go to /.extra, and the addons' initrds.
+/// what is beside the UKI, the sections of its own that go to /.extra, and the addons' initrds; then a plugin's.
 fn beside(u: &measure::Uki, initrd: PathBuf) -> PathBuf {
     let embedded = extras::embedded(&u.image, u.profile);
     let front: Vec<&[u8]> = u.addons.ucode.iter().rev().map(Vec::as_slice).collect();
     let back = u.sets.iter().map(|(_, b)| b).chain([&embedded]).chain(&u.addons.initrds);
     let back: Vec<&[u8]> = back.map(Vec::as_slice).filter(|b| !b.is_empty()).collect();
-    if front.is_empty() && back.is_empty() {
+    if front.is_empty() && back.is_empty() && u.more.is_empty() {
         return initrd;
     }
     let out = Path::new(psboot_core::SCRATCH).join("initrd-extras");
-    match joined(&front, &initrd, &back, &out) {
+    match joined(&front, &initrd, &back, &u.more, &out) {
         Ok(()) => {
             if !(u.sets.is_empty() && u.addons.is_empty()) {
                 log!("with what is beside {}: {}", u.path.display(), listed(u));
@@ -149,6 +161,8 @@ fn beside(u: &measure::Uki, initrd: PathBuf) -> PathBuf {
             }
             out
         }
+        // Without its own initrds, a plugin's boot is no other.
+        Err(e) if !u.more.is_empty() => crate::failed_boot(format!("{}: {e}", u.path.display())),
         Err(e) => {
             log!("cannot add what is beside {} ({e}); booting without it", u.path.display());
             initrd
@@ -169,9 +183,9 @@ fn listed(u: &measure::Uki) -> String {
     found.iter().filter(|f| f.0).map(|f| f.1).collect::<Vec<_>>().join(", ")
 }
 
-/// `front`, the file `initrd` and `back` as the file `out`, each at a multiple of 4, where the kernel looks for
-/// the next archive.
-fn joined(front: &[&[u8]], initrd: &Path, back: &[&[u8]], out: &Path) -> io::Result<()> {
+/// `front`, the file `initrd`, `back` and the files `more` as the file `out`, each at a multiple of 4, where the
+/// kernel looks for the next archive.
+fn joined(front: &[&[u8]], initrd: &Path, back: &[&[u8]], more: &[PathBuf], out: &Path) -> io::Result<()> {
     let mut f = fs::File::create(out)?;
     let mut put = |r: &mut dyn io::Read| -> io::Result<()> {
         let n = io::copy(r, &mut f)?;
@@ -179,7 +193,8 @@ fn joined(front: &[&[u8]], initrd: &Path, back: &[&[u8]], out: &Path) -> io::Res
     };
     front.iter().try_for_each(|&(mut b)| put(&mut b))?;
     put(&mut psboot_core::open_file(initrd, 0)?)?;
-    back.iter().try_for_each(|&(mut b)| put(&mut b))
+    back.iter().try_for_each(|&(mut b)| put(&mut b))?;
+    more.iter().try_for_each(|m| put(&mut psboot_core::open_file(m, 0)?))
 }
 
 #[cfg(test)]
@@ -191,9 +206,12 @@ mod tests {
         let d = std::env::temp_dir().join(format!("psboot-stub-{}", std::process::id()));
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("initrd"), b"INITRD").unwrap();
-        joined(&[b"U2", b"U1"], &d.join("initrd"), &[b"CRED5", b"MORE"], &d.join("out")).unwrap();
-        assert_eq!(fs::read(d.join("out")).unwrap(), b"U2\0\0U1\0\0INITRD\0\0CRED5\0\0\0MORE");
-        assert!(joined(&[], &d.join("none"), &[], &d.join("out")).is_err());
+        fs::write(d.join("plugin"), b"PLUGIN").unwrap();
+        let more = [d.join("plugin"), d.join("plugin")];
+        joined(&[b"U2", b"U1"], &d.join("initrd"), &[b"CRED5", b"MORE"], &more, &d.join("out")).unwrap();
+        assert_eq!(fs::read(d.join("out")).unwrap(), b"U2\0\0U1\0\0INITRD\0\0CRED5\0\0\0MOREPLUGIN\0\0PLUGIN\0\0");
+        assert!(joined(&[], &d.join("none"), &[], &[], &d.join("out")).is_err());
+        assert!(joined(&[], &d.join("initrd"), &[], &[d.join("none")], &d.join("out")).is_err());
         fs::remove_dir_all(d).unwrap();
     }
 }

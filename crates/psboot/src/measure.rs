@@ -8,7 +8,7 @@
 //! - PCR 11: a UKI's sections, as systemd-stub; a kernel and initrd of a Type #1 entry as .linux and .initrd.
 //! - PCR 12: a UKI's profile when not 0; the command line, unless it is the UKI's own with only its addons' and
 //!   the SMBIOS one after it; each of those two; the addons' DeviceTrees; the credentials and configuration
-//!   extensions beside it; the addons' microcode and initrds.
+//!   extensions beside it; the addons' microcode and initrds; the initrds a plugin added.
 //! - PCR 13: the system extensions beside it.
 //!
 //! Not in the firmware's event log: Linux cannot add to it. When a measurement fails, each of these PCRs gets the
@@ -29,6 +29,8 @@ pub struct Uki {
     pub sets: Vec<(u32, Vec<u8>)>,
     pub addons: extras::Addons,
     pub smbios: Option<String>,
+    /// Initrds a plugin booting it added, after all of that ([`staged`]).
+    pub more: Vec<PathBuf>,
 }
 
 /// psboot is the boot loader: not one that started psboot-stub, which measured what it is.
@@ -107,6 +109,9 @@ fn measure(kernel: &Path, initrd: &Path, cmdline: &str, uki: Option<&Uki>, loade
             }
             for a in u.addons.ucode.iter().rev().chain(&u.addons.initrds) {
                 tpm::extend(tpm::KERNEL_CONFIG, a)?;
+            }
+            for m in &u.more {
+                tpm::extend_from(tpm::KERNEL_CONFIG, file(m)?)?;
             }
         }
         None => {

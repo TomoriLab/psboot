@@ -399,9 +399,9 @@ fn answer(m: FromPlugin) -> ToPlugin {
         FromPlugin::Disks => ToPlugin::Disks(disks()),
         FromPlugin::Drives => ToPlugin::Drives(drives()),
         FromPlugin::Mount(dev) => mount(&dev).map_or_else(ToPlugin::Error, ToPlugin::Text),
-        FromPlugin::Uki(path) => match uki::info(Path::new(&path)) {
+        FromPlugin::Uki(path) => match own_or(&path).and_then(|p| uki::info(&p).map_err(|e| e.to_string())) {
             Ok(i) => ToPlugin::Text(i.cmdline),
-            Err(e) => ToPlugin::Error(e.to_string()),
+            Err(e) => ToPlugin::Error(e),
         },
         FromPlugin::Boot { title: what, kernel, initrd, cmdline, root } => {
             ToPlugin::Error(boot(what, &kernel, &initrd, &cmdline, &root))
@@ -592,18 +592,45 @@ fn initrds<'a>(files: impl Iterator<Item = &'a str>) -> Result<PathBuf, String> 
     Ok(to)
 }
 
+/// `path`, or for "" the file the running psboot was started from ([`home::image`]), on its partition mounted
+/// read-only: a UKI of the running kernel's release.
+fn own_or(path: &str) -> Result<PathBuf, String> {
+    if !path.is_empty() {
+        return Ok(path.into());
+    }
+    let none = "psboot does not know the file it was started from: no stub said (StubImageIdentifier)";
+    let (spec, file) = home::image().ok_or(none)?;
+    let dev = disk::node(&spec).ok_or_else(|| format!("{spec}, which psboot was started from: not found"))?;
+    let own = Path::new(&mount(&dev.display().to_string())?).join(&file);
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let uname = psboot_core::open_file(&own, 0).and_then(|mut f| uki::section(&mut f, 0, ".uname", 4096));
+    match uname.map_err(|e| format!("{}: {e}", own.display()))? {
+        Some(u) if String::from_utf8_lossy(&u).trim_end_matches('\0').trim() != release.trim() => {
+            Err(format!("{}: not the psboot that is running, whose kernel is {}", own.display(), release.trim()))
+        }
+        _ => Ok(own),
+    }
+}
+
 /// Kexecs what a plugin handed over; returns why not.
 fn boot(title: String, kernel: &str, initrd: &str, cmdline: &str, root: &str) -> String {
     if !crate::policy().typed_boot {
         return crate::typed::REFUSED.into();
     }
-    let given = PathBuf::from(kernel);
+    let given = match own_or(kernel) {
+        Ok(g) => g,
+        Err(e) => return e,
+    };
     if !given.is_file() {
-        return format!("{kernel}: no such file");
+        return format!("{}: no such file", given.display());
     }
-    let files = if uki::info(&given).is_ok() {
-        uki::split(&given, Path::new(scratch::PLUGIN)).map_err(|e| format!("{kernel}: {e}"))
-    } else if initrd.is_empty() {
+    if uki::info(&given).is_ok() {
+        return boot_uki(title, &given, initrd, cmdline, root);
+    }
+    if kernel.is_empty() {
+        return format!("{}: no UKI", given.display());
+    }
+    let files = if initrd.is_empty() {
         crate::typed::no_initrd().map(|none| (given.clone(), none))
     } else if initrd.contains('\n') {
         initrds(initrd.lines()).map(|i| (given.clone(), i))
@@ -619,6 +646,40 @@ fn boot(title: String, kernel: &str, initrd: &str, cmdline: &str, root: &str) ->
     let (id, extra, trusted) = (String::new(), vec![], false);
     let stub = crate::stub::Stub::other();
     launch(Boot { dev, spec, id, title, kernel, initrd, options, extra, file: given, trusted, stub })
+}
+
+/// Kexecs the UKI `given` as psboot boots a disk's, but for counting it, with `initrd`'s files (one a line) after
+/// its own initrd and what is beside it; `cmdline` in place of its own, which an empty one keeps.
+fn boot_uki(title: String, given: &Path, initrd: &str, cmdline: &str, root: &str) -> String {
+    let at = |e: std::io::Error| format!("{}: {e}", given.display());
+    // What is split, read and measured is one copy.
+    let image = match crate::measure::staged(given, "plugin.efi") {
+        Ok(i) => i,
+        Err(e) => return at(e),
+    };
+    let split = uki::info(&image).and_then(|i| Ok((i.cmdline, uki::split(&image, Path::new(scratch::PLUGIN))?)));
+    let (own, (kernel, own_initrd)) = match split {
+        Ok(s) => s,
+        Err(e) => return at(e),
+    };
+    let (files, mut more): (Vec<&str>, _) = (initrd.lines().filter(|l| !l.is_empty()).collect(), vec![]);
+    for (n, &f) in files.iter().enumerate() {
+        if !Path::new(f).is_file() {
+            return format!("{f}: no such file");
+        }
+        match crate::measure::staged(Path::new(f), &format!("plugin-initrd-{n}")) {
+            Ok(m) => more.push(m),
+            Err(e) => return format!("{f}: {e}"),
+        }
+    }
+    if !files.is_empty() {
+        log!("with {}", files.join(", "));
+    }
+    let words = if cmdline.trim().is_empty() { own } else { cmdline.into() };
+    let mut stub = crate::stub::Stub::plugin(given.into(), image, more);
+    let (initrd, options) = stub.files(own_initrd, words.split_whitespace().map(String::from).collect());
+    let (dev, spec, id, extra, trusted) = (root.into(), root.into(), String::new(), vec![], false);
+    launch(Boot { dev, spec, id, title, kernel, initrd, options, extra, file: given.into(), trusted, stub })
 }
 
 #[cfg(all(test, feature = "net"))]

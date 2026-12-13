@@ -96,6 +96,22 @@ fn place_in(kernel: &str, vars: &Path) -> Option<(String, PathBuf)> {
     Some((format!("PARTUUID={part}"), TOP.into()))
 }
 
+/// The file psboot was started from: the file system as psboot.root= names it, and the path on it. As the stub
+/// said: StubImageIdentifier on StubDevicePartUUID or StubDevicePartMBR; none where no stub said (psboot's kernel
+/// started without UEFI, or over the network).
+pub fn image() -> Option<(String, PathBuf)> {
+    crate::efivarfs();
+    image_in(Path::new(crate::text(crate::EFIVARS)))
+}
+
+fn image_in(vars: &Path) -> Option<(String, PathBuf)> {
+    let file = text(vars, &efivar::loader("StubImageIdentifier"))?;
+    let parts = [("StubDevicePartUUID", efivar::LOADER), ("StubDevicePartMBR", efivar::PSBOOT)];
+    let part = parts.iter().find_map(|(part, guid)| text(vars, &format!("{part}-{guid}")))?;
+    let file = clean(Path::new(&file.replace('\\', "/")));
+    (!file.as_os_str().is_empty()).then(|| (format!("PARTUUID={part}"), file))
+}
+
 /// A path for below a mount point: no `/` first, no `..`.
 fn clean(path: &Path) -> PathBuf {
     path.components().filter(|c| matches!(c, Component::Normal(_))).collect()
@@ -146,6 +162,26 @@ mod tests {
         assert_eq!(place_in("psboot.dir=LABEL=BOOT:/", &d), at("LABEL=BOOT", ""));
         assert_eq!(place_in("psboot.dir=UUID=1 psboot.dir=/dev/sda1", &d), at("/dev/sda1", "psboot"));
         assert_eq!(place_in("psboot.dir=", &d), None);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_file_it_was_started_from_as_the_stub_said() {
+        let d = std::env::temp_dir().join(format!("psboot-home-image-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let at = |spec: &str, file: &str| Some((spec.to_string(), PathBuf::from(file)));
+        // A loader's own are not the stub's.
+        var(&d, "LoaderImageIdentifier", "\\EFI\\systemd\\systemd-bootx64.efi");
+        var(&d, "LoaderDevicePartUUID", "6B6F6F74-0000-4000-8000-000000000001");
+        assert_eq!(image_in(&d), None);
+        var(&d, "StubImageIdentifier", "\\EFI\\Linux\\..\\psboot.efi");
+        assert_eq!(image_in(&d), None);
+        var_in(&d, &format!("StubDevicePartMBR-{}", efivar::PSBOOT), "5e6f7a8b-02");
+        assert_eq!(image_in(&d), at("PARTUUID=5e6f7a8b-02", "EFI/Linux/psboot.efi"));
+        var(&d, "StubDevicePartUUID", "6b6f6f74-0000-4000-8000-000000000002");
+        assert_eq!(image_in(&d), at("PARTUUID=6b6f6f74-0000-4000-8000-000000000002", "EFI/Linux/psboot.efi"));
+        var(&d, "StubImageIdentifier", "\\");
+        assert_eq!(image_in(&d), None);
         fs::remove_dir_all(d).unwrap();
     }
 
