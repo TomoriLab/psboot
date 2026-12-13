@@ -111,6 +111,31 @@ pub fn network(ssid: Option<&str>, psk: Option<&str>) -> Option<(String, Option<
     None
 }
 
+/// The first IPv4 address of iface: psboot's own network, which `--net` names, writes no ADDR.
+pub fn address(iface: &str) -> Option<String> {
+    let mut all: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut all) } != 0 {
+        return None;
+    }
+    let mut found = None;
+    let mut i = all;
+    while let Some(a) = unsafe { i.as_ref() } {
+        let name = unsafe { std::ffi::CStr::from_ptr(a.ifa_name) };
+        let sa = a.ifa_addr;
+        if found.is_none()
+            && name.to_bytes() == iface.as_bytes()
+            && !sa.is_null()
+            && unsafe { (*sa).sa_family } as libc::c_int == libc::AF_INET
+        {
+            let sin = unsafe { &*sa.cast::<libc::sockaddr_in>() };
+            found = Some(std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).to_string());
+        }
+        i = a.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(all) };
+    found
+}
+
 /// udhcpc's script.
 pub fn dhcp_event(event: &str) {
     let var = |k: &str| std::env::var(k).unwrap_or_default();
@@ -137,4 +162,13 @@ pub fn dhcp_event(event: &str) {
     }
     let dns: String = var("dns").split_whitespace().map(|d| format!("nameserver {d}\n")).collect();
     let _ = fs::write("/etc/resolv.conf", dns);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn address() {
+        assert_eq!(super::address("lo").as_deref(), Some("127.0.0.1"));
+        assert_eq!(super::address("no-such-interface"), None);
+    }
 }

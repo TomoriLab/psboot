@@ -1,7 +1,7 @@
 //! The install a loader's stage-1 runs with the settings it hands over: on the drive the settings' `target=` names,
 //! as the platform has it. Exit 2: no network, stage-1 reboots.
 use crate::config::config;
-use crate::net::{ADDR, network, write_private};
+use crate::net::{ADDR, address, network, write_private};
 use crate::platform::{names, platform};
 use crate::root::Root;
 use crate::target::{self, Target};
@@ -107,8 +107,11 @@ pub fn run(root: &str) -> Res {
             names().store_how
         ));
     };
-    let addr = fs::read_to_string(ADDR).ok();
-    log(&format!("network on {up}: {}", addr.as_deref().unwrap_or("?")));
+    let addr = address(&up).or_else(|| fs::read_to_string(ADDR).ok());
+    log(&match &addr {
+        Some(a) => format!("network on {up}: {a}"),
+        None => format!("network on {up}"),
+    });
     // Its own process: the log stays there when the install fails.
     if page
         && Command::new(me())
