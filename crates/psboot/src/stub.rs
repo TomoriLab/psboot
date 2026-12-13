@@ -65,7 +65,7 @@ impl Stub {
     }
 
     /// A kernel typed or handed over by a plugin.
-    #[cfg_attr(not(any(feature = "commands", feature = "plugins")), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "commands", feature = "plugins", feature = "live")), allow(dead_code))]
     pub fn other() -> Stub {
         Stub { steps: OTHER, uki: None, sealed: false, tree: None }
     }

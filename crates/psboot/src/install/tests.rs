@@ -29,7 +29,12 @@ fn index(digest: &str) -> String {
 }
 
 fn stored(drive: &str, digest: &str, catalog: Option<&str>) -> Layout {
-    Layout { drive: drive.into(), index: index(digest), catalog: catalog.map(|c| c.as_bytes().to_vec()) }
+    Layout {
+        drive: drive.into(),
+        index: index(digest),
+        catalog: catalog.map(|c| c.as_bytes().to_vec()),
+        ..Layout::default()
+    }
 }
 
 fn ps5(b: &[u8]) -> List {

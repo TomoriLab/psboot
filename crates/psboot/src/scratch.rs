@@ -17,9 +17,12 @@ pub const PLUGIN: &str = "/tmp/psboot-plugin";
 pub const PLUGIN_INITRD: &str = "/tmp/psboot-plugin-initrd";
 #[cfg(feature = "plugins")]
 pub const PLUGIN_MOUNTS: &str = "/run/psboot-plugins";
-/// Image stores "Install Linux…" reads, mounted read-only; the catalog it fetched beside them.
-#[cfg(feature = "install")]
-pub const INSTALL_STORES: &str = "/run/psboot-install-stores";
+/// Image stores "Install Linux…" and "Try Linux…" read, mounted read-only; the catalog the first fetched beside them.
+#[cfg(any(feature = "install", feature = "live"))]
+pub const STORES: &str = "/run/psboot-stores";
+/// What "Try Linux…" boots: the image's kernel and the initrd made for it.
+#[cfg(feature = "live")]
+pub const LIVE: &str = "/tmp/psboot-live";
 /// The network's entries, and an address typed in the menu: what it brought, and brings until it is whole.
 #[cfg(feature = "net")]
 pub const NET: &str = "/run/psboot-net";

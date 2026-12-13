@@ -9,7 +9,7 @@ publish.workspace = true
 
 # Its built-in plugins (README); a feature with drivers also needs them in the initramfs or a .psb.
 [features]
-default = ["bootc", "bt", "commands", "luks", "lvm", "net", "plugins", "svg", "uefi", "wifi"]
+default = ["bootc", "bt", "commands", "live", "luks", "lvm", "net", "plugins", "svg", "uefi", "wifi"]
 # bootc's systems: their entries' ids and trees (ostree deployments, composefs images).
 bootc = ["dep:psboot-bootc-layout"]
 # A Bluetooth game pad in the menu.
@@ -33,6 +33,9 @@ plugins = ["dep:psboot-psb", "dep:psboot-plugin"]
 # "Install Linux…" in the Advanced menu, for a platform whose psboot has an installer (psboot::install::Installer):
 # images from image stores and the catalog. Its catalog comes over https:// with the https plugin.
 install = ["dep:psboot-images"]
+# "Try Linux…" in the Advanced menu: an image stored on a drive with live files (psboot-install's store --live), booted
+# with psboot's live /init (the bootc set's), its root read from the drive.
+live = ["dep:psboot-images", "dep:psboot-formats"]
 # Entries booted with UEFI, through U-Boot behind a shim.
 uefi = ["dep:psboot-efi"]
 
@@ -42,6 +45,7 @@ psboot-bt = { workspace = true, optional = true }
 psboot-dm = { workspace = true, optional = true }
 psboot-efi = { workspace = true, optional = true }
 psboot-images = { workspace = true, optional = true }
+psboot-formats = { workspace = true, optional = true }
 psboot-json = { workspace = true, optional = true }
 psboot-net = { workspace = true, optional = true }
 psboot-bootcfg = { workspace = true, optional = true }

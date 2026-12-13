@@ -13,6 +13,8 @@ mod handoff;
 #[cfg(feature = "install")]
 pub mod install;
 mod keys;
+#[cfg(feature = "live")]
+mod live;
 mod measure;
 mod menu;
 #[cfg(feature = "net")]
@@ -23,6 +25,8 @@ mod program;
 mod scratch;
 #[cfg(feature = "plugins")]
 mod so;
+#[cfg(any(feature = "install", feature = "live"))]
+mod stores;
 mod stub;
 mod typed;
 #[cfg(feature = "uefi")]
@@ -531,6 +535,8 @@ pub fn builtin() -> Vec<&'static dyn Plugin> {
         &uefi::Uefi,
         #[cfg(feature = "install")]
         &install::INSTALL,
+        #[cfg(feature = "live")]
+        &live::LIVE,
         #[cfg(feature = "bootc")]
         &Systems { name: "bootc", not_passed: psboot_bootc_layout::NOT_PASSED, layout: &psboot_bootc_layout::Bootc },
         &program::Programs,

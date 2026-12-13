@@ -2,15 +2,14 @@
 //! plugin hands over by [`crate::Plugin::installer`]): the image, the drive, the file system and bootc's backend are
 //! chosen here, then the installer installs it in the psboot that is running. psboot reads image stores read-only
 //! and the catalog into memory; what writes is the installer, started once the drive's erasing is agreed to.
-use crate::{Picked, Place, Plugin, log, plugins, policy, scratch, title, ui};
-use psboot_core::{disk, home};
+pub(crate) use crate::stores::Layout;
+use crate::stores::stores_on;
+use crate::{Picked, Place, Plugin, log, plugins, policy, title, ui};
+use psboot_core::home;
 use psboot_images::catalog::{self, List};
 use psboot_images::settings::{self, Backend, FILESYSTEMS, Filesystem};
-use psboot_images::store::{self as layout, CATALOG, DIR, INDEX_JSON, OCI_LAYOUT};
-use std::ffi::CString;
-use std::fs;
+use psboot_images::store as layout;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
 use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -53,9 +52,8 @@ pub struct Target {
 }
 
 const ITEM: &str = "Install Linux…";
-/// Where image stores are mounted while they are read.
-const STORES: &str = scratch::INSTALL_STORES;
-/// The most a layout's index.json or catalog.json, or the catalog, may have.
+/// The most the catalog may have.
+#[cfg(feature = "net")]
 const JSON_MAX: u64 = 4 << 20;
 /// The settings handed over, for the log; how many of the log's last lines are shown.
 const LAST_LINES: usize = 12;
@@ -108,14 +106,6 @@ fn net() -> Option<String> {
 #[cfg(not(feature = "net"))]
 fn net() -> Option<String> {
     None
-}
-
-/// A layout in an image store: the drive it is on, its index.json and the catalog it was stored by.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Layout {
-    pub drive: String,
-    pub index: String,
-    pub catalog: Option<Vec<u8>>,
 }
 
 /// What the screens are made of.
@@ -507,17 +497,18 @@ fn follow(mut child: Child, log: Arc<Log>) -> Arc<Mutex<Option<bool>>> {
 }
 
 /// The drives, their image stores and, with a network, the catalog.
-fn found(list: &str) -> Found {
+fn found(_list: &str) -> Found {
     let drives = psboot_blk::drives::list();
     let running = drives.iter().filter(|d| home::started_from(&d.name)).map(|d| d.name.clone()).collect();
-    let layouts = drives.iter().flat_map(|d| stores_on(d, list)).collect();
+    let layouts = drives.iter().flat_map(stores_on).collect();
     Found { catalog: catalog_now(), drives, running, layouts }
 }
 
 #[cfg(feature = "net")]
 fn catalog_now() -> Option<Result<Vec<u8>, String>> {
+    use std::fs;
     net()?;
-    let to = Path::new(STORES).with_extension("catalog");
+    let to = std::path::Path::new(crate::scratch::STORES).with_extension("catalog");
     let got = crate::network::download(catalog::URL, &to, JSON_MAX, &[])
         .and_then(|_| fs::read(&to).map_err(|e| e.to_string()));
     let _ = fs::remove_file(&to);
@@ -527,60 +518,6 @@ fn catalog_now() -> Option<Result<Vec<u8>, String>> {
 #[cfg(not(feature = "net"))]
 fn catalog_now() -> Option<Result<Vec<u8>, String>> {
     None
-}
-
-/// The device of partition `n` of the disk `disk`.
-fn part_node(disk: &str, n: u32) -> String {
-    match disk.ends_with(|c: char| c.is_ascii_digit()) {
-        true => format!("/dev/{disk}p{n}"),
-        false => format!("/dev/{disk}{n}"),
-    }
-}
-
-/// The layouts in the image stores on `d`: a FAT, exFAT or ext4 partition's, or the whole disk's file system's,
-/// mounted read-only while they are read.
-fn stores_on(d: &Drive, list: &str) -> Vec<Layout> {
-    let store = |fs: &str| layout::FileSystem::of(fs).is_some();
-    let mut devs: Vec<String> = d.parts.iter().filter(|p| store(&p.fs)).map(|p| part_node(&d.name, p.n)).collect();
-    if d.parts.is_empty() && store(&d.fs) {
-        devs.push(format!("/dev/{}", d.name));
-    }
-    let mut out = vec![];
-    for dev in devs {
-        let at = format!("{STORES}/{}", dev.trim_start_matches("/dev/"));
-        if let Err(e) = fs::create_dir_all(&at).and_then(|_| disk::peek_at(Path::new(&dev), &at, false)) {
-            log!("install: {dev}: {e}");
-            continue;
-        }
-        let found = read_store(&Path::new(&at).join(DIR), &d.name);
-        if !found.is_empty() {
-            log!("install: an image store on {dev}: {} layouts for {list} and others", found.len());
-        }
-        out.extend(found);
-        if let Ok(c) = CString::new(at.clone()) {
-            disk::umount(&c);
-        }
-        let _ = fs::remove_dir(&at);
-    }
-    out
-}
-
-/// The layouts under `images`, by their directories' names.
-fn read_store(images: &Path, drive: &str) -> Vec<Layout> {
-    let read = |p: &Path| -> Option<Vec<u8>> {
-        let mut b = vec![];
-        fs::File::open(p).ok()?.take(JSON_MAX).read_to_end(&mut b).ok()?;
-        Some(b)
-    };
-    let mut dirs: Vec<_> = fs::read_dir(images).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    dirs.sort();
-    dirs.iter()
-        .filter_map(|d| {
-            layout::layout(&String::from_utf8(read(&d.join(OCI_LAYOUT))?).ok()?).ok()?;
-            let index = String::from_utf8(read(&d.join(INDEX_JSON))?).ok()?;
-            Some(Layout { drive: drive.into(), index, catalog: read(&d.join(CATALOG)) })
-        })
-        .collect()
 }
 
 /// psboot's menu, and what it shows while the next screen is not up yet.
