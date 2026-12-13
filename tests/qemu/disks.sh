@@ -154,6 +154,7 @@ pc_disk() {
 }
 
 # An OCI image as files at <dir>/v2/test/: a gzip layer with kernel and busybox, a zstd one with whiteouts and kargs.d.
+# Its modules: what the bootc plugin's live /init loads, and what psboot-install's live files take.
 registry() { # <dir>
     local r="$1/v2/test" i="$W/image" a=amd64 l=() d m
     [ "$ARCH" = aarch64 ] && a=arm64
@@ -163,7 +164,7 @@ registry() { # <dir>
     ln -s busybox "$i/1/bin/sh"
     cp "$VMLINUZ" "$i/1/usr/lib/modules/$KVER/vmlinuz"
     cp "$MODS/lib/modules/$KVER/modules.dep" "$i/1/usr/lib/modules/$KVER/"
-    for m in loop squashfs overlay; do modprobe -S "$KVER" -d "$MODS" --show-depends "$m" 2>/dev/null || true; done |
+    for m in loop squashfs overlay $(t live-modules); do modprobe -S "$KVER" -d "$MODS" --show-depends "$m" 2>/dev/null || true; done |
         awk '$1 == "insmod" {print $2}' | while read -r m; do
         d="$i/1/usr/lib/modules/$KVER/${m#*/lib/modules/"$KVER"/}"
         mkdir -p "${d%/*}"
@@ -186,6 +187,9 @@ w=
 touch /written && w=$w-rw
 grep -q "^psboot:x:1000:1000::/home/psboot:/bin/sh$" /etc/passwd && grep -q "^wheel:x:10:psboot$" /etc/group &&
     grep -q '^psboot:\$6\$' /etc/shadow && [ "$(stat -c %u /home/psboot/.profile)" = 1000 ] && w=$w-user
+# The layers under the root, the kernel's checksum through them, and the files the loop devices read.
+l="$(grep " / " /proc/mounts | grep -o "lowerdir=[^,]*")"
+echo "PSBOOT-QEMU-LIVE $l $(md5sum /usr/lib/modules/*/vmlinuz | cut -c1-32) $(cat /sys/block/loop*/loop/backing_file 2>/dev/null | tr "\n" " ")"
 echo "PSBOOT-QEMU-BOOTC $(grep " / " /proc/mounts | cut -d" " -f3) $w $(cat /proc/cmdline)"
 sleep 1
 poweroff -f
@@ -209,6 +213,18 @@ INIT
     mv "$r/blobs/$(echo "$d" | grep -o "sha256:[0-9a-f]*")" "$r/manifests/"
     echo "{\"schemaVersion\": 2, \"mediaType\": \"application/vnd.oci.image.index.v1+json\", \"manifests\": [$d]}" \
         > "$r/manifests/latest"
+}
+
+# The test image from registry's files served at <registry>, stored as psboot-install's store --live stores it, on
+# a drive's FAT partition; with <bytes>, its squashfs split into files of at most that.
+live_disk() { # <disk> <registry> [<bytes>]
+    local d="$W/livefs"
+    rm -rf "$d" && mkdir "$d"
+    PSBOOT_REGISTRY="$2" tl live-store "$d" registry.test/test:latest "sha256:$(sha256sum "$W/manifest" | cut -d" " -f1)" \
+        ${3:+"$3"} > "$W/live-store.log" || { echo "live: not stored"; tail -20 "$W/live-store.log"; exit 1; }
+    grep -a "modules for the live /init\|squashfs: [0-9]* MiB" "$W/live-store.log"
+    fat_disk "$1" 160 LIVE "$MS_DATA_TYPE"
+    mcopy -s -i "$1@@1M" "$d/psboot" ::/
 }
 
 # A BIOS PC's disk: the MBR starts the shim in the BIOS boot partition, whose U-Boot boots the ESP's psboot.efi.

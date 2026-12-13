@@ -11,7 +11,7 @@
 #   SYSLINUX=<dir with mbr/mbr.bin>       SeaBIOS starts it through SYSLINUX from an MBR disk
 #   CRYPT=1                               a root on LVM in LUKS2 (made with sudo), the passphrase typed in the menu
 #   BOOTC_DISK=<disk image>               tests/bootc-install.sh's composefs disk, booted to its root
-#   PSBOOT_OUT=<psboot-build's out>       its files on a PC (OVMF), a board (no UEFI), network and bootc runs; with
+#   PSBOOT_OUT=<psboot-build's out>       its files on a PC (OVMF), a board (no UEFI), network, bootc, live runs; with
 #                                         psbootctl-<arch>, psboot installed from Linux by the UKI as a script
 #   HOSTAP=<build/hostap.sh's out>        network boot over Wi-Fi (mac80211_hwsim, hostapd, WPA3)
 #   UBOOT_SHIM=<uefi/build.sh's out>      through U-Boot's UEFI; with PSBOOT_OUT, a BIOS PC's disk
@@ -32,6 +32,8 @@ TREE="$(realpath "$2")"
 OUT="$(realpath -m "$3")"
 BUSYBOX="${BUSYBOX:-$(command -v busybox)}"
 t() { cargo run -q --locked --manifest-path "$HERE/../Cargo.toml" -p psboot-test -- "$@"; }
+# With psboot-test's live feature: psboot-install and all it builds, TLS among it, only for the runs that need it.
+tl() { cargo run -q --locked --manifest-path "$HERE/../Cargo.toml" -p psboot-test --features live -- "$@"; }
 b() { cargo run -q --locked --manifest-path "$HERE/../Cargo.toml" -p psboot-build -- "$@"; }
 W="$(mktemp -d)"
 # QEMU (its pidfile) and the HTTP servers in the background.

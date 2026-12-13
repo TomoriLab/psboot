@@ -1,5 +1,6 @@
-# A PC, a board and the network by psboot-build's files; bootc's composefs disk.
-if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu, pxe, https, bootc" PSBOOT_OUT; then
+# A PC, a board and the network by psboot-build's files, a bootc image from a registry and from a drive; bootc's
+# composefs disk.
+if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu, pxe, https, bootc, live, live-split" PSBOOT_OUT; then
     MINIMAL=psboot-$ARCH-minimal
     [ -e "$PSBOOT_OUT/$MINIMAL.initrd" ] || MINIMAL=psboot-$ARCH
     pc_disk
@@ -94,7 +95,7 @@ if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu,
             { echo "https: no entries"; grep -a "psboot: \(plugin\|network\|https\)" "$OUT/https.log"; exit 1; }
     fi
     # A bootc image from a registry, run in memory: Advanced, Container image, its name, its kernel arguments.
-    if [ -e "$PSBOOT_OUT/psboot-$ARCH-bootc.psb" ] || skipped bootc "no psboot-$ARCH-bootc.psb in PSBOOT_OUT"; then
+    if [ -e "$PSBOOT_OUT/psboot-$ARCH-bootc.psb" ] || skipped "bootc, live, live-split" "no psboot-$ARCH-bootc.psb in PSBOOT_OUT"; then
         # Advanced, Network (no entries), Container image, then a user with a password and SELinux as the image has it.
         registry "$W/registry"
         "$BUSYBOX" httpd -f -p 127.0.0.1:8089 -h "$W/registry" &
@@ -108,6 +109,32 @@ if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu,
             "psboot.dir=LABEL=pcroot:psboot"
         ! told bootc "PSBOOT-QEMU-BOOTC .*enforcing=" || { echo "bootc: enforcing= for an image without SELinux"; exit 1; }
         unset SERIAL_KEYS
+        # The same image stored on a drive with live files, tried: Advanced, "Try Linux…", the image. Its root is
+        # the overlay over the squashfs files on the drive's FAT, through loop devices; the kernel read through them
+        # is the one stored. Then split, the root in every part, each file in one: overlayfs stacks them.
+        md5="$(md5sum "$VMLINUZ" | cut -c1-32)"
+        SERIAL_KEYS="\x1b[H\x1b[B\x1b[B\r|psboot: Advanced|\x1b[H\x1b[B\r|1 with live files|\r"
+        live_disk "$W/live.img" http://127.0.0.1:8089
+        DRIVE="$W/live.img" FW=board run live \
+            "PSBOOT-QEMU-LIVE lowerdir=/lower/0 $md5 [^ ]*psboot/images/test-[^ ]*/live/root\.0\.squashfs" \
+            "psboot.dir=LABEL=pcroot:psboot"
+        # Not the bootc plugin's: no user asked for, no login made.
+        for w in "PSBOOT-QEMU-BOOTC overlay -gone-opaque-new-rw psboot-test=bootc console=$CON" \
+            "psboot-live: psboot/images/test-.*/live/root\.0\.squashfs from /dev/vd"; do
+            told live "$w" || { echo "live: no '$w'"; grep -aE "PSBOOT-QEMU|psboot-live|psboot: (Try|an image|.*live)" "$OUT/live.log"; exit 1; }
+        done
+        # Busybox and the kernel cannot share a part: a part holds the kernel and half a MiB. Not on arm64, whose
+        # runs are emulated.
+        if [ "$ARCH" != aarch64 ]; then
+            live_disk "$W/live.img" http://127.0.0.1:8089 $(($(stat -c %s "$VMLINUZ") + (3 << 19)))
+            DRIVE="$W/live.img" FW=board run live-split \
+                "PSBOOT-QEMU-LIVE lowerdir=/lower/0:/lower/1[:/a-z0-9]* $md5 [^ ]*/live/root\.0\.squashfs [^ ]*/live/root\.1\.squashfs" \
+                "psboot.dir=LABEL=pcroot:psboot"
+            told live-split "PSBOOT-QEMU-BOOTC overlay -gone-opaque-new-rw psboot-test=bootc" ||
+                { echo "live-split: not the image's files"; grep -a "PSBOOT-QEMU" "$OUT/live-split.log"; exit 1; }
+        fi
+        unset SERIAL_KEYS
+        rm -f "$W/live.img"
         kill $!
     fi
 fi

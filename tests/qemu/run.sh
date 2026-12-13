@@ -1,6 +1,6 @@
 # run: one boot in QEMU and what its log must show, and the checks runs share.
 
-run() { # <name> <what the serial log must show at the end> <extra kernel arguments>; FW=uefi|bios: from a disk, FW=pc|board: PSBOOT_OUT; WIN=<disk>: that one only, EXTRA=<disk>: that one too; both restart; MENU=: no psboot.menu=6
+run() { # <name> <what the serial log must show at the end> <extra kernel arguments>; FW=uefi|bios: from a disk, FW=pc|board: PSBOOT_OUT; WIN=<disk>: that one only, EXTRA=<disk>: that one too; both restart; DRIVE=<disk>: that one too, read-only, with FW=pc|board too; MENU=: no psboot.menu=6
     local name="$1" want="$2" args="$3" ok=0 ui=fb n=0 boot keys="${KEYS:-}" gpu=(-device "$GPU") serial=(-serial "file:$W/serial")
     # printk.time=1: psboot's kernel has no timestamps, and said() knows the kernel's lines by theirs.
     local cmdline="${PROFILE:-}console=$CON panic=-1 printk.time=1 ${MENU-psboot.menu=6} $args"
@@ -16,6 +16,7 @@ run() { # <name> <what the serial log must show at the end> <extra kernel argume
     if [[ "${FW:-}" = pc || "${FW:-}" = board ]]; then
         disks=(-drive "file=$W/pc.img,format=raw,if=none,id=pc" -device "nvme,drive=pc,serial=psboot")
     fi
+    [ -z "${DRIVE:-}" ] || disks+=(-drive "file=$DRIVE,format=raw,if=virtio,readonly=on")
     if [ "${FW:-}" = pc ]; then
         vars
         boot=(-kernel "$PSBOOT_OUT/psboot-$ARCH.efi" -append "$cmdline"
