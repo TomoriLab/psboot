@@ -216,8 +216,8 @@ cargo run -p psboot-build -- target/x86_64-unknown-linux-musl/release/psboot wor
 ```
 
 `build/psboot.sh x86_64 work/kernel out` builds what the release has, with the plugins' programs, as CI does
-(its inputs at its top). `build/rust.sh` compiles the C in psboot-install's TLS with musl-gcc (Debian's and Ubuntu's
-`musl-tools`).
+(its inputs at its top). `build/install.sh x86_64` builds psboot-install; the C in its TLS needs musl-gcc (Debian's
+and Ubuntu's `musl-tools`).
 
 `psboot-build` without arguments prints its usage. What the initramfs and each plugin hold is a set in
 `crates/psboot-build/sets`: `<name>/files/` goes in as it is, with its modes (a `files/init` in the initramfs

@@ -114,6 +114,7 @@ jobs:
           BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=nightly.%cd-g%h)"
           export BUILD
           HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh x86_64 work/psboot-kernel work/psboot
+          sh build/install.sh x86_64
           cargo build -q --locked --release --manifest-path tests/driver/Cargo.toml --target x86_64-unknown-uefi
           # What platform repositories take besides the release's files (the push job's).
           mkdir -p work/platform
@@ -294,6 +295,7 @@ jobs:
           BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=nightly.%cd-g%h)"
           export BUILD
           HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh aarch64 work/psboot-kernel work/psboot
+          sh build/install.sh aarch64
           mkdir -p work/platform
           cp target/aarch64-unknown-linux-musl/release/psboot-build work/platform/psboot-build-aarch64
           cp stub/target/aarch64-unknown-uefi/release/psboot-stub.efi work/platform/psboot-stub-aarch64.efi
