@@ -27,7 +27,7 @@ pub(crate) struct Layout {
 }
 
 /// The device of partition `n` of the disk `disk`.
-fn part_node(disk: &str, n: u32) -> String {
+pub(crate) fn part_node(disk: &str, n: u32) -> String {
     match disk.ends_with(|c: char| c.is_ascii_digit()) {
         true => format!("/dev/{disk}p{n}"),
         false => format!("/dev/{disk}{n}"),

@@ -10,7 +10,7 @@ mod connection;
 mod firmware;
 #[cfg(feature = "handoff")]
 mod handoff;
-#[cfg(feature = "install")]
+#[cfg(any(feature = "install", feature = "live"))]
 pub mod install;
 mod keys;
 #[cfg(feature = "live")]

@@ -1,14 +1,18 @@
 //! "Install Linux…" in the Advanced menu, when the platform's psboot has an installer ([`Installer`], which a
 //! plugin hands over by [`crate::Plugin::installer`]): the image, the drive, the file system and bootc's backend are
-//! chosen here, then the installer installs it in the psboot that is running. psboot reads image stores read-only
-//! and the catalog into memory; what writes is the installer, started once the drive's erasing is agreed to.
+//! chosen here, then the installer installs it in the psboot that is running. With the installer's store command, an
+//! image from the network may be saved instead, in the image store on a USB drive's partition picked here, as "Try
+//! Linux…" saves the images it boots. psboot reads image stores read-only and the catalog into memory; what writes is
+//! the installer, started once the drive's erasing, or what is saved where, is agreed to.
+#![cfg_attr(not(feature = "install"), allow(dead_code, unused_imports))]
 pub(crate) use crate::stores::Layout;
-use crate::stores::stores_on;
-use crate::{Picked, Place, Plugin, log, plugins, policy, title, ui};
+use crate::stores::{part_node, stores_on};
+use crate::{Picked, Place, Plugin, log, policy, title, ui};
+use psboot_blk::gpt;
 use psboot_core::home;
 use psboot_images::catalog::{self, List};
 use psboot_images::settings::{self, Backend, FILESYSTEMS, Filesystem};
-use psboot_images::store as layout;
+use psboot_images::store::{self as layout, DIR};
 use std::io::{BufRead, BufReader, Read};
 use std::process::Child;
 use std::sync::{Arc, Mutex};
@@ -34,8 +38,23 @@ pub trait Installer: Sync {
     /// Starts an install by `settings` (psboot_images::settings' lines), on psboot's network interface `net` when it
     /// has one: its log comes on the child's stdout and stderr, and it exits 0 once installed.
     fn start(&self, settings: &str, net: Option<&str>) -> Result<Child, String>;
-    /// The running install stops at its next safe point.
+    /// The running install or store stops at its next safe point.
     fn cancel(&self);
+    /// Whether it has a store command ([`Installer::store`]); without one, nothing is saved on a drive.
+    fn stores(&self) -> bool {
+        false
+    }
+    /// Of `drives`, the ones it stores images on: USB drives. Its store command checks its own rules when it starts.
+    fn store_drives(&self, drives: &[Drive]) -> Vec<String> {
+        drives.iter().filter(|d| d.usb).map(|d| d.name.clone()).collect()
+    }
+    /// Starts storing `image`, as the catalog names it, with the runtime the catalog names, in the image store
+    /// (psboot/images/) on the partition `dev`, and the image's live files beside it when `live`, on psboot's network:
+    /// its log as [`Installer::start`]'s, and it writes nothing else on that drive.
+    fn store(&self, image: &str, dev: &str, live: bool) -> Result<Child, String> {
+        let _ = (image, dev, live);
+        Err("the installer has no store command".into())
+    }
 }
 
 /// A drive an [`Installer`] installs to.
@@ -64,8 +83,14 @@ pub struct Install;
 pub static INSTALL: Install = Install;
 
 /// The installer of the psboot that is running, if it has one.
+#[cfg(feature = "install")]
 pub(crate) fn installer() -> Option<&'static dyn Installer> {
-    plugins().iter().find_map(|p| p.installer())
+    crate::plugins().iter().find_map(|p| p.installer())
+}
+
+#[cfg(not(feature = "install"))]
+pub(crate) fn installer() -> Option<&'static dyn Installer> {
+    None
 }
 
 impl Plugin for Install {
@@ -75,7 +100,7 @@ impl Plugin for Install {
 
     /// Not when locked down: what it boots is not signed.
     fn items(&self, place: Place) -> Vec<ui::Item> {
-        if place != Place::Advanced || installer().is_none() || !policy().typed_boot {
+        if !offered(place, installer().is_some(), policy().typed_boot) {
             return vec![];
         }
         let look = ui::Look::system("disk", ITEM, ui::accent::SYSTEM);
@@ -97,14 +122,20 @@ impl Plugin for Install {
     }
 }
 
+/// Whether "Install Linux…", and with it the downloads, is in `place`: the Advanced menu, with an installer, not when
+/// locked down.
+fn offered(place: Place, installer: bool, typed_boot: bool) -> bool {
+    place == Place::Advanced && installer && typed_boot
+}
+
 /// psboot's network: the interface it has an address on.
 #[cfg(feature = "net")]
-fn net() -> Option<String> {
+pub(crate) fn net() -> Option<String> {
     psboot_net::lease().map(|(i, _)| i)
 }
 
 #[cfg(not(feature = "net"))]
-fn net() -> Option<String> {
+pub(crate) fn net() -> Option<String> {
     None
 }
 
@@ -210,14 +241,16 @@ pub(crate) fn contents(d: &Drive) -> String {
             (false, false) => d.label.clone(),
         };
     }
-    let part = |p: &psboot_blk::drives::Partition| {
-        [&p.label, &p.name, &p.fs]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_else(|| format!("partition {}", p.n))
-    };
-    d.parts.iter().map(part).collect::<Vec<_>>().join(", ")
+    d.parts.iter().map(part_name).collect::<Vec<_>>().join(", ")
+}
+
+/// A partition by its label, name or file system.
+fn part_name(p: &psboot_blk::drives::Partition) -> String {
+    [&p.label, &p.name, &p.fs]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| format!("partition {}", p.n))
 }
 
 /// A drive's name in the screens: its model, else the kernel's name.
@@ -302,8 +335,9 @@ pub(crate) trait Screens {
     fn show(&mut self, head: &str, text: &str);
     /// Shown until the next screen.
     fn busy(&mut self, text: &str);
-    fn watch(&mut self, head: &str, log: &Log) -> Watch;
-    /// Whether to stop the install.
+    /// The log until it ends; `stop` is what Cancel does.
+    fn watch(&mut self, head: &str, stop: &str, log: &Log) -> Watch;
+    /// Whether to stop the install or the store.
     fn confirm(&mut self, label: &str, note: &str) -> bool;
 }
 
@@ -315,30 +349,30 @@ pub(crate) enum Outcome {
     Restart,
 }
 
-/// The screens, from the image to the install's end; `found` reads the drives, the stores and the catalog.
-pub(crate) fn flow(
-    s: &mut dyn Screens,
-    i: &dyn Installer,
-    found: &dyn Fn(&str) -> Found,
-    net: Option<&str>,
-) -> Outcome {
-    s.busy("Looking for images");
-    let found = found(i.list());
-    let list = match &found.catalog {
-        Some(Ok(b)) => match catalog::list(b, i.list()) {
-            Ok(l) => Some(l),
-            Err(e) => {
-                log!("install: the catalog: {e}");
-                None
-            }
-        },
+/// The catalog's list of `found`, when it came and can be read.
+pub(crate) fn list(found: &Found, name: &str) -> Option<List> {
+    match &found.catalog {
+        Some(Ok(b)) => catalog::list(b, name).map_err(|e| log!("install: the catalog: {e}")).ok(),
         Some(Err(e)) => {
             log!("install: no catalog: {e}");
             None
         }
         None => None,
-    };
-    let images = images(&found.layouts, list.as_ref(), i.list());
+    }
+}
+
+/// The drives and their image stores read again, after a store; the catalog as it came.
+pub(crate) fn again(look: &dyn Fn(bool) -> Found, old: Found) -> Found {
+    Found { catalog: old.catalog, ..look(false) }
+}
+
+/// The screens, from the image to the install's end; `look` reads the drives, the stores and, when asked to, the
+/// catalog.
+pub(crate) fn flow(s: &mut dyn Screens, i: &dyn Installer, look: &dyn Fn(bool) -> Found, net: Option<&str>) -> Outcome {
+    s.busy("Looking for images");
+    let mut found = look(true);
+    let list = list(&found, i.list());
+    let mut images = images(&found.layouts, list.as_ref(), i.list());
     if images.is_empty() {
         let net = match &found.catalog {
             None => "No network, and no image stored on a drive here.",
@@ -361,7 +395,30 @@ pub(crate) fn flow(
             })
             .collect();
         let Some(n) = s.choose("Image", &lines, 0) else { return Outcome::Nothing };
-        match after_image(s, i, &found, &images[n], net) {
+        let image = images[n].clone();
+        if image.stored.is_empty() && i.stores() {
+            let how = [
+                line("Install", "On a drive this erases", "disk"),
+                line(
+                    "Download to a USB drive",
+                    format!("Saved in {}/ on it, for later without the network", DIR),
+                    "network",
+                ),
+            ];
+            match s.choose(&image.name, &how, 0) {
+                Some(1) => {
+                    if download(s, i, &found, &image.image, &image.name, false).is_some() {
+                        s.busy("Looking for images");
+                        found = again(look, found);
+                        images = self::images(&found.layouts, list.as_ref(), i.list());
+                    }
+                    continue;
+                }
+                Some(_) => {}
+                None => continue,
+            }
+        }
+        match after_image(s, i, &found, &image, net) {
             Some(o) => return o,
             None => continue,
         }
@@ -419,6 +476,145 @@ fn after_image(
     }
 }
 
+/// A partition an image is saved on: its drive, its device, what it is called, its file system, its size, and why
+/// it is left out, if it is.
+pub(crate) struct Part<'a> {
+    pub drive: &'a Drive,
+    pub dev: String,
+    pub name: String,
+    pub fs: &'static str,
+    pub size: u64,
+    pub out: Option<&'static str>,
+}
+
+/// The FAT and exFAT partitions, or whole disks' file systems, of the drives the installer stores on; not EFI system
+/// partitions, and not ext4, which may be a system's root and may have links out of psboot/images/. Not on the drive
+/// psboot was started from.
+pub(crate) fn store_parts<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Part<'a>> {
+    let fs = |kind: &str| match kind {
+        "vfat" => Some("FAT"),
+        "exfat" => Some("exFAT"),
+        _ => None,
+    };
+    let esp = |kind: &str| kind.eq_ignore_ascii_case(gpt::ESP) || kind.eq_ignore_ascii_case("ef");
+    let on = i.store_drives(&found.drives);
+    let mut v = vec![];
+    for d in found.drives.iter().filter(|d| on.contains(&d.name)) {
+        let out = found.running.contains(&d.name).then_some("psboot was started from it");
+        let mut add = |dev: String, name: String, kind: &str, size| {
+            if let Some(fs) = fs(kind) {
+                v.push(Part { drive: d, dev, name, fs, size, out });
+            }
+        };
+        if d.parts.is_empty() {
+            let name = if d.label.is_empty() { d.fs.clone() } else { d.label.clone() };
+            add(format!("/dev/{}", d.name), name, &d.fs, d.size);
+        }
+        for p in d.parts.iter().filter(|p| !esp(&p.kind)) {
+            add(part_node(&d.name, p.n), part_name(p), &p.fs, p.size);
+        }
+    }
+    v
+}
+
+/// "STORE on SanDisk 3.2Gen1 (sdb)".
+pub(crate) fn part_title(p: &Part) -> String {
+    format!("{} on {}", p.name, model(p.drive))
+}
+
+/// The line under it: its file system, its size, its store, and why it is left out.
+fn part_about(found: &Found, p: &Part) -> String {
+    let store = if found.layouts.iter().any(|l| l.dev == p.dev) { "; it has an image store" } else { "" };
+    let line = format!("{}, {}{store}", p.fs, size(p.size));
+    match p.out {
+        Some(why) => format!("{line}. Not this one: {why}"),
+        None => line,
+    }
+}
+
+/// Where `image`, named `name`, is saved, with its live files when `live`: a partition picked, then saved there. Its
+/// device once saved; None: not saved.
+pub(crate) fn download(
+    s: &mut dyn Screens,
+    i: &dyn Installer,
+    found: &Found,
+    image: &str,
+    name: &str,
+    live: bool,
+) -> Option<String> {
+    let parts = store_parts(found, i);
+    let usable: Vec<&Part> = parts.iter().filter(|p| p.out.is_none()).collect();
+    if usable.is_empty() {
+        let why: Vec<String> = parts.iter().map(|p| format!("{}: {}", part_title(p), p.out.unwrap_or(""))).collect();
+        let note = match why.is_empty() {
+            true => "Plug in a USB drive with a FAT or exFAT partition.".into(),
+            false => why.join("\n"),
+        };
+        s.tell("No USB drive to save on", &note);
+        return None;
+    }
+    loop {
+        let lines: Vec<Line> = usable.iter().map(|p| line(part_title(p), part_about(found, p), "disk")).collect();
+        let n = s.choose(&format!("Save {name} on"), &lines, 0)?;
+        match save(s, i, usable[n], image, name, live, false) {
+            Saved::Back => continue,
+            Saved::Yes => return Some(usable[n].dev.clone()),
+            Saved::No => return None,
+        }
+    }
+}
+
+/// What saving came to.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Saved {
+    /// Back on the confirmation.
+    Back,
+    Yes,
+    /// It did not start or failed, which was shown.
+    No,
+}
+
+/// The image `image`, named `name`, saved on `p` once agreed to, with its live files when `live`, the store's log
+/// shown; `made`: it is there already, and its live files are made.
+pub(crate) fn save(
+    s: &mut dyn Screens,
+    i: &dyn Installer,
+    p: &Part,
+    image: &str,
+    name: &str,
+    live: bool,
+    made: bool,
+) -> Saved {
+    let on = part_title(p);
+    let (what, saved, doing) = match made {
+        false => (format!("Save {name}"), format!("{name} is saved"), format!("Saving {name}")),
+        true => (
+            format!("Make {name} ready to try"),
+            format!("{name}'s live files are saved"),
+            format!("Making {name} ready to try"),
+        ),
+    };
+    let confirm = [
+        line("Back", "", "advanced"),
+        line(what, format!("{saved} in {DIR}/ on {on}; nothing else on it changes."), "disk"),
+    ];
+    if s.choose(&format!("Save on {on}?"), &confirm, 0) != Some(1) {
+        return Saved::Back;
+    }
+    log!("store: {image} in the image store on {}{}", p.dev, if live { ", with its live files" } else { "" });
+    let child = match i.store(image, &p.dev, live) {
+        Ok(c) => c,
+        Err(e) => {
+            s.tell("The installer did not start", &e);
+            return Saved::No;
+        }
+    };
+    match run_child(s, i, child, &format!("{doing} on {on}"), Doing::Store) {
+        true => Saved::Yes,
+        false => Saved::No,
+    }
+}
+
 /// One of `choices`, the first by default; with one there is nothing to ask.
 fn pick<T: Copy>(s: &mut dyn Screens, head: &str, choices: &[T], name: impl Fn(&T) -> &str) -> Option<T> {
     if choices.len() < 2 {
@@ -439,28 +635,58 @@ fn run(s: &mut dyn Screens, i: &dyn Installer, settings: &str, head: &str, net: 
             return Outcome::Nothing;
         }
     };
+    if !run_child(s, i, child, head, Doing::Install) {
+        return Outcome::Nothing;
+    }
+    let lines = [line("Boot it", "From the menu's entries", "disk"), line("Restart", "", "power")];
+    match s.choose("Installed", &lines, 0) {
+        Some(1) => Outcome::Restart,
+        _ => Outcome::Boot,
+    }
+}
+
+/// What the installer's child does.
+#[derive(Clone, Copy)]
+enum Doing {
+    Install,
+    Store,
+}
+
+impl Doing {
+    fn noun(self) -> &'static str {
+        match self {
+            Doing::Install => "install",
+            Doing::Store => "download",
+        }
+    }
+}
+
+/// Shows `child`'s log under `head` until it ends, Cancel stopping it once agreed to; whether it succeeded. A failure
+/// shows the log's last lines.
+fn run_child(s: &mut dyn Screens, i: &dyn Installer, child: Child, head: &str, doing: Doing) -> bool {
+    let noun = doing.noun();
     let log = Arc::new(Log::default());
-    let ok = follow(child, log.clone());
+    let ok = follow(child, log.clone(), noun);
+    let note = match doing {
+        Doing::Install => "It stops after the step it is in.",
+        Doing::Store => "It stops before it reads on; what it saved so far is not offered.",
+    };
     loop {
-        match s.watch(head, &log) {
+        match s.watch(head, &format!("Stop the {noun}"), &log) {
             Watch::Ended => break,
-            Watch::Cancel if s.confirm("Stop the install?", "It stops after the step it is in.") => i.cancel(),
+            Watch::Cancel if s.confirm(&format!("Stop the {noun}?"), note) => i.cancel(),
             Watch::Cancel => {}
         }
     }
     if ok.lock().unwrap().unwrap_or(false) {
-        let lines = [line("Boot it", "From the menu's entries", "disk"), line("Restart", "", "power")];
-        return match s.choose("Installed", &lines, 0) {
-            Some(1) => Outcome::Restart,
-            _ => Outcome::Boot,
-        };
+        return true;
     }
-    s.show("The install failed", &log.last(FAILED_LINES).join("\n"));
-    Outcome::Nothing
+    s.show(&format!("The {noun} failed"), &log.last(FAILED_LINES).join("\n"));
+    false
 }
 
 /// The child's output into `log`, a line at a time, and once it ends whether it succeeded.
-fn follow(mut child: Child, log: Arc<Log>) -> Arc<Mutex<Option<bool>>> {
+fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Option<bool>>> {
     let ok = Arc::new(Mutex::new(None));
     let readers: Vec<Box<dyn Read + Send>> = [
         child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>),
@@ -475,7 +701,7 @@ fn follow(mut child: Child, log: Arc<Log>) -> Arc<Mutex<Option<bool>>> {
             let log = log.clone();
             std::thread::spawn(move || {
                 for l in BufReader::new(r).lines().map_while(Result::ok) {
-                    log!("install: {l}");
+                    log!("{noun}: {l}");
                     log.lines.lock().unwrap().push(l);
                 }
             })
@@ -496,12 +722,12 @@ fn follow(mut child: Child, log: Arc<Log>) -> Arc<Mutex<Option<bool>>> {
     ok
 }
 
-/// The drives, their image stores and, with a network, the catalog.
-fn found(_list: &str) -> Found {
+/// The drives, their image stores and, with a network and `catalog`, the catalog.
+pub(crate) fn found(catalog: bool) -> Found {
     let drives = psboot_blk::drives::list();
     let running = drives.iter().filter(|d| home::started_from(&d.name)).map(|d| d.name.clone()).collect();
     let layouts = drives.iter().flat_map(stores_on).collect();
-    Found { catalog: catalog_now(), drives, running, layouts }
+    Found { catalog: if catalog { catalog_now() } else { None }, drives, running, layouts }
 }
 
 #[cfg(feature = "net")]
@@ -521,7 +747,7 @@ fn catalog_now() -> Option<Result<Vec<u8>, String>> {
 }
 
 /// psboot's menu, and what it shows while the next screen is not up yet.
-struct Ui(Option<ui::Busy>);
+pub(crate) struct Ui(pub Option<ui::Busy>);
 
 fn ui_items(items: &[Line]) -> Vec<ui::Item> {
     let item = |l: &Line| ui::Item {
@@ -562,10 +788,10 @@ impl Screens for Ui {
         }
     }
 
-    /// The log's last lines under the menu's corner, Cancel to pick, until the install ends.
-    fn watch(&mut self, head: &str, log: &Log) -> Watch {
+    /// The log's last lines under the menu's corner, Cancel to pick, until the child ends.
+    fn watch(&mut self, head: &str, stop: &str, log: &Log) -> Watch {
         self.0 = None;
-        let cancel = ui_items(&[line("Cancel", "Stop the install", "warning")]);
+        let cancel = ui_items(&[line("Cancel", stop, "warning")]);
         let notes = || log.last(LAST_LINES);
         let ended = || log.ended();
         loop {

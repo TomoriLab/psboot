@@ -31,6 +31,7 @@ fn index(digest: &str) -> String {
 fn stored(drive: &str, digest: &str, catalog: Option<&str>) -> Layout {
     Layout {
         drive: drive.into(),
+        dev: format!("/dev/{drive}1"),
         index: index(digest),
         catalog: catalog.map(|c| c.as_bytes().to_vec()),
         ..Layout::default()
@@ -87,13 +88,23 @@ fn drive(name: &str, size: u64, usb: bool, model: &str, parts: &[(&str, &str, &s
 }
 
 /// A platform: the NVMe disk is its "M.2 SSD", USB drives its "USB drive"; sda, where psboot runs from, it installs
-/// to as well.
+/// to as well. With `stores`, a store command.
 #[derive(Default)]
-struct StandIn {
+pub(crate) struct StandIn {
     started: Mutex<Vec<(String, Option<String>)>>,
-    cancelled: Mutex<bool>,
-    /// The stand-in's shell script.
-    script: String,
+    pub cancelled: Mutex<bool>,
+    /// The stand-in's shell script, for installs and stores.
+    pub script: String,
+    pub stores: bool,
+    /// What was stored: (image, partition, with live files).
+    pub saved: Mutex<Vec<(String, String, bool)>>,
+}
+
+impl StandIn {
+    fn child(&self) -> Result<Child, String> {
+        let c = Command::new("sh").args(["-c", &self.script]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        c.map_err(|e| e.to_string())
+    }
 }
 
 impl Installer for StandIn {
@@ -129,16 +140,24 @@ impl Installer for StandIn {
 
     fn start(&self, settings: &str, net: Option<&str>) -> Result<Child, String> {
         self.started.lock().unwrap().push((settings.into(), net.map(String::from)));
-        let c = Command::new("sh").args(["-c", &self.script]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        c.map_err(|e| e.to_string())
+        self.child()
     }
 
     fn cancel(&self) {
         *self.cancelled.lock().unwrap() = true;
     }
+
+    fn stores(&self) -> bool {
+        self.stores
+    }
+
+    fn store(&self, image: &str, dev: &str, live: bool) -> Result<Child, String> {
+        self.saved.lock().unwrap().push((image.into(), dev.into(), live));
+        self.child()
+    }
 }
 
-fn found(cat: Option<&str>) -> Found {
+pub(crate) fn found(cat: Option<&str>) -> Found {
     Found {
         drives: vec![
             drive("nvme0n1", 2_000_398_934_016, false, "WD_BLACK SN850X", &[]),
@@ -228,12 +247,27 @@ fn the_settings_for_each_choice() {
 
 /// Keys pressed: each screen's answer in turn, and what the screens showed.
 #[derive(Default)]
-struct Keys {
-    answers: VecDeque<Option<usize>>,
-    seen: Vec<String>,
+pub(crate) struct Keys {
+    pub answers: VecDeque<Option<usize>>,
+    pub seen: Vec<String>,
     /// Watching the install: Cancel first, then until it ends.
-    cancel: bool,
-    stop: bool,
+    pub cancel: bool,
+    pub stop: bool,
+}
+
+impl Keys {
+    pub fn new(answers: &[Option<usize>]) -> Keys {
+        Keys { answers: answers.iter().copied().collect(), ..Default::default() }
+    }
+
+    /// Each of `want` in the screens, in that order.
+    pub fn saw(&self, want: &[&str]) {
+        let seen = self.seen.join("\n");
+        let mut at = 0;
+        for w in want {
+            at += seen[at..].find(w).unwrap_or_else(|| panic!("no {w:?} after {at} in\n{seen}"));
+        }
+    }
 }
 
 impl Screens for Keys {
@@ -255,9 +289,9 @@ impl Screens for Keys {
         self.seen.push(format!("busy {text}"));
     }
 
-    fn watch(&mut self, head: &str, log: &Log) -> Watch {
+    fn watch(&mut self, head: &str, stop: &str, log: &Log) -> Watch {
         if std::mem::take(&mut self.cancel) {
-            self.seen.push(format!("watch {head}: cancel"));
+            self.seen.push(format!("watch {head}: {stop}"));
             return Watch::Cancel;
         }
         while !log.ended() {
@@ -274,17 +308,26 @@ impl Screens for Keys {
 }
 
 fn walk(keys: &[Option<usize>], i: &StandIn, f: Found) -> (Outcome, Keys) {
-    let mut k = Keys { answers: keys.iter().copied().collect(), ..Default::default() };
-    let f = Mutex::new(Some(f));
-    let o = flow(
-        &mut k,
-        i,
-        &|list| {
-            assert_eq!(list, "ps5");
-            f.lock().unwrap().take().unwrap()
-        },
-        Some("eth0"),
-    );
+    walk_on(keys, i, vec![f])
+}
+
+/// `looks`: what the drives are found with, first, then after each store; a look without the catalog has none.
+pub(crate) fn looks(looks: Vec<Found>) -> impl Fn(bool) -> Found {
+    let n = Mutex::new(vec![]);
+    let looks = Mutex::new(VecDeque::from(looks));
+    move |catalog| {
+        n.lock().unwrap().push(catalog);
+        let mut f = looks.lock().unwrap().pop_front().expect("no more looks");
+        if !catalog {
+            f.catalog = None;
+        }
+        f
+    }
+}
+
+fn walk_on(keys: &[Option<usize>], i: &StandIn, f: Vec<Found>) -> (Outcome, Keys) {
+    let mut k = Keys::new(keys);
+    let o = flow(&mut k, i, &looks(f), Some("eth0"));
     (o, k)
 }
 
@@ -376,4 +419,227 @@ fn nothing_to_install() {
         k.seen
     );
     assert!(i.started.lock().unwrap().is_empty());
+}
+
+#[test]
+fn downloaded_to_a_usb_drive() {
+    let i = StandIn { script: "echo ps5-install: stored".into(), stores: true, ..Default::default() };
+    let cat = catalog_json('b');
+    let mut after = found(Some(&cat));
+    after.layouts.push(stored("sdb", &d('b'), Some(&cat)));
+    // bluefin, from the network; Download; sdb's STORE; Back on the confirmation; STORE again, Save. The list again,
+    // bluefin stored now; Esc.
+    let keys = [Some(1), Some(1), Some(1), None, Some(1), Some(1), None];
+    let (o, k) = walk_on(&keys, &i, vec![found(Some(&cat)), after]);
+    assert_eq!(o, Outcome::Nothing);
+    assert!(i.started.lock().unwrap().is_empty());
+    assert_eq!(*i.saved.lock().unwrap(), [(format!("{O}bluefin:stable"), "/dev/sdb1".into(), false)]);
+    k.saw(&[
+        "Image [0]: bazzite | stable, stored on sdb; bluefin | stable, from the network",
+        "bluefin [0]: Install | On a drive this erases; Download to a USB drive | Saved in psboot/images/ on it",
+        // sda's ext4 is not offered, nor sdc's NTFS.
+        "Save bluefin on [0]: ps5boot on SanDisk 3.2Gen1 (sda) | FAT, 0 MB; STORE on sdb | exFAT, 0 MB; it has an image store\n",
+        "Save on STORE on sdb? [0]: Back | ; Save bluefin | bluefin is saved in psboot/images/ on STORE on sdb; nothing else on it changes.",
+        "Save bluefin on [0]",
+        "watch Saving bluefin on STORE on sdb: ps5-install: stored",
+        "busy Looking for images",
+        "Image [0]: bazzite | stable, stored on sdb; bluefin | stable, stored on sdb",
+    ]);
+    // Without a store command, the image goes to the drives at once.
+    let i = StandIn::default();
+    let (_, k) = walk(&[Some(1)], &i, found(Some(&cat)));
+    k.saw(&["Image [0]", "Install bluefin on [0]"]);
+    assert!(!k.seen.join("\n").contains("Download"));
+}
+
+#[test]
+fn where_images_are_saved() {
+    let i = StandIn { stores: true, ..Default::default() };
+    let mut f = found(None);
+    let mut card =
+        drive("sdd", 16 << 30, true, "Card", &[("EFI", "", "vfat"), ("", "", "exfat"), ("ROOT", "", "ext4")]);
+    card.parts[0].kind = gpt::ESP.to_uppercase();
+    card.parts[1].size = 15 << 30;
+    let mut whole = drive("sde", 8_000_000_000, true, "", &[]);
+    (whole.fs, whole.label) = ("vfat".into(), "CAM".into());
+    f.drives.extend([card, whole]);
+    let parts = store_parts(&f, &i);
+    let got: Vec<(String, &str, String)> =
+        parts.iter().map(|p| (part_title(p), p.dev.as_str(), part_about(&f, p))).collect();
+    let want = [
+        ("ps5boot on SanDisk 3.2Gen1 (sda)", "/dev/sda1", "FAT, 0 MB"),
+        ("STORE on sdb", "/dev/sdb1", "exFAT, 0 MB; it has an image store"),
+        ("exfat on Card (sdd)", "/dev/sdd2", "exFAT, 16 GB"),
+        ("CAM on sde", "/dev/sde", "FAT, 8 GB"),
+    ];
+    assert_eq!(got, want.map(|(a, b, c)| (a.to_string(), b, c.to_string())));
+    // The drive psboot was started from: said why, and none other left, said so.
+    let f = Found { running: vec!["sdb".into()], drives: found(None).drives[2..4].to_vec(), ..found(None) };
+    assert_eq!(store_parts(&f, &i)[0].out, Some("psboot was started from it"));
+    let mut k = Keys::default();
+    assert_eq!(download(&mut k, &i, &f, "x", "x", false), None);
+    assert_eq!(k.seen, ["tell No USB drive to save on: STORE on sdb: psboot was started from it"]);
+    assert!(i.saved.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_download_cancelled_or_failing() {
+    let cat = catalog_json('b');
+    for (cancel, script, last) in [
+        (
+            true,
+            "echo ps5-install: layer 1; sleep 0.2; echo ps5-install: cancelled >&2; exit 1",
+            "ps5-install: cancelled",
+        ),
+        (false, "echo 'ps5-install: STORE has 10 MiB free, 900 MiB are needed' >&2; exit 1", "900 MiB are needed"),
+    ] {
+        let i = StandIn { script: script.into(), stores: true, ..Default::default() };
+        let mut k = Keys { cancel, stop: true, ..Keys::new(&[Some(1), Some(1), Some(1), Some(1), None]) };
+        let o = flow(&mut k, &i, &looks(vec![found(Some(&cat))]), None);
+        assert_eq!(o, Outcome::Nothing);
+        assert_eq!(*i.cancelled.lock().unwrap(), cancel);
+        let seen = k.seen.join("\n");
+        assert_eq!(seen.contains("confirm Stop the download?"), cancel, "{seen}");
+        assert!(seen.contains("show The download failed: "), "{seen}");
+        assert!(seen.contains(&format!("{last}\nthe installer ended: exit status: 1\nImage [0]: ")), "{seen}");
+    }
+}
+
+#[cfg(feature = "live")]
+mod try_linux {
+    use super::*;
+    use crate::live::{Offer, Try, flow, offers};
+    use psboot_images::live::Description;
+
+    fn ready(mut l: Layout, image: &str, digest: &str) -> Layout {
+        l.live = Some(Description {
+            image: image.into(),
+            digest: digest.into(),
+            kernel: "6.9".into(),
+            squashfs: vec!["root.0.squashfs".into()],
+            ..Description::default()
+        });
+        l
+    }
+
+    /// The flow's screens with the keys, and the images it booted.
+    fn walk(keys: &[Option<usize>], i: Option<&StandIn>, f: Vec<Found>) -> (Keys, Vec<String>) {
+        let mut k = Keys::new(keys);
+        let mut booted = vec![];
+        let mut boot = |t: &Try| {
+            booted.push(format!("{} from {}", t.live.image, t.layout.dev));
+            "no kexec here".to_string()
+        };
+        flow(&mut k, i.map(|i| i as &dyn Installer), &looks(f), &mut boot);
+        (k, booted)
+    }
+
+    #[test]
+    fn ready_ones_only_without_a_store_command() {
+        let cat = catalog_json('b');
+        let mut f = found(Some(&cat));
+        f.layouts[0] = ready(f.layouts[0].clone(), &format!("{O}bazzite:stable"), &d('a'));
+        let (k, booted) = walk(&[Some(0), None], None, vec![f]);
+        assert_eq!(booted, [format!("{O}bazzite:stable from /dev/sdb1")]);
+        assert_eq!(
+            k.seen,
+            [
+                "busy Looking for images",
+                "Try Linux… [0]: Try bazzite | stable, on sdb",
+                "tell Cannot try bazzite: no kexec here",
+                "Try Linux… [0]: Try bazzite | stable, on sdb",
+            ]
+        );
+        let (k, _) = walk(&[], None, vec![found(Some(&cat))]);
+        assert_eq!(
+            k.seen.last().unwrap(),
+            "tell No image to try: No image stored on a drive here has live files: its installer's store --live makes them."
+        );
+        // An installer without a store command is as none.
+        let i = StandIn::default();
+        assert!(offers(&found(Some(&cat)), Some(&i).filter(|i| i.stores()).map(|i| i as &dyn Installer)).is_empty());
+    }
+
+    #[test]
+    fn made_ready_then_tried() {
+        let i = StandIn { script: "echo ps5-install: live files made".into(), stores: true, ..Default::default() };
+        let cat = catalog_json('b');
+        let mut after = found(None);
+        after.layouts[0] = ready(after.layouts[0].clone(), &format!("{O}bazzite:stable"), &d('a'));
+        // bazzite stored on sdb without live files: made ready, on Back first; then booted, which fails here; Esc.
+        let keys = [Some(0), None, Some(0), Some(1), None];
+        let (k, booted) = walk(&keys, Some(&i), vec![found(Some(&cat)), after]);
+        assert_eq!(*i.saved.lock().unwrap(), [(format!("{O}bazzite:stable"), "/dev/sdb1".into(), true)]);
+        assert_eq!(booted, [format!("{O}bazzite:stable from /dev/sdb1")]);
+        k.saw(&[
+            "Try Linux… [0]: Make bazzite ready to try | stable, stored on sdb; its live files are made there; \
+             Download and try bluefin | stable, from the network; saved on a USB drive",
+            "Save on STORE on sdb? [0]: Back | ; Make bazzite ready to try | bazzite's live files are saved in \
+             psboot/images/ on STORE on sdb; nothing else on it changes.",
+            "Try Linux… [0]: Make bazzite",
+            "Save on STORE on sdb?",
+            "watch Making bazzite ready to try on STORE on sdb: ps5-install: live files made",
+            "busy Looking for images",
+            "tell Cannot try bazzite: no kexec here",
+            "Try Linux… [0]: Try bazzite | stable, on sdb; Download and try bluefin",
+        ]);
+    }
+
+    #[test]
+    fn downloaded_then_tried() {
+        let i = StandIn { script: "echo ps5-install: stored".into(), stores: true, ..Default::default() };
+        let cat = catalog_json('b');
+        let mut after = found(None);
+        after.layouts.push(ready(stored("sda", &d('b'), Some(&cat)), &format!("{O}bluefin:stable"), &d('b')));
+        // Download and try bluefin, on sda's FAT partition.
+        let (k, booted) = walk(&[Some(1), Some(0), Some(1), None], Some(&i), vec![found(Some(&cat)), after]);
+        assert_eq!(*i.saved.lock().unwrap(), [(format!("{O}bluefin:stable"), "/dev/sda1".into(), true)]);
+        assert_eq!(booted, [format!("{O}bluefin:stable from /dev/sda1")]);
+        k.saw(&[
+            "Save bluefin on [0]: ps5boot on SanDisk 3.2Gen1 (sda) | FAT, 0 MB; STORE on sdb",
+            "Save on ps5boot on SanDisk 3.2Gen1 (sda)?",
+            "watch Saving bluefin on ps5boot on SanDisk 3.2Gen1 (sda): ps5-install: stored",
+            "tell Cannot try bluefin: no kexec here",
+        ]);
+        // Without the network: what is stored only.
+        let (k, _) = walk(&[None], Some(&i), vec![found(None)]);
+        assert_eq!(
+            k.seen[1],
+            "Try Linux… [0]: Make bazzite ready to try | stable, stored on sdb; its live files are made there"
+        );
+    }
+
+    #[test]
+    fn a_store_that_fails_boots_nothing() {
+        let i =
+            StandIn { script: "echo 'ps5-install: no room' >&2; exit 1".into(), stores: true, ..Default::default() };
+        let cat = catalog_json('b');
+        let (k, booted) = walk(&[Some(1), Some(1), Some(1), None], Some(&i), vec![found(Some(&cat))]);
+        assert!(booted.is_empty());
+        k.saw(&["show The download failed: ps5-install: no room", "Try Linux… [0]"]);
+        // Cancelled.
+        let i = StandIn { script: "sleep 0.2; exit 1".into(), stores: true, ..Default::default() };
+        let mut k = Keys { cancel: true, stop: true, ..Keys::new(&[Some(0), Some(1), None]) };
+        let mut boot = |_: &Try| -> String { panic!("nothing to boot") };
+        flow(&mut k, Some(&i), &looks(vec![found(Some(&cat))]), &mut boot);
+        assert!(*i.cancelled.lock().unwrap());
+        k.saw(&["watch Making bazzite ready to try on STORE on sdb: Stop the download", "confirm Stop the download?"]);
+        // A store on the drive psboot was started from is not made ready there.
+        let f = Found { running: vec!["sdb".into()], ..found(None) };
+        assert!(!offers(&f, Some(&i)).iter().any(|o| matches!(o, Offer::Make { .. })));
+    }
+}
+
+#[test]
+fn locked_down_none_of_it() {
+    assert!(offered(Place::Advanced, true, true));
+    assert!(!offered(Place::Advanced, true, false));
+    assert!(!offered(Place::Advanced, false, true));
+    assert!(!offered(Place::Entries, true, true));
+    #[cfg(feature = "live")]
+    {
+        assert!(crate::live::offered(Place::Advanced, true, true));
+        assert!(!crate::live::offered(Place::Advanced, false, true));
+        assert!(!crate::live::offered(Place::Advanced, true, false));
+    }
 }

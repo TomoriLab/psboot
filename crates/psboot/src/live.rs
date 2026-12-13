@@ -2,13 +2,18 @@
 //! psboot-install's `store --live` made beside it (psboot_images::live), booted as the bootc plugin boots one it
 //! pulled, but its root read from the drive: the image's kernel, and an initrd of psboot's live /init (the bootc
 //! set's), what tells it where the squashfs files are, and the modules it needs to get there. psboot reads the drive
-//! and writes nothing to it. Not when locked down: what it boots is not signed.
-use crate::stores::{self, Layout, with_store};
+//! and writes nothing to it. With the platform's installer and its store command (crate::install), a stored image
+//! without live files is made ready to try, and an image of the catalog downloaded and made ready, on a USB drive's
+//! partition picked here: the installer writes them, in psboot/images/ there. Not when locked down: what it boots is
+//! not signed.
+use crate::install::{self, Found, Image, Installer, Line, Saved, Screens, Ui, again, download, save, store_parts};
+use crate::stores::{Layout, with_store};
 use crate::stub::Stub;
-use crate::{Boot, Picked, Place, Plugin, log, policy, scratch, title, ui};
+use crate::{Boot, Picked, Place, Plugin, log, policy, scratch, ui};
 use psboot_formats::cpio::{self, Entry};
-use psboot_images::catalog::Catalog;
+use psboot_images::catalog::{self, Catalog};
 use psboot_images::live::{self, Description};
+use psboot_images::store as layout;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +37,7 @@ impl Plugin for Live {
     }
 
     fn items(&self, place: Place) -> Vec<ui::Item> {
-        if place != Place::Advanced || !policy().typed_boot || !Path::new(INIT).is_file() {
+        if !offered(place, policy().typed_boot, Path::new(INIT).is_file()) {
             return vec![];
         }
         let look = ui::Look::system("disk", ITEM, ui::accent::SYSTEM);
@@ -46,32 +51,129 @@ impl Plugin for Live {
 
     fn picked(&self, _place: Place, _n: usize) -> Picked {
         log!("{ITEM}");
-        let busy = ui::busy(title(), "Looking for images", "");
-        let drives = psboot_blk::drives::list();
-        let found = tries(&drives.iter().flat_map(stores::stores_on).collect::<Vec<_>>());
-        drop(busy);
-        if found.is_empty() {
-            ui::tell(
-                title(),
-                "No image to try",
-                "No image stored on a drive here has live files: its installer's store --live makes them.",
-            );
-            return Picked::Nothing;
+        let i = install::installer().filter(|i| i.stores());
+        flow(&mut Ui(None), i, &install::found, &mut boot);
+        Picked::Nothing
+    }
+}
+
+/// Whether "Try Linux…" is in `place`: the Advanced menu, not when locked down, and with psboot's live /init.
+pub(crate) fn offered(place: Place, typed_boot: bool, init: bool) -> bool {
+    place == Place::Advanced && typed_boot && init
+}
+
+/// A line of "Try Linux…".
+#[derive(Debug, PartialEq)]
+pub(crate) enum Offer {
+    /// Its live files are there.
+    Ready(Try),
+    /// Stored without them, on a partition the installer stores on: its name, its tag and its reference as its
+    /// catalog has them.
+    Make { name: String, tag: String, image: String, layout: Layout },
+    /// The catalog's, from the network.
+    Download(Image),
+}
+
+/// What to offer: the images ready to try; with an installer that stores, the stored ones it makes ready, then the
+/// catalog's that are neither.
+pub(crate) fn offers(found: &Found, i: Option<&dyn Installer>) -> Vec<Offer> {
+    let ready = tries(&found.layouts);
+    let Some(i) = i else { return ready.into_iter().map(Offer::Ready).collect() };
+    let parts = store_parts(found, i);
+    let ours = |dev: &str| parts.iter().any(|p| p.dev == dev && p.out.is_none());
+    let mut make = vec![];
+    for l in found.layouts.iter().filter(|l| l.live.is_none() && ours(&l.dev)) {
+        let Some(own) = l.catalog.as_deref().and_then(|c| catalog::list(c, i.list()).ok()) else { continue };
+        let held = |o: &catalog::Offer| o.digest.as_deref().is_some_and(|d| layout::holds(&l.index, d) == Ok(true));
+        for o in own.offered().into_iter().filter(held) {
+            make.push(Offer::Make { name: o.name, tag: o.tag, image: o.image, layout: l.clone() });
         }
-        loop {
-            let items: Vec<ui::Item> = found
-                .iter()
-                .map(|t| ui::Item {
-                    title: format!("Try {}", t.name),
-                    root: format!("{}, on {}", t.tag, t.layout.drive),
-                    look: ui::Look::system("disk", &t.name, ui::accent::DEVICE),
-                    ..Default::default()
-                })
-                .collect();
-            let menu = ui::Menu { title: ITEM, entries: &items, back: true, ..Default::default() };
-            let ui::Choice::Boot(n) = ui::choose(menu) else { return Picked::Nothing };
-            let e = boot(&found[n]);
-            ui::tell(title(), &format!("Cannot try {}", found[n].name), &e);
+    }
+    let has = |image: &str| {
+        ready.iter().any(|t| t.live.image == image)
+            || make.iter().any(|m| matches!(m, Offer::Make { image: i, .. } if i == image))
+    };
+    let list = install::list(found, i.list());
+    let net: Vec<Offer> = install::images(&[], list.as_ref(), i.list())
+        .into_iter()
+        .filter(|m| !has(&m.image))
+        .map(Offer::Download)
+        .collect();
+    ready.into_iter().map(Offer::Ready).chain(make).chain(net).collect()
+}
+
+fn line(title: String, sub: String, icon: &'static str) -> Line {
+    Line { title, sub, icon }
+}
+
+/// The screens, from the image to its boot; `look` reads the drives, the stores and, when asked to, the catalog;
+/// `boot` boots one, and says why not.
+pub(crate) fn flow(
+    s: &mut dyn Screens,
+    i: Option<&dyn Installer>,
+    look: &dyn Fn(bool) -> Found,
+    boot: &mut dyn FnMut(&Try) -> String,
+) {
+    s.busy("Looking for images");
+    let mut found = look(i.is_some());
+    loop {
+        let offers = offers(&found, i);
+        if offers.is_empty() {
+            let note = match (i, &found.catalog) {
+                (None, _) => "No image stored on a drive here has live files: its installer's store --live makes them.",
+                (Some(_), None) => {
+                    "No image stored on a drive here has live files, and there is no network for the catalog's."
+                }
+                (Some(_), Some(_)) => "No image stored on a drive here, and none from the catalog.",
+            };
+            s.tell("No image to try", note);
+            return;
+        }
+        let lines: Vec<Line> = offers
+            .iter()
+            .map(|o| match o {
+                Offer::Ready(t) => line(format!("Try {}", t.name), format!("{}, on {}", t.tag, t.layout.drive), "disk"),
+                Offer::Make { name, tag, layout, .. } => line(
+                    format!("Make {name} ready to try"),
+                    format!("{tag}, stored on {}; its live files are made there", layout.drive),
+                    "disk",
+                ),
+                Offer::Download(m) => line(
+                    format!("Download and try {}", m.name),
+                    format!("{}, from the network; saved on a USB drive", m.tag),
+                    "network",
+                ),
+            })
+            .collect();
+        let Some(n) = s.choose(ITEM, &lines, 0) else { return };
+        let (image, dev) = match (&offers[n], i) {
+            (Offer::Ready(t), _) => {
+                let e = boot(t);
+                s.tell(&format!("Cannot try {}", t.name), &e);
+                continue;
+            }
+            (Offer::Make { name, image, layout, .. }, Some(i)) => {
+                let parts = store_parts(&found, i);
+                let Some(p) = parts.iter().find(|p| p.dev == layout.dev) else { continue };
+                match save(s, i, p, image, name, true, true) {
+                    Saved::Yes => (image.clone(), layout.dev.clone()),
+                    _ => continue,
+                }
+            }
+            (Offer::Download(m), Some(i)) => match download(s, i, &found, &m.image, &m.name, true) {
+                Some(dev) => (m.image.clone(), dev),
+                None => continue,
+            },
+            _ => continue,
+        };
+        s.busy("Looking for images");
+        found = again(look, found);
+        match tries(&found.layouts).into_iter().find(|t| t.layout.dev == dev && t.live.image == image) {
+            Some(t) => {
+                let e = boot(&t);
+                s.tell(&format!("Cannot try {}", t.name), &e);
+            }
+            None => s.tell("Cannot try it", &format!("No live files of {image} on {dev} after all")),
         }
     }
 }
