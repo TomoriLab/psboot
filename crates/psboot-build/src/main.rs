@@ -113,6 +113,7 @@ fn main() -> ExitCode {
         ["bios", disk, shim] => bios(disk, shim, ""),
         ["bios", disk, shim, cmdline] => bios(disk, shim, cmdline),
         ["uboot-shim", setup, shim, end, out] => uboot_shim(setup, shim, end, out),
+        ["uki", stub, out, ref sections @ ..] => uki_of(stub, out, sections),
         ["sign", key, ref files @ ..] if !files.is_empty() => files.iter().try_for_each(|f| sign(key, Path::new(f))),
         [psboot, tree, out] => build(psboot, tree, out, ""),
         [psboot, tree, out, cmdline] => build(psboot, tree, out, cmdline),
@@ -141,6 +142,9 @@ fn usage() -> String {
                                                       makes a BIOS PC's disk start U-Boot, which boots its ESP
        psboot-build uboot-shim <setup.bin> <shim.bin> <end> <out>
                                                       uefi/build.sh's bzImage of the shim, whose _end is <end>
+       psboot-build uki <stub> <out> <section>:<text>|<section>:@<file>...
+                                                      a UKI of the stub and the sections, in that order, as
+                                                      ukify's --section
 ARCH=x86_64|aarch64     default: this machine's
 KVER=<kver>             the kernel, when the tree has several
 NAME=<name>             the initrd's and UKI's, default psboot-<arch>
@@ -727,6 +731,27 @@ fn uboot_shim(setup: &str, shim: &str, end: &str, out: &str) -> Result {
     fs::write(out, image).map_err(|e| format!("{out}: {e}"))
 }
 
+/// `uki`'s sections: `<name>:<text>` or `<name>:@<file>`.
+fn sections(args: &[&str]) -> Result<Vec<(String, Vec<u8>)>> {
+    args.iter()
+        .map(|a| match a.split_once(':') {
+            Some((n, v)) if !n.is_empty() && n.len() <= 8 => match v.strip_prefix('@') {
+                Some(f) => fs::read(f).map(|b| (n.into(), b)).map_err(|e| format!("{f}: {e}")),
+                None => Ok((n.into(), v.into())),
+            },
+            _ => Err(format!("{a}: not <section>:<text> or <section>:@<file>, a name of 1 to 8 bytes")),
+        })
+        .collect()
+}
+
+fn uki_of(stub: &str, out: &str, args: &[&str]) -> Result {
+    let parts = sections(args)?;
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
+    let b = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
+    let b = psboot_core::uki::build(&b, &parts).map_err(|e| format!("{stub}: {e}"))?;
+    fs::write(out, b).map_err(|e| format!("{out}: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -861,6 +886,25 @@ mod tests {
         assert_eq!(signing("", ""), Ok(None));
         assert_eq!(signing("db.key", "db.crt"), Ok(Some(("db.key".into(), "db.crt".into()))));
         assert!(signing("db.key", "").is_err() && signing("", "db.crt").is_err());
+    }
+
+    #[test]
+    fn uki_sections() {
+        let dir = scratch().unwrap();
+        let f = dir.join("initrd");
+        fs::write(&f, b"\0initrd").unwrap();
+        let at = format!(".initrd:@{}", f.display());
+        assert_eq!(
+            sections(&[".psbver:1.0+a:b", &at, ".cmdline:"]).unwrap(),
+            [
+                (".psbver".into(), b"1.0+a:b".to_vec()),
+                (".initrd".into(), b"\0initrd".to_vec()),
+                (".cmdline".into(), vec![])
+            ]
+        );
+        for bad in [".linux", ":x", ".toolongx:y", ".linux:@/nonexistent/x"] {
+            assert!(sections(&[bad]).is_err(), "{bad}");
+        }
     }
 
     #[test]
