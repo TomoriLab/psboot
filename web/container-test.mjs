@@ -66,7 +66,7 @@ const busybox = ((b) => {
 })(bundledBoot(kernel).initrd);
 put("plain", "bin/busybox", busybox, 0o755);
 symlinkSync("busybox", join(w, "plain/bin/sh"));
-put("init", "sbin/init", `#!/bin/sh
+put("withinit", "sbin/init", `#!/bin/sh
 echo "init: pid $$ root $(busybox grep ' / ext4 ' /proc/mounts | busybox cut -d' ' -f1,4)"
 busybox poweroff -f
 `, 0o755);
@@ -104,7 +104,7 @@ const amd64 = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: "applica
   config: add("application/vnd.oci.image.config.v1+json", Buffer.from('{"architecture":"amd64","os":"linux"}')), layers }));
 const plain = add("application/vnd.oci.image.layer.v1.tar+gzip", gzipSync(tar("plain")));
 const kernelless = (...l) => Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config, layers: l }));
-const withInit = kernelless(plain, add("application/vnd.oci.image.layer.v1.tar+gzip", gzipSync(tar("init"))));
+const withInit = kernelless(plain, add("application/vnd.oci.image.layer.v1.tar+gzip", gzipSync(tar("withinit"))));
 // And one of the first layer only, for badlayer.
 const one = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config, layers: [layers[0]] }));
 const server = createServer((req, res) => {
