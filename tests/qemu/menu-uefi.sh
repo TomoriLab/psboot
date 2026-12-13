@@ -29,6 +29,12 @@ if [ "$ARCH" != aarch64 ] && group menu; then
         "psboot.root=LABEL=kroot psboot.ui=kms"
     # The power button (ACPI's here; a platform's own driver sends the same key) shuts down from the menu: QEMU quits.
     KEYS=powerdown run power "psboot: power button: shutting down" "psboot.root=LABEL=kroot"
+    # No root: the menu after 5 s, the root looked for behind it; the power button there ends the run long before
+    # the 30 s are over. t first, for a screenshot of the menu before it: with no EFI variables it says so.
+    STEPS="psboot: menu through:t;psboot: No EFI variables:powerdown" run lost "psboot: power button: shutting down" "psboot.root=LABEL=klost"
+    told lost "psboot: psboot.root=LABEL=klost not found after 5s: the boot menu, and the root looked for behind it until 30s" &&
+        ! told lost "not found after 30s" ||
+        { echo "lost: the menu not before the root's wait was over"; grep -a "psboot: \(psboot.root\|menu\|power\)" "$OUT/lost.log"; exit 1; }
     # Any entry but the highlighted one (the ESP psboot came from is listed first); the theme from the ESP, whose tile it looks for.
     POINT=1 run pointer "PSBOOT-QEMU-FINAL.*psboot-test=(own|unsigned|counted|uki-entry|uki-type2|uki-own|uki-bad)" \
         "psboot.root=LABEL=kroot psboot.theme=classic psboot.dir=LABEL=KESP"
