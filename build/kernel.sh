@@ -46,7 +46,11 @@ elif [ "$(cat "$SRC/.psboot-version" 2>/dev/null)" != "$V" ]; then
 fi
 k() { make -s -C "$SRC" ARCH="$KARCH" "$@"; }
 
-cat "$CONFIG" ${KERNEL_CONFIG:+"$KERNEL_CONFIG"} > "$TMP/config"
+# KERNEL_CONFIG's line for an option takes the place of kernel/<arch>.config's.
+awk 'function opt(l) { return match(l, /CONFIG_[A-Za-z0-9_]+/) ? substr(l, RSTART, RLENGTH) : "" }
+    FILENAME == ARGV[1] { set[opt($0)]; next } !(opt($0) != "" && opt($0) in set)' \
+    "${KERNEL_CONFIG:-/dev/null}" "$CONFIG" > "$TMP/config"
+[ -z "${KERNEL_CONFIG:-}" ] || cat "$KERNEL_CONFIG" >> "$TMP/config"
 cp "$TMP/config" "$SRC/.config"
 k olddefconfig
 if [ "${1:-}" = update ]; then
