@@ -75,8 +75,13 @@ impl Platform for Generic {
         Err(format!("--target {target}: this installer names no drives for the method"))
     }
 
+    /// `devices DEV`, which every install asks for, is nothing here: lsblk and bootc read an ordinary GPT
+    /// themselves. `esp` is a conversion's, which this installer does not do.
     fn step(&self, step: &[String]) -> Res {
-        Err(format!("unknown step: {}", step.join(" ")))
+        match step.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["devices", _] => Ok(()),
+            _ => Err(format!("unknown step: {}", step.join(" "))),
+        }
     }
 }
 
@@ -99,5 +104,8 @@ mod tests {
             Err("size_gib=x: not a number of GiB".into())
         );
         assert_eq!(target("target=usb\n"), Err("the installer settings have target=usb, not target=free".into()));
+        let step = |s: &[&str]| GENERIC.step(&s.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        assert_eq!(step(&["devices", "/dev/nvme0n1p5"]), Ok(()));
+        assert_eq!(step(&["esp"]), Err("unknown step: esp".into()));
     }
 }
