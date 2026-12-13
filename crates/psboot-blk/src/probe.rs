@@ -210,6 +210,11 @@ mod tests {
             let fs = probe(&f).unwrap();
             let got = if uuid.is_empty() { "" } else { fs.uuid.as_str() };
             assert_eq!((fs.kind, fs.label.as_str(), got), (kind, label, uuid));
+            // The same as a partition 1 MiB into a disk.
+            let disk = dir.join(format!("{kind}.disk"));
+            std::fs::write(&disk, [vec![0; 1 << 20], std::fs::read(&f).unwrap()].concat()).unwrap();
+            let part = probe_at(&File::open(&disk).unwrap(), 1 << 20).unwrap();
+            assert_eq!((part.kind, part.label, part.uuid), (fs.kind, fs.label.clone(), fs.uuid.clone()));
             assert_eq!(
                 fs.uuid.len(),
                 [("exfat", 9), ("ntfs", 16)].iter().find(|k| k.0 == kind).map_or(uuid.len(), |k| k.1)
