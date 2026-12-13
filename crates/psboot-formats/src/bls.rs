@@ -256,6 +256,23 @@ pub fn sort(v: &mut Vec<(PathBuf, Entry)>) {
     *v = order.into_iter().map(|i| std::mem::take(&mut v[i])).collect();
 }
 
+/// The entries of a directory's files, by name and text, in boot order, as psboot takes them when it has no more
+/// to go on: no kernel looked up (none is `missing`), no UKI read, no GRUB variables, no LoaderDeviceURL. The
+/// first boots unless another is picked.
+pub fn ordered<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<(PathBuf, Entry)> {
+    let mut v: Vec<(PathBuf, Entry)> = files
+        .into_iter()
+        .filter(|(name, _)| entry_file(&name.to_lowercase(), "conf"))
+        .filter_map(|(name, text)| {
+            let mut e = parse(text).ok()??;
+            e.tries = counter(name).1;
+            Some((PathBuf::from(name), e))
+        })
+        .collect();
+    sort(&mut v);
+    v
+}
+
 /// The files an entry boots, as it names them; none for one it fetches.
 pub fn entry_files(e: &Entry) -> Vec<String> {
     if e.uki_url.is_some() {
@@ -297,6 +314,29 @@ pub fn profile(file: &Path, e: &Entry) -> String {
 /// case aside, which may be a glob.
 pub fn named(id: &str, loader_id: &str, want: &str) -> bool {
     id == want || glob(want.to_lowercase().as_bytes(), loader_id.as_bytes())
+}
+
+/// What an entry of bootc's boots, from its options.
+#[derive(Debug, PartialEq)]
+pub enum Deployment {
+    /// `ostree=`: a link, from the root, to ostree/deploy/<stateroot>/deploy/<checksum>.<serial>, whose
+    /// origin file is beside it.
+    Ostree(String),
+    /// `composefs=` or `composefs.digest=v1-sha512-12:<digest>`: the image's verity digest; its state, and
+    /// origin, are in state/deploy/<digest>/.
+    Composefs(String),
+}
+
+impl Deployment {
+    pub fn of(options: &str) -> Option<Deployment> {
+        options.split_whitespace().find_map(|a| match a.split_once('=')? {
+            ("ostree", p) => Some(Deployment::Ostree(p.into())),
+            ("composefs" | "composefs.digest", d) => {
+                Some(Deployment::Composefs(d.trim_start_matches('?').rsplit(':').next()?.into()))
+            }
+            _ => None,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -429,6 +469,47 @@ mod tests {
                 "dead+0-3.conf"
             ]
         );
+    }
+
+    #[test]
+    fn ordered_as_files() {
+        let files = [
+            ("os-9.conf", "linux /k\nversion 9\n"),
+            ("os-10.conf", "linux /k\nversion 1\n"),
+            ("dead+0-3.conf", "linux /k\nsort-key a\n"),
+            ("bootc_fedora-44-0.conf", "linux /k\nversion 44\nsort-key bootc-fedora-1\n"),
+            ("bootc_fedora-44-1.conf", "linux /k\nversion 44\nsort-key bootc-fedora-0\n"),
+            ("none.conf", "title no kernel\n"),
+            (".hidden.conf", "linux /k\nsort-key 0\n"),
+            ("auto-x.conf", "linux /k\nsort-key 0\n"),
+            ("x.txt", "linux /k\nsort-key 0\n"),
+            ("Upper.CONF", "linux /k\n"),
+        ];
+        let v = ordered(files);
+        let names: Vec<_> = v.iter().map(|(p, e)| (p.to_str().unwrap(), e.tries)).collect();
+        assert_eq!(
+            names,
+            [
+                ("bootc_fedora-44-1.conf", None),
+                ("bootc_fedora-44-0.conf", None),
+                ("Upper.CONF", None),
+                ("os-10.conf", None),
+                ("os-9.conf", None),
+                ("dead+0-3.conf", Some((0, 3)))
+            ]
+        );
+        assert!(ordered([]).is_empty());
+    }
+
+    #[test]
+    fn deployments() {
+        let ostree = "root=LABEL=ps5root rw ostree=/ostree/boot.1/default/ab/0";
+        assert_eq!(Deployment::of(ostree), Some(Deployment::Ostree("/ostree/boot.1/default/ab/0".into())));
+        assert_eq!(Deployment::of("rw composefs=?c0ffee"), Some(Deployment::Composefs("c0ffee".into())));
+        assert_eq!(Deployment::of("composefs.digest=c0ffee"), Some(Deployment::Composefs("c0ffee".into())));
+        let v1 = Deployment::of("rw composefs.digest=?v1-sha512-12:c0ffee");
+        assert_eq!(v1, Some(Deployment::Composefs("c0ffee".into())));
+        assert_eq!(Deployment::of("root=x rw"), None);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 mod unlisted;
 
 use crate::{MNT, log, rooted, uki};
-pub use psboot_formats::bls::{ARCH, Entry, counter, entry_files, loader_id, named, options};
+pub use psboot_formats::bls::{ARCH, Deployment, Entry, counter, entry_files, loader_id, named, options};
 use psboot_formats::bls::{entry_file, next, parse_with, profile, sort, words};
 use std::fs;
 use std::io::{self, Write};
