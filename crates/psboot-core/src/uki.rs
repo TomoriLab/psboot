@@ -499,6 +499,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn uboot_shim_finds_its_end() {
+        let gz: &[u8] = b"\x1f\x8b";
+        for parts in [[(".initrd", &b"CPIO"[..]), (".linux", b"KERNEL")], [(CTL, gz), (".linux", b"KERNEL")]] {
+            let uki = build(&test_stub(), &parts).unwrap();
+            assert_eq!(psboot_formats::pe::end(&uki), Some(uki.len()));
+        }
+    }
+
+    #[test]
     fn a_section_table_past_the_most_is_refused() {
         let dir = std::env::temp_dir().join(format!("psboot-uki-sections-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
