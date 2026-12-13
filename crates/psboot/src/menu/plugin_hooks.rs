@@ -270,6 +270,17 @@ fn every_hook() {
     assert!(shown[0].warn && at[0].why.as_deref() == Some("entry 0 is the test's"));
     let late = RefCell::new(vec![]);
     assert!(came(&late) && late.borrow()[0].dev == Path::new("/run/hooks"));
+    // Behind the menu: a look each second with the devices made, and nothing unlocked, which may ask on the screen;
+    // at the end of the wait the note says so.
+    let search = crate::Search::new(Duration::ZERO, std::time::Instant::now());
+    let none = vec!["/dev/psboot-hooks-none".to_string()];
+    super::behind(crate::Behind { specs: none, search, what: "psboot.root=none not".into(), wait: Duration::ZERO });
+    assert_eq!(super::notes()[0], "psboot.root=none not found yet: looking until 0s");
+    let (devices, unlock) = (times("devices"), times("unlock"));
+    assert!(!super::looked() && super::looking());
+    assert!(!super::looked() && !super::looking());
+    assert_eq!((times("devices"), times("unlock")), (devices + 1, unlock));
+    assert_eq!(super::notes()[0], "psboot.root=none not found after 0s");
     if crate::policy().console {
         console().expect("the plugin's command line")();
         assert!(OPENED.load(Ordering::Relaxed));

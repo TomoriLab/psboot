@@ -1,14 +1,14 @@
 //! The boot menu: the roots' entries, the plugins' items, Advanced and the plugins' own menus, and an entry's
 //! editor.
 use crate::{
-    Files, Opts, Picked, Place, Plugin, Root, Submenu, Want, bli, bls, disk, each, keys, log, plugins, policy, program,
-    scratch, title, typed, ui,
+    Behind, Files, Opts, Picked, Place, Plugin, Root, Step, Submenu, Want, bli, bls, disk, each, keys, log, plugins,
+    policy, program, scratch, title, typed, ui,
 };
 use psboot_core::MNT;
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, Once};
 
 /// An entry in the menu: its root, its file as [`bls::loader_id`] names it, and why to ask before it boots.
 #[derive(Clone)]
@@ -42,6 +42,8 @@ struct Resume {
     secs: Option<u64>,
     /// The plugin's own menu of this id was up.
     menu: Option<&'static str>,
+    /// Something was pressed in it.
+    touched: bool,
 }
 
 /// The entry to boot, picked in the menu and found again on its root, now on /mnt.
@@ -197,16 +199,57 @@ fn picked(a: Option<&At>) -> Pick {
 }
 
 /// Why no root is the one to boot ([`no_root`]).
-static NO_ROOT: OnceLock<String> = OnceLock::new();
+static NO_ROOT: Mutex<Option<String>> = Mutex::new(None);
+/// The root looked for behind the menu ([`behind`]), and the one that came there.
+static BEHIND: Mutex<Option<Behind>> = Mutex::new(None);
+static CAME: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// The menu has no root to boot, for `why`: it says so, and has no countdown.
 pub(crate) fn no_root(why: &str) {
-    let _ = NO_ROOT.set(why.into());
+    *NO_ROOT.lock().unwrap() = Some(why.into());
+}
+
+/// The menu has no root to boot yet: `b` looks for one each second while a menu with news is up. Before anything
+/// was pressed in the menu, one that comes ends it ([`Ended::Came`]); after, its entries are in it.
+pub(crate) fn behind(b: Behind) {
+    *BEHIND.lock().unwrap() = Some(b);
+}
+
+/// Whether the root is looked for behind the menu.
+pub(crate) fn looking() -> bool {
+    BEHIND.lock().unwrap().is_some()
+}
+
+/// The root still looked for, which no menu came up to look behind.
+pub(crate) fn take_behind() -> Option<Behind> {
+    BEHIND.lock().unwrap().take()
+}
+
+/// A look for the root behind the menu: whether it came. At the end of the wait the menu says there is none.
+fn looked() -> bool {
+    let mut behind = BEHIND.lock().unwrap();
+    let Some(b) = behind.as_mut() else { return false };
+    match b.step() {
+        Step::Looked(Some(dev)) => {
+            *behind = None;
+            *CAME.lock().unwrap() = Some(dev);
+            true
+        }
+        Step::Over => {
+            let why = b.over();
+            log!("{why}: nothing boots by itself");
+            no_root(&why);
+            *behind = None;
+            false
+        }
+        Step::Looked(None) | Step::Later => false,
+    }
 }
 
 fn notes() -> Vec<String> {
     let locked = policy().locked.then(|| "Secure Boot: only signed kernels boot".to_string());
-    NO_ROOT.get().cloned().into_iter().chain(locked).collect()
+    let looking = BEHIND.lock().unwrap().as_ref().map(Behind::note);
+    looking.or_else(|| NO_ROOT.lock().unwrap().clone()).into_iter().chain(locked).collect()
 }
 
 /// Asks before an entry that is not to be trusted boots; says why one that cannot start does not.
@@ -218,10 +261,11 @@ fn sure(a: &At) -> bool {
     a.why.as_ref().is_none_or(|why| ui::confirm(title(), &format!("Boot {}?", a.title), why))
 }
 
-/// Asked each second while a menu is up: whether roots came, which it keeps in `late`.
+/// Asked each second while a menu is up: whether roots came, which it keeps in `late`, or the root looked for
+/// behind it ([`behind`]).
 fn came(late: &RefCell<Vec<Root>>) -> bool {
     late.borrow_mut().extend(plugins().iter().flat_map(|p| p.late()));
-    !late.borrow().is_empty()
+    looked() || !late.borrow().is_empty()
 }
 
 /// Plugin `p`'s own menu `m`: the entries of the roots behind it, then the plugins' items for it.
@@ -245,9 +289,9 @@ fn opened(p: &dyn Plugin, m: &Submenu, roots: &[Root], secs: Option<u64>) -> Pic
         hot: &hot,
         ..Default::default()
     }) {
-        ui::Choice::Hot(h, i) => ended(h, Resume { picked: Some(i), secs: None, menu: Some(m.id) }, &at),
-        ui::Choice::News(_, left, _) => {
-            Pick::More(late.into_inner(), Resume { picked: None, secs: left, menu: Some(m.id) })
+        ui::Choice::Hot(h, i) => ended(h, Resume { picked: Some(i), secs: None, menu: Some(m.id), touched: true }, &at),
+        ui::Choice::News(_, left, touched) => {
+            Pick::More(late.into_inner(), Resume { picked: None, secs: left, menu: Some(m.id), touched })
         }
         ui::Choice::Waited(i) if i < at.len() => waited(at.get(i)),
         ui::Choice::Boot(i) | ui::Choice::Waited(i) => match (at.get(i), more.get(i.saturating_sub(at.len()))) {
@@ -344,9 +388,9 @@ fn tools() -> Vec<ui::Item> {
 fn in_menu(choice: ui::Choice, roots: &[Root], at: &[At], more: &[Found], late: Vec<Root>) -> Pick {
     let entries = at.len();
     match choice {
-        ui::Choice::Hot(h, i) => ended(h, Resume { picked: Some(i), secs: None, menu: None }, at),
-        ui::Choice::News(i, left, _) => {
-            Pick::More(late, Resume { picked: (i < entries).then_some(i), secs: left, menu: None })
+        ui::Choice::Hot(h, i) => ended(h, Resume { picked: Some(i), secs: None, menu: None, touched: true }, at),
+        ui::Choice::News(i, left, touched) => {
+            Pick::More(late, Resume { picked: (i < entries).then_some(i), secs: left, menu: None, touched })
         }
         // The icons of a second ago.
         ui::Choice::Tool(k) => match items(Place::Corner).get(k) {
@@ -375,39 +419,67 @@ pub(crate) fn wanted(o: &Opts) -> Vec<Want> {
     bli::sysfail().into_iter().chain(entry).chain(o.default.iter().cloned()).collect()
 }
 
-/// The menu on `screen` until an entry is picked and found again; None when the screen goes. `o` is read
-/// again after each item, for what the command line's `set` changed. `held`: an entry's own key held for the
-/// hidden menu.
+/// How the menu ended.
+pub(crate) enum Ended {
+    Chosen(Chosen),
+    /// The root looked for behind it came before anything was pressed in it.
+    Came(PathBuf),
+    /// No screen.
+    Gone,
+}
+
+/// The menu on `screen` until an entry is picked and found again. `o` is read again after each item, for what
+/// the command line's `set` changed. `held`: an entry's own key held for the hidden menu.
 pub(crate) fn choose(
-    mut screen: ui::Screen,
+    screen: &mut ui::Screen,
     o: &mut Opts,
     roots: &mut Vec<Root>,
     dev: Option<&Path>,
     args: &[String],
     mut held: Option<ui::Hot>,
-) -> Option<Chosen> {
+) -> Ended {
+    let again = Path::new(scratch::AGAIN).exists();
     let mut resume = Resume { secs: start(o, roots, dev), ..Default::default() };
     let mut want = wanted(o);
+    let mut touched = false;
     while screen.up() {
         roots.extend(plugins().iter().flat_map(|p| p.late()));
         match menu(roots, dev, &want, std::mem::take(&mut resume), held.take()) {
             Pick::More(more, r) => {
                 roots.extend(more);
+                touched |= r.touched;
                 resume = r;
+                let came = CAME.lock().unwrap().take();
+                match came {
+                    Some(dev) if !touched => {
+                        log!("{} came behind the menu, nothing pressed in it: on as if found in time", dev.display());
+                        // The menu that may come next is not one shown again: it has its countdown.
+                        if !again {
+                            fs::remove_file(scratch::AGAIN).ok();
+                        }
+                        ui::let_go();
+                        return Ended::Came(dev);
+                    }
+                    Some(dev) => {
+                        log!("{} came behind the menu: its entries are in it", dev.display());
+                        item_picked(roots, Picked::Rescan);
+                    }
+                    None => {}
+                }
                 continue;
             }
             Pick::Entry(a) => {
                 if sure(&a)
                     && let Some(c) = found(&a, None)
                 {
-                    return Some(c);
+                    return Ended::Chosen(c);
                 }
             }
             Pick::Edit(a) => {
                 if let Some(files) = edit(o, args, &a).filter(|_| sure(&a))
                     && let Some(c) = found(&a, Some(files))
                 {
-                    return Some(c);
+                    return Ended::Chosen(c);
                 }
             }
             Pick::Item(p, place, n) => {
@@ -417,11 +489,12 @@ pub(crate) fn choose(
             }
             Pick::Again => {}
         }
+        touched = true;
         *o = crate::opts();
         bli::apply(o);
         want = wanted(o);
     }
-    None
+    Ended::Gone
 }
 
 /// The firmware told of the roots, the plugins started, and the keys' timeout set: the menu's countdown, if any.
@@ -429,7 +502,9 @@ fn start(o: &Opts, roots: &[Root], dev: Option<&Path>) -> Option<u64> {
     let mut devs: Vec<PathBuf> = dev.into_iter().map(Path::to_path_buf).collect();
     devs.extend(roots.iter().map(|r| r.dev.clone()).filter(|d| Some(d.as_path()) != dev));
     psboot_core::firmware::from(&devs);
-    each(|p| p.start());
+    // Once, also when the root came behind a menu and another starts.
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| each(|p| p.start()));
     // Back from the shell, or no root to boot: no countdown.
     let again = Path::new(scratch::AGAIN).exists();
     fs::write(scratch::AGAIN, "").ok();

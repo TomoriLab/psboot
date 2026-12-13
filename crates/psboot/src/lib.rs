@@ -550,57 +550,172 @@ const ROOT_WAIT: Duration = Duration::from_secs(30);
 /// How long a root with entries is waited for before one that boots without them is the default: a disk with
 /// entries may come later than one without.
 const UNLISTED_WAIT: Duration = Duration::from_secs(5);
+/// How long the root is looked for before the menu, when there is one: then the rest of the wait goes on behind
+/// it. As long as [`UNLISTED_WAIT`], so that a root without entries is looked for before the menu comes.
+const MENU_AFTER: Duration = UNLISTED_WAIT;
+
+/// Where [`find_root`] is in its wait: a look when it is time, by the loop that waits for the root or by the
+/// menu each second.
+pub(crate) struct Search {
+    started: Instant,
+    until: Instant,
+    /// From then on a root without entries will do.
+    unlisted_from: Duration,
+    /// The block devices at the last look, and when that was.
+    seen: Vec<std::ffi::OsString>,
+    tried: Option<Instant>,
+    /// [`Plugin::unlock`] was asked.
+    asked: bool,
+}
+
+/// What a [`Search::step`] did.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Step {
+    /// It looked: the root, or none yet.
+    Looked(Option<PathBuf>),
+    /// Not yet time to look.
+    Later,
+    /// The wait is over.
+    Over,
+}
+
+impl Search {
+    pub(crate) fn new(wait: Duration, now: Instant) -> Search {
+        // Looked for once more before the wait is over, however short.
+        let unlisted_from = UNLISTED_WAIT.min(wait.saturating_sub(Duration::from_secs(1)));
+        Search { started: now, until: now + wait, unlisted_from, seen: vec![], tried: None, asked: false }
+    }
+
+    /// A look at `now` when it is time: the first, a second after the last, or when the block devices changed
+    /// (`blocks` is what they are now). `look` is told whether a root without entries will do.
+    pub(crate) fn step(
+        &mut self,
+        now: Instant,
+        blocks: Vec<std::ffi::OsString>,
+        look: impl FnOnce(bool) -> Option<PathBuf>,
+    ) -> Step {
+        if self.tried.is_some() && now >= self.until {
+            return Step::Over;
+        }
+        if blocks == self.seen && self.tried.is_some_and(|t| now < t + Duration::from_secs(1)) {
+            return Step::Later;
+        }
+        (self.seen, self.tried) = (blocks, Some(now));
+        Step::Looked(look(now.saturating_duration_since(self.started) >= self.unlisted_from))
+    }
+
+    /// Whether it looked `after` its start or later.
+    fn looked_after(&self, after: Duration) -> bool {
+        self.tried.is_some_and(|t| t >= self.started + after)
+    }
+}
+
+/// The block devices there are now.
+fn blocks() -> Vec<std::ffi::OsString> {
+    fs::read_dir("/sys/class/block").into_iter().flatten().flatten().map(|e| e.file_name()).collect()
+}
+
+/// The first of `specs` there is, else with none the first root by its partition type: with entries, or without
+/// them when `unlisted`. The plugins make theirs first ([`Plugin::devices`]).
+fn look(specs: &[impl AsRef<str>], unlisted: bool) -> Option<PathBuf> {
+    each(|p| p.devices());
+    if !specs.is_empty() {
+        return specs.iter().find_map(|s| disk::find(s.as_ref()));
+    }
+    // Its own disk's partitions come first.
+    psboot_core::home::find();
+    disk::by_type().or_else(|| unlisted.then(disk::by_type_unlisted)?)
+}
+
+/// `s` waited out with a look when it is time, until the root is there, the wait is over, or it looked `by`
+/// its start or later. One plugin may unlock a volume once when none is there ([`Plugin::unlock`]).
+fn wait_for(specs: &[impl AsRef<str>], s: &mut Search, by: Duration) -> Option<PathBuf> {
+    while !s.looked_after(by) {
+        match s.step(Instant::now(), blocks(), |unlisted| look(specs, unlisted)) {
+            Step::Looked(Some(dev)) => return Some(dev),
+            Step::Looked(None) => {
+                if !s.asked
+                    && let Some(more) = plugins().iter().find_map(|p| p.unlock())
+                {
+                    s.asked = true;
+                    if more {
+                        s.tried = None;
+                    }
+                }
+            }
+            Step::Later => sleep(Duration::from_millis(100)),
+            Step::Over => return None,
+        }
+    }
+    None
+}
 
 /// The first of `specs` ([`disk::find`]'s names; none: the first root by its partition type, with entries, or
 /// after [`UNLISTED_WAIT`] without) there is, looked for once a second and as a block device comes, until `wait`
 /// is over. The plugins make theirs before each look ([`Plugin::devices`]), and one may unlock a volume once
 /// when none is there ([`Plugin::unlock`]).
 pub fn find_root(specs: &[&str], wait: Duration) -> Option<PathBuf> {
-    let started = Instant::now();
-    let until = started + wait;
-    // Looked for once more before the wait is over, however short.
-    let unlisted_from = UNLISTED_WAIT.min(wait.saturating_sub(Duration::from_secs(1)));
-    let mut asked = false;
-    let blocks = || fs::read_dir("/sys/class/block").into_iter().flatten().flatten().map(|e| e.file_name()).collect();
-    let (mut seen, mut tried): (Vec<_>, Option<Instant>) = (vec![], None);
-    loop {
-        if tried.is_some() && Instant::now() >= until {
-            return None;
-        }
-        let now = blocks();
-        if now == seen && tried.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
-            sleep(Duration::from_millis(100));
-            continue;
-        }
-        (seen, tried) = (now, Some(Instant::now()));
-        each(|p| p.devices());
-        let dev = if specs.is_empty() {
-            // Its own disk's partitions come first.
-            psboot_core::home::find();
-            let unlisted = || (started.elapsed() >= unlisted_from).then(disk::by_type_unlisted)?;
-            disk::by_type().or_else(unlisted)
-        } else {
-            specs.iter().find_map(|s| disk::find(s))
-        };
-        if dev.is_some() {
-            return dev;
-        }
-        if !asked && let Some(more) = plugins().iter().find_map(|p| p.unlock()) {
-            asked = true;
-            if more {
-                tried = None;
-            }
-        }
+    wait_for(specs, &mut Search::new(wait, Instant::now()), wait)
+}
+
+/// The root looked for behind the menu for the rest of its wait ([`MENU_AFTER`]): the menu steps it each second,
+/// and never asks [`Plugin::unlock`], which may ask on the screen.
+pub(crate) struct Behind {
+    specs: Vec<String>,
+    search: Search,
+    /// "no root", or "psboot.root=... not".
+    what: String,
+    wait: Duration,
+}
+
+impl Behind {
+    /// The menu's note while it looks.
+    pub(crate) fn note(&self) -> String {
+        format!("{} found yet: looking until {}s", self.what, self.wait.as_secs())
+    }
+
+    /// Why nothing boots once the wait is over.
+    pub(crate) fn over(&self) -> String {
+        format!("{} found after {}s", self.what, self.wait.as_secs())
+    }
+
+    pub(crate) fn step(&mut self) -> Step {
+        let specs = &self.specs;
+        self.search.step(Instant::now(), blocks(), |unlisted| look(specs, unlisted))
+    }
+
+    /// The rest of the wait, with no menu to look behind.
+    pub(crate) fn wait(mut self) -> Result<PathBuf, String> {
+        wait_for(&self.specs, &mut self.search, self.wait).ok_or_else(|| self.over())
     }
 }
 
+/// How long of `wait` the root is looked for before anything else: with a `menu`, the rest is behind it.
+fn first_wait(wait: Duration, menu: bool) -> Duration {
+    if menu { MENU_AFTER.min(wait) } else { wait }
+}
+
 /// psboot.root=, else the first root by its partition type; an error when there is none: no other root stands
-/// in for psboot.root=.
+/// in for psboot.root=. With a menu to show, the root is looked for [`MENU_AFTER`] only: not there by then, the
+/// rest of the wait goes on behind the menu ([`menu::behind`]).
 fn default_root(o: &Opts) -> Result<PathBuf, String> {
     let wait = o.wait.map_or(ROOT_WAIT, Duration::from_secs);
-    let specs: Vec<&str> = o.root.as_deref().into_iter().collect();
+    let specs: Vec<String> = o.root.iter().cloned().collect();
     let what = o.root.as_ref().map_or("no root".into(), |r| format!("psboot.root={r} not"));
-    find_root(&specs, wait).ok_or_else(|| format!("{what} found after {}s", wait.as_secs()))
+    let by = first_wait(wait, !no_menu(o));
+    let mut search = Search::new(wait, Instant::now());
+    if let Some(dev) = wait_for(&specs, &mut search, by) {
+        return Ok(dev);
+    }
+    let b = Behind { specs, search, what, wait };
+    if by == wait {
+        return Err(b.over());
+    }
+    let e = format!("{} found after {}s", b.what, by.as_secs());
+    log!("{e}: the boot menu, and the root looked for behind it until {}s", wait.as_secs());
+    let note = b.note();
+    menu::behind(b);
+    Err(note)
 }
 
 /// Every root on the disks, the plugins looking on.
@@ -729,40 +844,57 @@ pub fn run(title: &'static str, plugins: Vec<&'static dyn Plugin>) -> ! {
         log!("locked down (Secure Boot): kexec boots only signed kernels, and there is no shell");
     }
     // A menu psboot.menu= asks for loads its drivers while the root is looked for; the hidden one when it comes.
-    let screen = (o.menu.is_some() && !no_menu(&o)).then(|| ui::start(|| load_modules("menu")));
+    let mut screen = (o.menu.is_some() && !no_menu(&o)).then(|| ui::start(|| load_modules("menu")));
     each(|p| p.early(&o));
-    let dev = match self::plugins().iter().find_map(|p| p.find_root(&o)) {
+    let mut dev = match self::plugins().iter().find_map(|p| p.find_root(&o)) {
         Some(d) => Ok(d),
         None => default_root(&o),
     };
-    match &dev {
-        Ok(d) => each(|p| p.found(d)),
-        Err(e) if no_menu(&o) => fail(e),
-        Err(e) => {
-            log!("{e}: nothing boots by itself");
-            menu::no_root(e);
+    // The root came behind the menu: on as if it had been found in time, with the roots the plugins brought then.
+    let mut brought: Option<Vec<Root>> = None;
+    let (o, roots, args, chosen) = loop {
+        match &dev {
+            Ok(d) => each(|p| p.found(d)),
+            Err(e) if no_menu(&o) => fail(e),
+            Err(_) if menu::looking() => {}
+            Err(e) => {
+                log!("{e}: nothing boots by itself");
+                menu::no_root(e);
+            }
         }
-    }
-    fs::create_dir_all(MNT).ok();
-    let mut roots = scan();
-    let mut o = reread(dev.as_deref().ok());
-    let key = held(&mut o, dev.is_err());
-    ui::beeps(bli::beep());
-    let screen = if no_menu(&o) { None } else { screen.or_else(|| Some(ui::start(|| load_modules("menu")))) };
-    firmware::auto(screen.is_some());
-    roots.extend(self::plugins().iter().flat_map(|p| p.roots()));
-    // A plugin's root that it then did not bring.
-    if let Ok(dev) = &dev
-        && disk::Kind::of(dev) != disk::Kind::Disk
-        && !roots.iter().any(|r| &r.dev == dev)
-    {
-        fail(format!("no entries from {}", o.root.as_deref().unwrap_or("the root")));
-    }
-    let args: Vec<String> = self::plugins().iter().flat_map(|p| p.arguments(&roots)).collect();
-    if let (None, Ok(dev)) = (&screen, &dev) {
-        menu::pick_item(&roots, dev, &menu::wanted(&o));
-    }
-    let chosen = screen.and_then(|s| menu::choose(s, &mut o, &mut roots, dev.as_deref().ok(), &args, key));
+        fs::create_dir_all(MNT).ok();
+        let mut roots = scan();
+        let mut o = reread(dev.as_deref().ok());
+        let key = held(&mut o, dev.is_err());
+        ui::beeps(bli::beep());
+        screen = if no_menu(&o) { None } else { screen.or_else(|| Some(ui::start(|| load_modules("menu")))) };
+        if brought.is_none() {
+            firmware::auto(screen.is_some());
+        }
+        roots.extend(brought.take().unwrap_or_else(|| self::plugins().iter().flat_map(|p| p.roots()).collect()));
+        // A plugin's root that it then did not bring.
+        if let Ok(dev) = &dev
+            && disk::Kind::of(dev) != disk::Kind::Disk
+            && !roots.iter().any(|r| &r.dev == dev)
+        {
+            fail(format!("no entries from {}", o.root.as_deref().unwrap_or("the root")));
+        }
+        let args: Vec<String> = self::plugins().iter().flat_map(|p| p.arguments(&roots)).collect();
+        if let (None, Ok(dev)) = (&screen, &dev) {
+            menu::pick_item(&roots, dev, &menu::wanted(&o));
+        }
+        let ended = screen.as_mut().map(|s| menu::choose(s, &mut o, &mut roots, dev.as_deref().ok(), &args, key));
+        dev = match ended {
+            Some(menu::Ended::Chosen(c)) => break (o, roots, args, Some(c)),
+            Some(menu::Ended::Came(d)) => Ok(d),
+            // No menu to look behind: the rest of the wait here.
+            _ => match menu::take_behind() {
+                Some(b) => Ok(b.wait().unwrap_or_else(|e| fail(e))),
+                None => break (o, roots, args, None),
+            },
+        };
+        brought = Some(roots.into_iter().filter(|r| r.kind() != disk::Kind::Disk).collect());
+    };
     psboot_core::firmware::release();
     let chosen = match (chosen, dev) {
         (Some(c), _) => c,
@@ -1073,6 +1205,111 @@ mod tests {
         let mut options = s(&["ro"]);
         add(&mut options, s(&["psboot.counted=u:/x"]));
         assert_eq!(options, ["ro", "psboot.counted=u:/x"]);
+    }
+
+    /// [`wait_for`]'s loop on a clock of its own, 100 ms a pause, `found` saying what a look at a time finds: the
+    /// root, when it ended, and each look's time and whether a root without entries would do.
+    fn waited(
+        s: &mut Search,
+        t0: Instant,
+        by: Duration,
+        found: impl Fn(Duration, bool) -> Option<PathBuf>,
+    ) -> (Option<PathBuf>, Duration, Vec<(Duration, bool)>) {
+        let (mut now, mut looks) = (t0, vec![]);
+        while !s.looked_after(by) {
+            let at = now - t0;
+            let look = |unlisted| {
+                looks.push((at, unlisted));
+                found(at, unlisted)
+            };
+            match s.step(now, vec![], look) {
+                Step::Looked(Some(dev)) => return (Some(dev), at, looks),
+                Step::Looked(None) => {}
+                Step::Later => now += Duration::from_millis(100),
+                Step::Over => return (None, at, looks),
+            }
+        }
+        (None, now - t0, looks)
+    }
+
+    const S: fn(u64) -> Duration = Duration::from_secs;
+
+    #[test]
+    fn the_root_at_once() {
+        let t0 = Instant::now();
+        let mut s = Search::new(ROOT_WAIT, t0);
+        let (dev, at, looks) = waited(&mut s, t0, first_wait(ROOT_WAIT, true), |_, _| Some("/dev/vda2".into()));
+        assert_eq!((dev, at, looks), (Some("/dev/vda2".into()), S(0), vec![(S(0), false)]));
+    }
+
+    #[test]
+    fn the_root_behind_the_menu() {
+        let t0 = Instant::now();
+        let mut s = Search::new(ROOT_WAIT, t0);
+        // Once a second until the menu: the last look takes a root without entries too.
+        let (dev, at, looks) = waited(&mut s, t0, first_wait(ROOT_WAIT, true), |_, _| None);
+        assert_eq!((dev, at), (None, MENU_AFTER));
+        let wanted: Vec<_> = (0..=5).map(|n| (S(n), n >= 5)).collect();
+        assert_eq!(looks, wanted);
+        // The menu's seconds: not before one has gone by, then the root that came.
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let tick = |s: &mut Search, ms| s.step(at(ms), vec![], |_| (ms >= 8000).then(|| PathBuf::from("/dev/sda1")));
+        assert_eq!(tick(&mut s, 5500), Step::Later);
+        assert_eq!(tick(&mut s, 6100), Step::Looked(None));
+        assert_eq!(tick(&mut s, 7100), Step::Looked(None));
+        assert_eq!(tick(&mut s, 8100), Step::Looked(Some("/dev/sda1".into())));
+        // A block device that came is looked at before the second is over.
+        let mut s = Search::new(ROOT_WAIT, t0);
+        let sda = || vec!["sda".into()];
+        assert_eq!(s.step(t0, sda(), |_| None), Step::Looked(None));
+        assert_eq!(s.step(at(300), sda(), |_| None), Step::Later);
+        assert_eq!(s.step(at(300), vec!["sda".into(), "sda1".into()], |_| None), Step::Looked(None));
+    }
+
+    #[test]
+    fn no_root_in_the_wait() {
+        let t0 = Instant::now();
+        let mut s = Search::new(ROOT_WAIT, t0);
+        waited(&mut s, t0, first_wait(ROOT_WAIT, true), |_, _| None);
+        // Behind the menu each second to the end: then over, with no look more.
+        for n in 6..30 {
+            assert_eq!(s.step(t0 + S(n), vec![], |_| None), Step::Looked(None), "{n}s");
+        }
+        assert_eq!(s.step(t0 + S(30), vec![], |_| panic!("looked after the wait")), Step::Over);
+        // Without a menu the whole wait here, as before.
+        let mut s = Search::new(ROOT_WAIT, t0);
+        let (dev, at, looks) = waited(&mut s, t0, first_wait(ROOT_WAIT, false), |_, _| None);
+        assert_eq!((dev, at, looks.len()), (None, ROOT_WAIT, 30));
+    }
+
+    #[test]
+    fn a_wait_shorter_than_the_menus() {
+        // psboot.wait=3: the whole wait before the menu, a root without entries in its last second.
+        let (t0, wait) = (Instant::now(), S(3));
+        assert_eq!(first_wait(wait, true), wait);
+        let mut s = Search::new(wait, t0);
+        let (dev, at, looks) = waited(&mut s, t0, first_wait(wait, true), |_, _| None);
+        assert_eq!((dev, at, looks), (None, wait, vec![(S(0), false), (S(1), false), (S(2), true)]));
+        // psboot.wait=0: one look.
+        let mut s = Search::new(S(0), t0);
+        let (dev, _, looks) = waited(&mut s, t0, first_wait(S(0), true), |_, _| None);
+        assert_eq!((dev, looks), (None, vec![(S(0), true)]));
+    }
+
+    #[test]
+    fn a_root_without_entries_after_a_while() {
+        // One with entries comes at 7 s; the one without is there all along, and does from 5 s.
+        let t0 = Instant::now();
+        let found = |at: Duration, unlisted: bool| match (at >= S(7), unlisted) {
+            (true, _) => Some(PathBuf::from("/dev/listed")),
+            (false, true) => Some(PathBuf::from("/dev/unlisted")),
+            (false, false) => None,
+        };
+        let mut s = Search::new(ROOT_WAIT, t0);
+        let (dev, at, _) = waited(&mut s, t0, first_wait(ROOT_WAIT, true), found);
+        assert_eq!((dev, at), (Some("/dev/unlisted".into()), UNLISTED_WAIT));
+        let mut s = Search::new(ROOT_WAIT, t0);
+        assert_eq!(waited(&mut s, t0, ROOT_WAIT, found).0, Some("/dev/unlisted".into()), "without a menu too");
     }
 
     #[test]
