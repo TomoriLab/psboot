@@ -204,6 +204,9 @@ sh build/rust.sh x86_64
 cargo run -p psboot-build -- target/x86_64-unknown-linux-musl/release/psboot work/kernel out
 ```
 
+`build/psboot.sh x86_64 work/kernel out` builds what the release has, with the plugins' programs, as CI does
+(its inputs at its top).
+
 `psboot-build` without arguments prints its usage. What the initramfs and each plugin hold is a set in
 `crates/psboot-build/sets`: `<name>/files/` goes in as it is, with its modes (a `files/init` in the initramfs
 replaces psboot's), and `<name>/set` lists its modules and programs (`Set::parse` in psboot-build).

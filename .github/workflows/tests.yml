@@ -106,27 +106,11 @@ jobs:
           restore-keys: cargo-x86_64-${{ steps.tools.outputs.rustc }}-
       - name: psboot for PCs and boards, on its kernel
         run: |
-          sh build/rust.sh x86_64
-          [ -e work/hostap/hostapd ] || bash build/hostap.sh work/hostap
-          rustup target add x86_64-unknown-none x86_64-unknown-uefi
-          KEPT=work/u-boot sh uefi/build.sh work/uboot-shim
-          cargo build -q --locked --release --manifest-path stub/Cargo.toml --target x86_64-unknown-uefi
-          rustup target add x86_64-pc-windows-msvc
-          cargo build -q --locked --release --manifest-path winpe/Cargo.toml --target x86_64-pc-windows-msvc
-          cargo build -q --locked --release --manifest-path tests/driver/Cargo.toml --target x86_64-unknown-uefi
           # psboot.efi's version, by which psbootctl update orders them: the commit's time, not the clock's.
           BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=nightly.%cd-g%h)"
           export BUILD
-          export PSBOOT_FILES=plugins/target/x86_64-unknown-linux-gnu/release/libpsboot_files.so PSBOOT_BOOTC=plugins/target/x86_64-unknown-linux-gnu/release/libpsboot_bootc.so PSBOOT_LIVE=target/x86_64-unknown-linux-musl/release/psboot-live PSBOOT_HTTPS=plugins/target/x86_64-unknown-linux-gnu/release/libpsboot_https.so PSBOOT_WINDOWS=plugins/target/x86_64-unknown-linux-gnu/release/libpsboot_windows.so PSBOOT_WINPE=winpe/target/x86_64-pc-windows-msvc/release/psboot-winpe.exe WPA_SUPPLICANT=work/hostap/wpa_supplicant UBOOT_SHIM=work/uboot-shim STUB=stub/target/x86_64-unknown-uefi/release/psboot-stub.efi \
-            PSBOOTCTL=target/x86_64-unknown-linux-musl/release/psbootctl
-          # Minimal (the base, and every feature as a plugin), then the default (bt, net, pad and wifi in it).
-          NAME=psboot-x86_64-minimal cargo run -q --locked -p psboot-build -- target/x86_64-unknown-linux-musl/release/psboot work/psboot-kernel work/psboot
-          export WITH=bt,keymap,net,pad,wifi
-          cargo run -q --locked -p psboot-build -- target/x86_64-unknown-linux-musl/release/psboot work/psboot-kernel work/psboot
-          # The default with the plugins that are not in it and the shim, as they go on an ESP.
-          sh build/esp.sh work/psboot x86_64 work/uboot-shim
-          cp work/psboot-kernel/lib/modules/*/config work/psboot/psboot-x86_64.config
-          cp "$PSBOOTCTL" work/psboot/psbootctl-x86_64
+          HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh x86_64 work/psboot-kernel work/psboot
+          cargo build -q --locked --release --manifest-path tests/driver/Cargo.toml --target x86_64-unknown-uefi
           # A tar keeps the files' modes.
           tar -cf build.tar target/x86_64-unknown-linux-musl/release/psboot plugins/target/x86_64-unknown-linux-gnu/release/*.so \
             winpe/target/x86_64-pc-windows-msvc/release/psboot-winpe.exe stub/target/x86_64-unknown-uefi/release/psboot-stub.efi \
@@ -287,23 +271,9 @@ jobs:
           restore-keys: cargo-aarch64-${{ steps.tools.outputs.rustc }}-
       - name: psboot for PCs and boards, on its kernel
         run: |
-          sh build/rust.sh aarch64
-          [ -e work/hostap/hostapd ] || bash build/hostap.sh work/hostap
-          export PSBOOT_FILES=plugins/target/aarch64-unknown-linux-gnu/release/libpsboot_files.so PSBOOT_BOOTC=plugins/target/aarch64-unknown-linux-gnu/release/libpsboot_bootc.so PSBOOT_LIVE=target/aarch64-unknown-linux-musl/release/psboot-live PSBOOT_HTTPS=plugins/target/aarch64-unknown-linux-gnu/release/libpsboot_https.so PSBOOT_WINDOWS=plugins/target/aarch64-unknown-linux-gnu/release/libpsboot_windows.so PSBOOT_MACOS=plugins/target/aarch64-unknown-linux-gnu/release/libpsboot_macos.so PSBOOT_WINPE=winpe/target/aarch64-pc-windows-msvc/release/psboot-winpe.exe WPA_SUPPLICANT=work/hostap/wpa_supplicant STUB=stub/target/aarch64-unknown-uefi/release/psboot-stub.efi \
-            PSBOOTCTL=target/aarch64-unknown-linux-musl/release/psbootctl
-          rustup target add aarch64-unknown-uefi
-          cargo build -q --locked --release --manifest-path stub/Cargo.toml --target aarch64-unknown-uefi
-          rustup target add aarch64-pc-windows-msvc
-          cargo build -q --locked --release --manifest-path winpe/Cargo.toml --target aarch64-pc-windows-msvc
-          KEPT=work/u-boot sh uefi/build.sh work/uboot-shim aarch64
           BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=nightly.%cd-g%h)"
           export BUILD
-          NAME=psboot-aarch64-minimal cargo run -q --locked -p psboot-build -- target/aarch64-unknown-linux-musl/release/psboot work/psboot-kernel work/psboot
-          export WITH=bt,keymap,net,pad,wifi
-          cargo run -q --locked -p psboot-build -- target/aarch64-unknown-linux-musl/release/psboot work/psboot-kernel work/psboot
-          sh build/esp.sh work/psboot aarch64 work/uboot-shim
-          cp work/psboot-kernel/lib/modules/*/config work/psboot/psboot-aarch64.config
-          cp "$PSBOOTCTL" work/psboot/psbootctl-aarch64
+          HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh aarch64 work/psboot-kernel work/psboot
       - name: psboot boots entries (Fedora's zboot kernel) through its menu, UKIs from an ESP; started by UEFI; PC, board, board through U-Boot
         run: |
           OVMF=/usr/share/AAVMF/AAVMF_CODE.fd PSBOOT_OUT=work/psboot UBOOT_SHIM=work/uboot-shim \
