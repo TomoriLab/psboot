@@ -16,6 +16,11 @@ pub trait Target {
     /// For `auto`, after [`Target::find`] and once the image and the runtime are known to be there: makes the disk
     /// ready, partitioning it when it has to.
     fn prepare(&mut self, image: &str, root: &Root) -> Res;
+    /// For `auto`, when the install failed after [`Target::prepare`] succeeded: what prepare made taken back, said
+    /// for the log; None when it made nothing to take back. The error says how to take it back by hand.
+    fn undo(&mut self, _root: &Root) -> Res<Option<String>> {
+        Ok(None)
+    }
     /// The root partition opened for writing, and the ESP for a backend that uses one. Writes nothing.
     fn open_root(&self, root: &Root) -> Res<(String, Dev, Option<String>)>;
     /// With the new root mounted at dir: the boot files, where the platform's loader reads them.

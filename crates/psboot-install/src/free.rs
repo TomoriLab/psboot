@@ -1,10 +1,12 @@
 //! `target=free`: the root in one new partition in the free space of the drive the settings name, nothing else on
 //! that drive changed (psboot_blk::free says where it may go), and no boot files: psboot finds the root's own, in
-//! ostree's /boot, when it scans the partitions. `remove` deletes such a partition again.
+//! ostree's /boot, when it scans the partitions. `remove` deletes such a partition again, and a failed install
+//! its own.
 use crate::auto::Step;
+use crate::platform::names;
 use crate::root::Root;
 use crate::target::{Target, named_disk};
-use crate::{Dev, Res, ask, blkpg, log, open, part_path, sysfs};
+use crate::{Dev, Res, ask, blkpg, log, mounts, open, part_path, runtime, sysfs};
 use psboot_blk::free::{self, ALIGN, MARK};
 use psboot_blk::gpt::{self, Entry};
 use psboot_images::settings::Backend;
@@ -182,10 +184,7 @@ pub fn remove(drive: &str, n: u32, name: Option<&str>, yes: bool) -> Res {
     let then = free::renumbered(&moved, false).map_or(String::new(), |r| format!(" Then {r}."));
     let what = format!("This deletes {part} and all on it.{then} Nothing else on {disk} changes.");
     ask(yes, &what, "DELETE")?;
-    let out: Vec<Entry> = was.iter().filter(|x| x.n >= n).cloned().collect();
-    let now = without(&was, n);
-    kernel_kept(&disk, sector, &was, &out, &now, || delete(&open_rw(&disk)?, sector, &was, n))
-        .map_err(|e| format!("{disk}: {e}"))?;
+    take_out(&disk, sector, &was, n)?;
     log(&format!("{part} ({}) deleted{}", e.name, then.trim_end_matches('.').replace(" Then", ";")));
     Ok(())
 }
@@ -204,6 +203,41 @@ pub fn put(disk: &str, sector: u64, bytes: u64, was: &[Entry], e: &Entry) -> Res
     kernel_kept(disk, sector, was, &out, &with(was, e), || add(&f, sector, was, e)).map_err(|e| format!("{disk}: {e}"))
 }
 
+/// Partition `n` taken out of the GPT of `disk`, which still has `was`, those after it moved one slot down, the
+/// kernel's partitions kept the table's ([`kernel_kept`]): refused, nothing written, while one that moves is in use.
+fn take_out(disk: &str, sector: u64, was: &[Entry], n: u32) -> Res {
+    let out: Vec<Entry> = was.iter().filter(|x| x.n >= n).cloned().collect();
+    kernel_kept(disk, sector, was, &out, &without(was, n), || delete(&open_rw(disk)?, sector, was, n))
+        .map_err(|e| format!("{disk}: {e}"))
+}
+
+/// `e`, which [`put`] added to `disk` whose GPT had `was`, taken out again as `remove` takes one out, unasked: the
+/// table `was` again. Refused, nothing written, when the table is no longer the one put wrote (`e` in its slot, its
+/// GUID, name and LBAs, the others as they were) or as `remove` refuses; and while `e` is mounted, once the runtime's
+/// mounts, where the method mounts it, are undone.
+pub fn take_back(disk: &str, sector: u64, was: &[Entry], e: &Entry) -> Res {
+    let part = part_path(disk, e.n);
+    if mounts::of(&part).iter().any(|m| m.starts_with(runtime::DIR)) {
+        runtime::unmount(Path::new(runtime::DIR))?;
+    }
+    if let Some(m) = mounts::of(&part).first() {
+        return Err(format!("{part} is mounted on {}; not changing {disk}", m.display()));
+    }
+    let f = File::open(disk).map_err(|x| format!("{disk}: {x}"))?;
+    let (now, found) = removal(&f, sector, e.n, None).map_err(|x| format!("{disk}: {x}; not changing it"))?;
+    drop(f);
+    if found != *e {
+        return Err(format!(
+            "{disk}: partition {} is {} (GUID {}, LBA {}..{}), not the one made for this install; not changing it",
+            e.n, found.name, found.uuid, found.first_lba, found.last_lba
+        ));
+    }
+    if now != with(was, e) {
+        return Err(format!("{disk}: its other partitions changed since one was added; not changing it"));
+    }
+    take_out(disk, sector, &now, e.n)
+}
+
 /// Where [`Free::find`] puts the root.
 struct At {
     disk: String,
@@ -219,11 +253,13 @@ pub struct Free {
     bytes: u64,
     size: Option<u64>,
     at: Option<At>,
+    /// Whether [`Target::prepare`] added the partition in this run.
+    made: bool,
 }
 
 impl Free {
     pub fn new(name: &str, bytes: u64, size: Option<u64>) -> Free {
-        Free { name: name.into(), bytes, size, at: None }
+        Free { name: name.into(), bytes, size, at: None, made: false }
     }
 
     fn at(&self) -> Res<&At> {
@@ -266,7 +302,28 @@ impl Target for Free {
         put(disk, a.sector, self.bytes, &a.was, e)?;
         drop(step);
         log(&format!("installing to {}", part_path(disk, e.n)));
+        self.made = true;
         Ok(())
+    }
+
+    /// The partition prepare added in this run, taken out again ([`take_back`]).
+    fn undo(&mut self, _root: &Root) -> Res<Option<String>> {
+        if !std::mem::take(&mut self.made) {
+            return Ok(None);
+        }
+        let a = self.at()?;
+        let (disk, e) = (&a.disk, &a.entry);
+        let part = format!("{} ({})", part_path(disk, e.n), e.name);
+        log(&format!("removing {part} again"));
+        match take_back(disk, a.sector, &a.was, e) {
+            Ok(()) => Ok(Some(format!("{part}, made for it, removed again: {disk}'s partitions are as before"))),
+            Err(x) => Err(format!(
+                "{part}, made for it, not removed: {x}; remove it with {} remove {disk} {} --name {}",
+                names().command,
+                e.n,
+                e.name
+            )),
+        }
     }
 
     fn open_root(&self, _root: &Root) -> Res<(String, Dev, Option<String>)> {

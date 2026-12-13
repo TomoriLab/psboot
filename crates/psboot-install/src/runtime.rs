@@ -19,7 +19,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const DIR: &str = "/run/psboot-install-runtime";
+/// Where the runtime is unpacked, the method's mounts under it.
+pub const DIR: &str = "/run/psboot-install-runtime";
 /// The method contract the installer speaks: the method's `contract` says the same, and the method checks it in
 /// METHOD_CONTRACT.
 pub const CONTRACT: &str = "3";

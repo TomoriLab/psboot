@@ -437,6 +437,88 @@ fn not_added_to_a_table_that_changed() {
     assert_eq!(fs::read(&img).unwrap(), before);
     let _ = fs::remove_file(&img);
 }
+/// The platform set, with psboot-install's names, for the messages.
+fn generic() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let conf = std::env::temp_dir().join(format!("psboot-install-free-conf-{}", std::process::id()));
+        fs::write(&conf, "list=x\n").unwrap();
+        crate::generic::load(&conf).unwrap();
+        let _ = fs::remove_file(&conf);
+        crate::platform::set(&crate::generic::GENERIC);
+    });
+}
+
+/// target=free on `disk` as find has it, for a root labelled `label` of `bytes` (all of the room without).
+fn found(disk: &str, sector: u64, bytes: Option<u64>, label: &str) -> Free {
+    let mut f = File::open(disk).unwrap();
+    let (was, entry, _) = plan(&f, sector, bytes, label).unwrap();
+    let size = f.seek(SeekFrom::End(0)).unwrap();
+    Free { at: Some(At { disk: disk.into(), sector, was, entry }), ..Free::new("x", size, bytes) }
+}
+
+fn root(label: &str) -> Root {
+    Root::new(&psboot_images::settings::EXT4, label, Backend::Ostree, Some("runtime".into())).unwrap()
+}
+
+/// A failed install's partition taken back: the table as before prepare, nothing written outside the partition but
+/// the tables; once only. Refused, nothing written, when its slot holds another partition or another partition
+/// changed; and nothing to take back when prepare failed.
+#[test]
+fn a_failed_install_takes_its_partition_back() {
+    generic();
+    let (img, f) = pc_512("undo");
+    let disk = img.to_str().unwrap();
+    let r = root("fedora");
+    let before = fs::read(&img).unwrap();
+    let mut t = found(disk, 512, Some(10 * MIB), "fedora");
+    let e = t.at().unwrap().entry.clone();
+    assert_eq!(t.undo(&r), Ok(None), "nothing made yet");
+    t.prepare("img", &r).unwrap();
+    assert_eq!(listed(&img, 512)[2].4, "psboot:fedora");
+    // What the install wrote before it failed.
+    f.write_all_at(b"half an install", e.first_lba * 512 + 4096).unwrap();
+    let undone = t.undo(&r).unwrap().unwrap();
+    assert_eq!(
+        undone,
+        format!("{disk}3 (psboot:fedora), made for it, removed again: {disk}'s partitions are as before")
+    );
+    verified(&img, 512);
+    let after = fs::read(&img).unwrap();
+    assert_eq!(gpt::both(&f, 512).unwrap().1, t.at().unwrap().was);
+    let inside = |i: &u64| (e.first_lba..=e.last_lba).contains(i);
+    assert_eq!(changed(&before, &after, 512).into_iter().filter(|i| !inside(i)).collect::<Vec<_>>(), Vec::<u64>::new());
+    assert_eq!(t.undo(&r), Ok(None), "once");
+
+    // Its slot holds a partition with another GUID: refused, the command that removes it said.
+    t.prepare("img", &r).unwrap();
+    patch(&f, 512, 3, |b| b[16] ^= 1);
+    let held = fs::read(&img).unwrap();
+    let no = t.undo(&r).unwrap_err();
+    assert!(no.contains("not the one made for this install; not changing it"), "{no}");
+    assert!(no.ends_with(&format!("; remove it with psboot-install remove {disk} 3 --name psboot:fedora")), "{no}");
+    assert_eq!(fs::read(&img).unwrap(), held);
+    f.write_all_at(&before, 0).unwrap();
+
+    // Another partition renamed since: refused.
+    t.prepare("img", &r).unwrap();
+    let st = Command::new("sfdisk").args(["--quiet", "--part-label"]).arg(&img).args(["2", "theirs"]).status();
+    assert!(st.unwrap().success());
+    let held = fs::read(&img).unwrap();
+    let no = t.undo(&r).unwrap_err();
+    assert!(no.contains("its other partitions changed since one was added; not changing it"), "{no}");
+    assert_eq!(fs::read(&img).unwrap(), held);
+    f.write_all_at(&before, 0).unwrap();
+
+    // prepare refused, the table changed since find: nothing to take back.
+    tool("sfdisk", &["--quiet", "--append"], &img, "start=40960, size=2048, name=theirs\n");
+    let held = fs::read(&img).unwrap();
+    assert!(t.prepare("img", &r).unwrap_err().contains("its partitions changed since they were read"));
+    assert_eq!(t.undo(&r), Ok(None));
+    assert_eq!(fs::read(&img).unwrap(), held);
+    let _ = fs::remove_file(&img);
+}
+
 /// A loop device with partitions (losetup -P) on a disk image, detached again; anything mounted from it unmounted.
 struct Loop {
     dev: String,
@@ -579,6 +661,62 @@ fn the_kernel_keeps_the_table_on_a_loop_device() {
     let names: Vec<String> =
         gpt::both(&File::open(&l.dev).unwrap(), 4096).unwrap().1.into_iter().map(|e| e.name).collect();
     assert_eq!(names[4..], ["psboot:bazzite", "RecoveryOSContainer"]);
+    drop(l);
+    let _ = fs::remove_file(&img);
+}
+
+/// On a loop device with a Mac's table, 4096-byte sectors: a failed install's partition taken back, refused while it
+/// is mounted outside the runtime, unmounted first where the method mounts it in the runtime; the recovery back in
+/// its slot in the kernel too, the disk as before but inside the partition.
+#[test]
+#[ignore = "needs root and losetup"]
+fn a_failed_install_takes_its_partition_back_on_a_loop_device() {
+    generic();
+    let (img, _f, _) = mac("loopundo", 256 * MIB);
+    let Some(mut l) = Loop::new(&img, 4096) else { return };
+    let r = root("fedora");
+    let before = l.bytes();
+    let mut t = found(&l.dev, 4096, Some(64 * MIB), "fedora");
+    let (e, was) = (t.at().unwrap().entry.clone(), t.at().unwrap().was.clone());
+    t.prepare("img", &r).unwrap();
+    assert_eq!(e.n, 5);
+    l.kernel_has_the_table(4096);
+    tool("mkfs.ext4", &["-q", "-F"], Path::new(&l.part(5)), "");
+    // Mounted elsewhere: refused, nothing changed.
+    l.mount(5);
+    let held = l.bytes();
+    let no = t.undo(&r).unwrap_err();
+    assert!(no.contains(&format!("{} is mounted on ", l.part(5))), "{no}");
+    assert_eq!(l.bytes(), held);
+    l.kernel_has_the_table(4096);
+    l.umount();
+    // Mounted in the runtime, with a mount on it: both unmounted, then taken back.
+    t.made = true;
+    let dir = Path::new(runtime::DIR);
+    let ours = !dir.exists();
+    let target = dir.join("target");
+    fs::create_dir_all(&target).unwrap();
+    assert!(Command::new("mount").arg(l.part(5)).arg(&target).status().unwrap().success());
+    fs::create_dir_all(target.join("run")).unwrap();
+    assert!(Command::new("mount").args(["-t", "tmpfs", "tmpfs"]).arg(target.join("run")).status().unwrap().success());
+    let undone = t.undo(&r);
+    let left = mounts::of(&l.part(5));
+    let _ = runtime::unmount(dir);
+    let _ = fs::remove_dir(&target);
+    if ours {
+        let _ = fs::remove_dir(dir);
+    }
+    assert!(
+        undone.as_ref().is_ok_and(|u| u.as_ref().is_some_and(|u| u.ends_with("partitions are as before"))),
+        "{undone:?}"
+    );
+    assert_eq!(left, Vec::<PathBuf>::new());
+    l.kernel_has_the_table(4096);
+    l.verified();
+    assert_eq!(gpt::both(&File::open(&l.dev).unwrap(), 4096).unwrap().1, was);
+    let inside = |i: &u64| (e.first_lba..=e.last_lba).contains(i);
+    let outside: Vec<u64> = changed(&before, &l.bytes(), 4096).into_iter().filter(|i| !inside(i)).collect();
+    assert_eq!(outside, Vec::<u64>::new());
     drop(l);
     let _ = fs::remove_file(&img);
 }

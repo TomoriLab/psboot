@@ -147,8 +147,19 @@ fn finish(dest: &mut dyn Target, image: &str, dry: bool, r: &Root) -> Res {
     if let Some((what, e)) = r.look_up_the_rest(image).first() {
         return Err(format!("{what}: {e}; it is in no image store either"));
     }
+    installed(dest, image, r)
+}
+
+/// The drive made ready and the root installed; when the install fails, what the target made ready taken back.
+fn installed(dest: &mut dyn Target, image: &str, r: &Root) -> Res {
     dest.prepare(image, r)?;
-    target::install(dest, image, true, r).map_err(|e| format!("{e}; install failed, start the loader again to retry"))
+    let Err(e) = target::install(dest, image, true, r) else { return Ok(()) };
+    let retry = platform().retry();
+    Err(match dest.undo(r) {
+        Ok(None) => format!("{e}; install failed, {retry}"),
+        Ok(Some(undone)) => format!("{e}; install failed; {undone}; {retry}"),
+        Err(u) => format!("{e}; install failed; {u}"),
+    })
 }
 
 /// A new token for the progress page, readable by root only.
@@ -395,6 +406,61 @@ pub fn serve_log() -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Dev;
+
+    /// A target whose prepare fails when it has an error, whose root is never there, and whose undo says `undo`.
+    struct StandIn {
+        prepare: Option<&'static str>,
+        undo: Res<Option<String>>,
+        undone: usize,
+    }
+
+    impl Target for StandIn {
+        fn name(&self) -> &'static str {
+            "x"
+        }
+        fn find(&mut self, _: &str, _: &Root) -> Res {
+            Ok(())
+        }
+        fn prepare(&mut self, _: &str, _: &Root) -> Res {
+            self.prepare.map_or(Ok(()), |e| Err(e.into()))
+        }
+        fn undo(&mut self, _: &Root) -> Res<Option<String>> {
+            self.undone += 1;
+            self.undo.clone()
+        }
+        fn open_root(&self, _: &Root) -> Res<(String, Dev, Option<String>)> {
+            Err("no /dev/x9: was the drive unplugged?".into())
+        }
+        fn boot_files(&mut self, _: &Path, _: &Root) -> Res {
+            Ok(())
+        }
+        fn parts(&self) -> Vec<String> {
+            vec![]
+        }
+    }
+
+    /// A failed install after prepare: undone, its error and the undo's said; not after a failed prepare.
+    #[test]
+    fn a_failed_install_is_undone() {
+        crate::platform::set(&crate::generic::GENERIC);
+        let r = Root::new(&psboot_images::settings::EXT4, "x", settings::Backend::Ostree, Some("rt".into())).unwrap();
+        let run = |prepare, undo| {
+            let mut t = StandIn { prepare, undo, undone: 0 };
+            (installed(&mut t, "img", &r), t.undone)
+        };
+        let failed = "no /dev/x9: was the drive unplugged?; install failed";
+        assert_eq!(run(Some("full"), Ok(None)), (Err("full".into()), 0));
+        assert_eq!(run(None, Ok(None)), (Err(format!("{failed}, install again to retry")), 1));
+        assert_eq!(
+            run(None, Ok(Some("p removed again".into()))),
+            (Err(format!("{failed}; p removed again; install again to retry")), 1)
+        );
+        assert_eq!(
+            run(None, Err("p not removed: busy; remove it with x".into())),
+            (Err(format!("{failed}; p not removed: busy; remove it with x")), 1)
+        );
+    }
 
     #[test]
     fn every_token_character_is_as_likely() {

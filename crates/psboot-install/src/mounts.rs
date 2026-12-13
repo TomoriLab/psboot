@@ -33,6 +33,15 @@ pub fn mount_points() -> Vec<PathBuf> {
     parse(&fs::read_to_string("/proc/mounts").unwrap_or_default())
 }
 
+/// Where the block device `dev` is mounted (a bind mount of it too), in mount order.
+pub fn of(dev: &str) -> Vec<PathBuf> {
+    let canon = |p: PathBuf| fs::canonicalize(&p).unwrap_or(p);
+    let want = canon(PathBuf::from(dev));
+    let text = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let source = |l: &&str| l.split(' ').next().is_some_and(|d| d.starts_with('/') && canon(decode(d)) == want);
+    text.lines().filter(source).flat_map(parse).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

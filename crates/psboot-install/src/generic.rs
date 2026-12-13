@@ -83,6 +83,11 @@ impl Platform for Generic {
             _ => Err(format!("unknown step: {}", step.join(" "))),
         }
     }
+
+    /// psboot's Install Linux…, or psboot-install auto, runs it.
+    fn retry(&self) -> &'static str {
+        "install again to retry"
+    }
 }
 
 #[cfg(test)]
