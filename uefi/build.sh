@@ -24,6 +24,12 @@ script() {
     case $line in *@*) echo "$2: $line" >&2; exit 1 ;; esac
     printf 'CONFIG_%s="%s"\n' "$1" "$(printf '%s' "$line" | sed 's/[\\"]/\\&/g')"
 }
+# $1 after the config, which loses its own lines for the symbols $1 sets: Kconfig warns of one it meets twice.
+add() {
+    sed -n 's/^\(CONFIG_[A-Za-z0-9_]*\)=.*/\1/p; s/^# \(CONFIG_[A-Za-z0-9_]*\) is not set$/\1/p' "$1" |
+        while read -r s; do sed -i "/^$s=/d; /^# $s is not set\$/d" "$UBOOT/configs/${cfg}_defconfig"; done
+    cat "$1" >> "$UBOOT/configs/${cfg}_defconfig"
+}
 [ -n "${UBOOT:-}" ] || [ ! -f "${KEPT:-}/$bin" ] || UBOOT=$KEPT
 if [ -z "${UBOOT:-}" ]; then
     UBOOT=$work/u-boot
@@ -40,8 +46,8 @@ if [ -z "${UBOOT:-}" ]; then
         cp "$here/${cfg}_defconfig" "$UBOOT/configs/"
     fi
     [ "$cfg" != psboot ] || { script BOOTCOMMAND bootcmd.cmd && script PREBOOT preboot.cmd; } >> "$UBOOT/configs/${cfg}_defconfig"
-    [ ! -f "${SHIM:-}/u-boot.config" ] || cat "$SHIM/u-boot.config" >> "$UBOOT/configs/${cfg}_defconfig"
-    [ -z "${UBOOT_CONFIG:-}" ] || cat "$UBOOT_CONFIG" >> "$UBOOT/configs/${cfg}_defconfig"
+    [ ! -f "${SHIM:-}/u-boot.config" ] || add "$SHIM/u-boot.config"
+    [ -z "${UBOOT_CONFIG:-}" ] || add "$UBOOT_CONFIG"
     make -s -C "$UBOOT" ${cross:+CROSS_COMPILE=$cross} "${cfg}_defconfig"
     make -s -C "$UBOOT" ${cross:+CROSS_COMPILE=$cross} -j"$(nproc)" "$bin"
     [ -z "${KEPT:-}" ] || { mkdir -p "$KEPT" && cp "$UBOOT/$bin" "$KEPT/"; }
