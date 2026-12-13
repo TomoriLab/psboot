@@ -27,6 +27,7 @@ jobs:
           node-version: 24
       - name: psboot
         run: |
+          sh .github/rust.sh
           rustup target add aarch64-unknown-linux-musl
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
             cargo build --locked --release -p psboot --features handoff --target aarch64-unknown-linux-musl

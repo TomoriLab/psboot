@@ -45,6 +45,7 @@ jobs:
       - name: The crates, on files, loop devices and dm
         run: |
           sh .github/apt.sh install e2fsprogs fdisk dosfstools cryptsetup-bin lvm2 exfatprogs ntfs-3g xorriso squashfs-tools wimtools
+          sh .github/rust.sh
           cargo test --workspace --locked --features psboot/handoff -- --include-ignored
           cargo test --locked --manifest-path plugins/Cargo.toml
           cargo test --locked --manifest-path stub/Cargo.toml
@@ -63,11 +64,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: busybox, what the kernel, hostap and U-Boot build with
+      - name: busybox, what the kernel, hostap and U-Boot build with, and Rust
         id: tools
         run: |
           sh .github/apt.sh install busybox-static zstd zip kmod libnl-3-dev libnl-genl-3-dev \
             libssl-dev libzstd-dev zlib1g-dev pkg-config bison flex bc libelf-dev libgnutls28-dev uuid-dev
+          sh .github/rust.sh
           # For the caches' keys: what hostap links into its static binaries, and the rustc cargo's builds are of.
           {
             echo "libs=$(dpkg-query -W -f '${Package} ${Version}\n' libc6-dev libssl-dev libnl-3-dev libnl-genl-3-dev libzstd-dev zlib1g-dev | sha256sum | cut -c1-12)"
@@ -161,11 +163,12 @@ jobs:
         group: [menu, uefi, misc, pc, bootc]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Ubuntu's kernel, QEMU, busybox
+      - name: Ubuntu's kernel, QEMU, busybox, Rust
         run: |
           sh .github/apt.sh install qemu-system-x86 busybox-static e2fsprogs btrfs-progs zstd kmod xorriso cpio systemd-ukify \
             systemd-boot-efi dosfstools mtools ovmf syslinux syslinux-common cryptsetup-bin lvm2 sbsigntool python3-virt-firmware \
             shim-signed wimtools swtpm efitools unzip
+          sh .github/rust.sh
           image="$(apt-cache depends linux-image-generic | awk '/Depends: linux-image-[0-9]/ {print $2}')"
           mkdir -p work/debs work/kernel && cd work/debs
           sh ../../.github/apt.sh download "$image" "${image/image/modules}"
@@ -333,6 +336,7 @@ jobs:
           node-version: 24
       - name: psboot hands its entries to the host, which boots them
         run: |
+          sh .github/rust.sh
           rustup target add aarch64-unknown-linux-musl
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
             cargo build --locked --release -p psboot --features handoff --target aarch64-unknown-linux-musl
