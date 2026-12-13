@@ -8,7 +8,8 @@ m=$1-unknown-linux-musl
 rustup component add rust-src
 rustup target add "$m"
 export RUSTC_BOOTSTRAP=1
-tree=$(cargo tree --locked -p psboot -p psboot-live -p psbootctl -p psboot-build -e features -i psboot-blk)
+tree=$(cargo tree --locked -p psboot -p psboot-live -p psbootctl -p psboot-build -e features -i psboot-blk \
+    ${FEATURES:+--features "$(echo "$FEATURES" | sed 's/[^,]*/psboot\/&/g')"})
 case "$tree" in
 *'psboot-blk feature "write"'*) echo "psboot-blk's write feature reaches psboot" >&2 && exit 1 ;;
 esac

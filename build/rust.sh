@@ -5,6 +5,7 @@
 # Usage: build/rust.sh x86_64|aarch64
 #        -> target/<arch>-unknown-linux-musl/release/{psboot,psboot-live,psbootctl,psboot-build},
 #           plugins/target/<arch>-unknown-linux-gnu/release/*.so
+#   FEATURES=<feature>,...  psboot's cargo features besides its default ones (install: a platform's that ships psboot-install)
 set -eu
 m=$1-unknown-linux-musl g=$1-unknown-linux-gnu
 rustup component add rust-src
@@ -12,6 +13,7 @@ rustup target add "$m" "$g"
 export RUSTC_BOOTSTRAP=1
 RUSTFLAGS="-C force-unwind-tables=no -C relocation-model=static" \
     cargo build --locked --release -p psboot -p psboot-live -p psbootctl -p psboot-build --target "$m" \
+    ${FEATURES:+--features "$(echo "$FEATURES" | sed 's/[^,]*/psboot\/&/g')"} \
     -Z build-std=std,panic_abort -Z build-std-features=optimize_for_size
 RUSTFLAGS="-C force-unwind-tables=no" cargo build --locked --release --manifest-path plugins/Cargo.toml --target "$g" \
     -Z build-std=core,alloc -Z build-std-features=optimize_for_size
