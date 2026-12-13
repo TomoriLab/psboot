@@ -163,7 +163,7 @@ code (`crates/psboot-plugin`); under Secure Boot firmware, keymaps, programs and
   (permissive by default; enforcing when picked)
 - `windows`: Windows, WIMs, VHDs and installer ISOs, started by the firmware after a restart (real UEFI only);
   Windows by the boot option it made for itself where there is one (systemd-boot's `reboot-for-bitlocker`)
-- `macos` (arm64): macOS and the other systems in an Apple Silicon Mac's boot picker, started by iBoot after a
+- `apple` (arm64): macOS and the other systems in an Apple Silicon Mac's boot picker, started by iBoot after a
   restart (asahi-bless's `--next`), when psboot came from m1n1; not psboot's own stub, which m1n1's
   `/chosen/apfs-preboot-uuid` names (aurora-silicon's m1n1 passes it on; Asahi's does not), else the small APFS
   container next to the ESP

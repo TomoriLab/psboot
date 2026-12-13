@@ -1,5 +1,5 @@
 [package]
-name = "psboot-macos"
+name = "psboot-apple"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

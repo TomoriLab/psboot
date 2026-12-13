@@ -31,13 +31,13 @@ fn id(n: usize) -> String {
     if n == 0 { "auto-osx".into() } else { format!("auto-osx-{}", n + 1) }
 }
 
-struct Macos(host::Lock<Option<Vec<Found>>>);
+struct Apple(host::Lock<Option<Vec<Found>>>);
 
-static MACOS: Macos = Macos(host::Lock::new(None));
+static APPLE: Apple = Apple(host::Lock::new(None));
 
-psboot_plugin::plugin!(MACOS);
+psboot_plugin::plugin!(APPLE);
 
-impl Macos {
+impl Apple {
     fn found(&self) -> Vec<Found> {
         if let Some(found) = self.0.with(|f| f.clone()) {
             return found;
@@ -48,7 +48,7 @@ impl Macos {
     }
 }
 
-impl host::Plugin for Macos {
+impl host::Plugin for Apple {
     fn scanned(&self, _roots: &[Root]) {
         self.0.with(|f| *f = None);
     }
@@ -112,7 +112,7 @@ fn look() -> Vec<Found> {
         None => parts.iter().find(|p| guid(&p.id, true) == esp).and_then(|e| stub(&parts, e, sector)),
     };
     if let Some(n) = own {
-        host::log(&format!("macos: {} is the stub psboot came from", part_dev(&disk, n)));
+        host::log(&format!("apple: {} is the stub psboot came from", part_dev(&disk, n)));
     }
     let mut found = Vec::new();
     for part in parts.into_iter().filter(|p| p.kind == apfs::APFS && Some(p.n) != own) {
@@ -120,10 +120,10 @@ fn look() -> Vec<Found> {
         let Ok(fd) = rustix::fs::open(&dev, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) else { continue };
         for group in apfs::groups(&|at, b| read_at(&fd, at, b)) {
             if started.as_deref() == Some(guid(&group.id, false).as_str()) {
-                host::log(&format!("macos: {} on {dev} is the stub psboot came from", group.name));
+                host::log(&format!("apple: {} on {dev} is the stub psboot came from", group.name));
                 continue;
             }
-            host::log(&format!("macos: {} on {dev}", group.name));
+            host::log(&format!("apple: {} on {dev}", group.name));
             found.push(Found { part: part.clone(), dev: dev.clone(), group });
         }
     }
@@ -167,7 +167,7 @@ fn next(f: &Found) -> Result<(), String> {
     if nv.get(&nvram::SYSTEM, ALT_BOOT) != Some(value.as_bytes()) {
         return Err("NVRAM did not keep it".into());
     }
-    host::log(&format!("macos: alt-boot-volume={value}"));
+    host::log(&format!("apple: alt-boot-volume={value}"));
     Ok(())
 }
 

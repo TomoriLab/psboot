@@ -48,9 +48,9 @@ export PSBOOT_FILES="$g/libpsboot_files.so" PSBOOT_BOOTC="$g/libpsboot_bootc.so"
     PSBOOT_WINPE="${d:-winpe/target}/$arch-pc-windows-msvc/release/psboot-winpe.exe" \
     STUB="${d:-stub/target}/$arch-unknown-uefi/release/psboot-stub.efi" WPA_SUPPLICANT="$hostap/wpa_supplicant"
 if [ "$arch" = aarch64 ]; then
-    export PSBOOT_MACOS="$g/libpsboot_macos.so"
+    export PSBOOT_APPLE="$g/libpsboot_apple.so"
 else
-    unset PSBOOT_MACOS
+    unset PSBOOT_APPLE
 fi
 # Minimal (the base, and every feature as a plugin), then the default with WITH's in it.
 WITH='' NAME="psboot-$arch-minimal" "$r/psboot-build" "$r/psboot" "$kernel" "$out"
