@@ -1,4 +1,4 @@
 # psboot's own installer, psboot-install (crates/psboot-install), and the platform's config for it (its catalog list,
 # list=): psboot's "Install Linux…" in a drive's free space and "Remove Linux…", with psboot's install feature.
 bin PSBOOT_INSTALLER usr/lib/psboot/psboot-install
-bin PSBOOT_INSTALLER_CONF etc/psboot/install.conf
+conf PSBOOT_INSTALLER_CONF etc/psboot/install.conf

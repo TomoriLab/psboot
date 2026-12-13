@@ -29,15 +29,15 @@ struct Set {
     named: Vec<String>,
     /// The ones it loads whatever the devices.
     always: Vec<String>,
-    /// Programs: the variable naming the file, and where it goes.
-    bins: Vec<(String, String)>,
+    /// Programs, and given files that are not: the variable naming the file, where it goes, and its mode.
+    bins: Vec<(String, String, u32)>,
     /// Path, mode, bytes.
     files: Vec<(String, u32, Vec<u8>)>,
 }
 
 impl Set {
-    /// Lines of `dir <path>`, `files <path>`, `module <name>`, `always <module>` and `bin <VARIABLE> <path>`;
-    /// `#` starts a comment.
+    /// Lines of `dir <path>`, `files <path>`, `module <name>`, `always <module>`, `bin <VARIABLE> <path>` and
+    /// `conf <VARIABLE> <path>` (a text file, not run: 0644); `#` starts a comment.
     fn parse(name: &str, text: &str) -> Result<Set> {
         let mut s = Set { name: name.into(), ..Default::default() };
         for l in text.lines() {
@@ -48,7 +48,8 @@ impl Set {
                 ["files", d] => s.flat.push(d.into()),
                 ["module", m] => s.named.push(m.into()),
                 ["always", m] => s.always.push(m.into()),
-                ["bin", var, to] => s.bins.push((var.into(), to.into())),
+                ["bin", var, to] => s.bins.push((var.into(), to.into(), 0o755)),
+                ["conf", var, to] => s.bins.push((var.into(), to.into(), 0o644)),
                 _ => return Err(format!("{name}/set: {l}")),
             }
         }
@@ -306,12 +307,12 @@ fn left_out(
     let mut out = BTreeSet::new();
     let shared = |s: &Set, v: &str| features.iter().any(|t| t.name != s.name && t.bins.iter().any(|b| b.0 == v));
     for s in features {
-        let unset: Vec<&str> = s.bins.iter().map(|(v, _)| v.as_str()).filter(|v| !given(v)).collect();
+        let unset: Vec<&str> = s.bins.iter().map(|(v, ..)| v.as_str()).filter(|v| !given(v)).collect();
         if unset.is_empty() {
             continue;
         }
         let names = unset.join(", ");
-        if s.bins.iter().any(|(v, _)| given(v) && !shared(s, v)) {
+        if s.bins.iter().any(|(v, ..)| given(v) && !shared(s, v)) {
             return Err(format!("{}: no {names}, though its other programs are given", s.name));
         }
         if with.contains(&s.name) {
@@ -428,9 +429,9 @@ fn stage<'a>(
             add(&format!("etc/psboot/features/{}", s.name), what, 0o644, (s.always.join("\n") + "\n").as_bytes())?;
         }
         for s in set.map_or(base.to_vec(), |s| vec![s]) {
-            for (var, to) in &s.bins {
+            for (var, to, mode) in &s.bins {
                 let f = env(var);
-                add(to, what, 0o755, &fs::read(&f).map_err(|e| format!("{var}={f}: {e}"))?)?;
+                add(to, what, *mode, &fs::read(&f).map_err(|e| format!("{var}={f}: {e}"))?)?;
             }
             for (to, mode, b) in &s.files {
                 add(to, what, *mode, b)?;
@@ -869,11 +870,9 @@ mod tests {
         }
         let pad = all.iter().find(|s| s.name == "pad").unwrap();
         assert!(pad.has("kernel/drivers/hid/hid-sony.ko") && !pad.has("kernel/drivers/hid/hid-sony-x.ko"));
-        let s = Set::parse("x", "dir a/b # c\nalways m\nbin V usr/sbin/v\n").unwrap();
-        assert_eq!(
-            (s.dirs, s.always, s.bins),
-            (vec!["a/b".to_string()], vec!["m".to_string()], vec![("V".into(), "usr/sbin/v".into())])
-        );
+        let s = Set::parse("x", "dir a/b # c\nalways m\nbin V usr/sbin/v\nconf C etc/c.conf\n").unwrap();
+        let bins = vec![("V".into(), "usr/sbin/v".into(), 0o755), ("C".into(), "etc/c.conf".into(), 0o644)];
+        assert_eq!((s.dirs, s.always, s.bins), (vec!["a/b".to_string()], vec!["m".to_string()], bins));
         assert!(Set::parse("x", "dir\n").is_err() && Set::parse("x", "file a b\n").is_err());
     }
 
@@ -909,11 +908,12 @@ mod tests {
     fn the_installer_with_its_config() {
         let all: Vec<Set> = sets().unwrap().into_iter().filter(|s| !s.name.starts_with("base")).collect();
         let s = all.iter().find(|s| s.name == "install").unwrap();
+        // The program runs; its config is text.
         let bins = [
-            ("PSBOOT_INSTALLER", "usr/lib/psboot/psboot-install"),
-            ("PSBOOT_INSTALLER_CONF", "etc/psboot/install.conf"),
+            ("PSBOOT_INSTALLER", "usr/lib/psboot/psboot-install", 0o755),
+            ("PSBOOT_INSTALLER_CONF", "etc/psboot/install.conf", 0o644),
         ];
-        assert_eq!(s.bins, bins.map(|(v, p)| (v.to_string(), p.to_string())));
+        assert_eq!(s.bins, bins.map(|(v, p, m)| (v.to_string(), p.to_string(), m)));
         let with = ["install".to_string()];
         assert!(left_out(&all, &with, &[], &|_| true).is_ok_and(|o| !o.contains("install")));
         // Without either it makes no plugin; with one alone it is an error.
