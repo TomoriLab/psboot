@@ -139,8 +139,7 @@ impl Plan {
         blobs.push(Blob { digest: digest.into(), size: manifest.len() as u64, path: oci::blob_path(digest)? });
         let annotations = name.map(|n| format!(r#","annotations":{{{}:{}}}"#, quote(REF_NAME), quote(n)));
         let index_json = format!(
-            r#"{{"schemaVersion":2,"mediaType":"{}","manifests":[{{"mediaType":"{MANIFEST}","digest":"{digest}","size":{}{}}}]}}"#,
-            oci::INDEX,
+            r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"{MANIFEST}","digest":"{digest}","size":{}{}}}]}}"#,
             manifest.len(),
             annotations.unwrap_or_default()
         );
@@ -208,7 +207,7 @@ mod tests {
         assert_eq!(
             p.index_json,
             format!(
-                r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{digest}","size":{},"annotations":{{"org.opencontainers.image.ref.name":"stable"}}}}]}}"#,
+                r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{digest}","size":{},"annotations":{{"org.opencontainers.image.ref.name":"stable"}}}}]}}"#,
                 m.len()
             )
         );
