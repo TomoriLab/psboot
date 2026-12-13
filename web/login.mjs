@@ -68,9 +68,9 @@ const end = await boot({
       if (!ok && /login: $|# $/.test(tail)) {
         console.error(`\n[login] ${tail.endsWith("# ") ? "shell" : "login prompt"} at ${s()} s`);
         ok = true;
-        // Where the boot's time went, when root has no password (a pulled image).
+        // Where the boot's time went, when root has no password (a pulled image) and systemd booted it.
         if (tail.endsWith("login: ")) v.write("root\n");
-        setTimeout(() => v.write("ls /dev/dri; sleep 30; systemctl status gdm --no-pager -n 30; journalctl -b --no-pager -o cat _COMM=gnome-shell | tail -n 30; loginctl list-sessions --no-pager; systemd-analyze; systemd-analyze blame | head -n 20; echo DONE-\"\"-BLAME\n"), 3000);
+        setTimeout(() => v.write("ls /dev/dri; if command -v systemctl > /dev/null; then sleep 30; systemctl status gdm --no-pager -n 30; journalctl -b --no-pager -o cat _COMM=gnome-shell | tail -n 30; loginctl list-sessions --no-pager; systemd-analyze; systemd-analyze blame | head -n 20; fi; echo DONE-\"\"-BLAME\n"), 3000);
         setTimeout(() => v.stop(), 240000);
       }
       if (/DONE--BLAME/.test(tail)) v.stop();
