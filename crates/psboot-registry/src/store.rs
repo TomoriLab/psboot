@@ -352,8 +352,9 @@ fn offer(list: &List, image: &str) -> Option<Offer> {
 /// `image` (a reference, an alias of one or a name the catalog's list for `platform` has) by the digest `catalog` gives it,
 /// with `catalog` beside it, and the runtime the list names by its digest, into the store at `top`, a file system
 /// `fs` with `free` bytes free. A layout that holds the image as that catalog's already is left as it is (one
-/// without a catalog gets it); earlier copies of the image give their files, then go; so do the runtimes no stored
-/// image's catalog names any more.
+/// without a catalog gets it); earlier copies of the image give their files, then go, with all that is in their
+/// directories (their live files); so do the runtimes no stored image's catalog names any more. Returns the
+/// image's layout.
 pub fn store(
     top: &Path,
     platform: &str,
@@ -361,7 +362,7 @@ pub fn store(
     free: Option<u64>,
     catalog: &[u8],
     image: &str,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let list = catalog::list(catalog, platform)?;
     let o = offer(&list, image).ok_or_else(|| format!("the catalog does not name {image}"))?;
     let digest = o.digest.clone().ok_or_else(|| format!("{}: the catalog has no digest for it yet", o.image))?;
@@ -371,11 +372,16 @@ pub fn store(
     let images = top.join(DIR);
     let have = layouts(&images);
     let mut todo = vec![];
+    let mut layout = None;
     match held(&have, platform, &o.image, &digest) {
-        Some((dir, false)) => log(&format!("image {}: in {DIR}/{dir} already; left as it is", o.image)),
+        Some((dir, false)) => {
+            log(&format!("image {}: in {DIR}/{dir} already; left as it is", o.image));
+            layout = Some(images.join(dir));
+        }
         Some((dir, true)) => {
             write_file(&images.join(dir).join(CATALOG), catalog)?;
             log(&format!("image {}: in {DIR}/{dir} already, without a catalog; the catalog put beside it", o.image));
+            layout = Some(images.join(dir));
         }
         None => todo.push(Wanted {
             what: "image",
@@ -396,6 +402,7 @@ pub fn store(
         }),
     }
     let image_dir = todo.first().filter(|w| w.what == "image").map(|w| w.dir.clone());
+    let layout = layout.or_else(|| image_dir.as_ref().map(|d| images.join(d))).unwrap_or_default();
     let from: Vec<PathBuf> = earlier(&have, platform, &o.image, &digest)
         .into_iter()
         .filter(|d| Some(*d) != image_dir.as_deref())
@@ -456,7 +463,7 @@ pub fn store(
         }
         Err(e) => log(&format!("runtimes left as they are: {e}")),
     }
-    Ok(())
+    Ok(layout)
 }
 
 #[cfg(test)]
@@ -552,6 +559,21 @@ mod tests {
         // By its reference only, not an alias; another image's layout is never one.
         assert!(earlier(&all, P, &format!("{O}bazzite:latest"), &d('2')).is_empty());
         assert!(earlier(&all, P, &format!("{O}bluefin:lts"), &d('9')).iter().all(|n| *n == "bluefin"));
+    }
+
+    /// An earlier copy goes whole: its live files, made or cut short, with it.
+    #[test]
+    fn removed_with_its_live_files() {
+        let dir = std::env::temp_dir().join(format!("psboot-registry-remove-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for d in ["blobs/sha256", "live", "live.part"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for f in [INDEX_JSON, "live/live.txt", "live/root.0.squashfs", "live.part/vmlinuz"] {
+            fs::write(dir.join(f), "x").unwrap();
+        }
+        remove(&dir).unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]
