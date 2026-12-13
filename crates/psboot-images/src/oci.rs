@@ -29,7 +29,7 @@ pub fn blob_path(d: &str) -> Result<String, String> {
 }
 
 /// "sha256:<hex>" of what is fed to it, a piece at a time.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Sha256(sha2::Sha256);
 
 impl Sha256 {

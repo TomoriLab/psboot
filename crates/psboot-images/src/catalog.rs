@@ -207,6 +207,11 @@ impl Catalog {
     }
 }
 
+/// The list for `platform` (ps5, asahi) of the catalog `b`.
+pub fn list(b: &[u8], platform: &str) -> Result<List, String> {
+    Catalog::parse(b)?.platforms.remove(platform).ok_or_else(|| format!("no {platform} images"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +258,9 @@ mod tests {
         assert_eq!(ps5.images[0].kernel.as_deref(), Some("ogc"));
         assert_eq!(c.platform("asahi").unwrap().runtime, None);
         assert_eq!(c.platform("x86"), Err("no x86 images".into()));
+        assert_eq!(list(sample().as_bytes(), "ps5").as_ref(), Ok(ps5));
+        assert_eq!(list(sample().as_bytes(), "x86"), Err("no x86 images".into()));
+        assert_eq!(list(b"{", "ps5"), Err("the catalog is not JSON".into()));
         let k = &ps5.per_release[0];
         assert_eq!(k.releases.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(), ["latest", "43", "42"]);
         let offered: Vec<_> =

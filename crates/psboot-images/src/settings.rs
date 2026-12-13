@@ -1,0 +1,231 @@
+//! The installer's settings: `key=value` lines that a platform's pages write (psboot-ps5's payload) and its
+//! installer follows, the first of a key counting, an empty value as none. A root's file system and bootc backend
+//! are named here too. No I/O.
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::str::FromStr;
+
+/// The image to install: a reference, or an alias of one, from the platform's list of the catalog.
+pub const IMAGE: &str = "image";
+/// The drive to install to, by the platform's name for it (ps5: `m2`, `usb`); never a default.
+pub const TARGET: &str = "target";
+/// The USB drive of this many bytes, partitioned when it is not yet.
+pub const USB_SIZE: &str = "usb_size";
+/// A data partition of this many GiB at the end of a USB drive partitioned for the install.
+pub const USB_DATA_GIB: &str = "usb_data_gib";
+/// The root's label, its file system ([`Filesystem`]) and bootc's backend ([`Backend`]); empty: the defaults.
+pub const LABEL: &str = "label";
+pub const FILESYSTEM: &str = "filesystem";
+pub const BACKEND: &str = "backend";
+/// The installer runtime, `<repository>@sha256:<hex>`: the catalog's for the platform's list.
+pub const RUNTIME: &str = "runtime";
+/// Anything but 0: only look the drive, image stores, the network and the registries up.
+pub const DRYRUN: &str = "dryrun";
+/// The time in unix seconds when the settings were written.
+pub const TIME: &str = "time";
+/// The Wi-Fi to join.
+pub const WIFI_SSID: &str = "wifi_ssid";
+pub const WIFI_PSK: &str = "wifi_psk";
+
+/// The first `key=`, unless it is empty.
+pub fn get<'a>(conf: &'a str, key: &str) -> Option<&'a str> {
+    let v = conf.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='))?;
+    Some(v.trim_end_matches('\r')).filter(|v| !v.is_empty())
+}
+
+/// `key=` with anything but 0.
+pub fn on(conf: &str, key: &str) -> bool {
+    get(conf, key).is_some_and(|v| v != "0")
+}
+
+/// [`USB_SIZE`]: bytes.
+pub fn usb_size(conf: &str) -> Result<Option<u64>, String> {
+    get(conf, USB_SIZE).map(|s| s.parse().map_err(|_| format!("{USB_SIZE}={s}: not a size in bytes"))).transpose()
+}
+
+/// [`USB_DATA_GIB`], 0 without one.
+pub fn usb_data_gib(conf: &str) -> Result<u64, String> {
+    let gib =
+        get(conf, USB_DATA_GIB).map(|g| g.parse::<u64>().map_err(|_| format!("{USB_DATA_GIB}={g}: not a number")));
+    Ok(gib.transpose()?.unwrap_or(0))
+}
+
+/// conf's lines but those of `keys`, each ended by a newline.
+pub fn without(conf: &str, keys: &[&str]) -> String {
+    let keep = |l: &&str| l.split_once('=').is_none_or(|(k, _)| !keys.contains(&k.trim()));
+    conf.lines().filter(keep).map(|l| format!("{l}\n")).collect()
+}
+
+/// A value a page saves under `key`, refused as the installer would refuse it; one without a line break for any
+/// key. Empty: the key goes.
+pub fn check(key: &str, v: &str) -> Result<(), String> {
+    if v.contains(['\n', '\r']) {
+        return Err(format!("{key} has a line break"));
+    }
+    if v.is_empty() {
+        return Ok(());
+    }
+    match key {
+        FILESYSTEM => Filesystem::named(v).map(drop),
+        BACKEND => v.parse::<Backend>().map(drop),
+        // What every file system holds.
+        LABEL if v.len() > XFS.label_max || !label_chars(v) => {
+            Err(format!("label {v}: up to {} letters, digits, -, _ or .", XFS.label_max))
+        }
+        USB_DATA_GIB if !v.parse::<u32>().is_ok_and(|g| g > 0) => {
+            Err(format!("data partition {v}: a whole number of GiB"))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn label_chars(label: &str) -> bool {
+    label.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+/// "a, b or c".
+fn one_of<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.into_iter().collect();
+    match names.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// The file systems a root can have.
+pub struct Filesystem {
+    pub name: &'static str,
+    pub label_max: usize,
+    pub mount_options: &'static str,
+    /// Kernel arguments that mount the root with mount_options.
+    pub kargs: &'static [&'static str],
+}
+
+pub static EXT4: Filesystem = Filesystem { name: "ext4", label_max: 16, mount_options: "defaults", kargs: &[] };
+
+pub static BTRFS: Filesystem = Filesystem {
+    name: "btrfs",
+    label_max: 255,
+    mount_options: "compress=zstd:1",
+    kargs: &["rootflags=compress=zstd:1"],
+};
+
+pub static XFS: Filesystem = Filesystem { name: "xfs", label_max: 12, mount_options: "defaults", kargs: &[] };
+
+pub static FILESYSTEMS: [&Filesystem; 3] = [&EXT4, &BTRFS, &XFS];
+
+impl Filesystem {
+    pub fn named(name: &str) -> Result<&'static Filesystem, String> {
+        FILESYSTEMS
+            .into_iter()
+            .find(|f| f.name == name)
+            .ok_or_else(|| format!("filesystem {name}: {}", one_of(FILESYSTEMS.map(|f| f.name))))
+    }
+
+    /// A label it holds and stage-1's LABEL= can name.
+    pub fn check_label(&self, label: &str) -> Result<(), String> {
+        match (1..=self.label_max).contains(&label.len()) && label_chars(label) {
+            true => Ok(()),
+            false => Err(format!("label {label}: 1 to {} letters, digits, -, _ or . on {}", self.label_max, self.name)),
+        }
+    }
+}
+
+/// bootc's backends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    #[default]
+    Ostree,
+    Composefs,
+}
+
+impl Backend {
+    pub const ALL: [Backend; 2] = [Backend::Ostree, Backend::Composefs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::Ostree => "ostree",
+            Backend::Composefs => "composefs",
+        }
+    }
+
+    /// Kernels and boot entries go to an ESP, laid out for systemd-boot (which psboot stands in for),
+    /// rather than the root's /boot.
+    pub fn uses_esp(self) -> bool {
+        self == Backend::Composefs
+    }
+}
+
+impl FromStr for Backend {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Backend, String> {
+        Backend::ALL
+            .into_iter()
+            .find(|b| b.name() == name)
+            .ok_or_else(|| format!("backend {name}: {}", one_of(Backend::ALL.map(Backend::name))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conf() {
+        let c = "# x\nimage=ghcr.io/a/b:c\r\nwifi_psk=a=b \nimage=other\ndryrun=\nlabel=0\n";
+        assert_eq!(get(c, "image"), Some("ghcr.io/a/b:c"));
+        assert_eq!(get(c, "wifi_psk"), Some("a=b "));
+        assert_eq!(get(c, "dryrun"), None);
+        assert_eq!(get(c, "wifi"), None);
+        assert!(on(c, "image") && !on(c, "dryrun") && !on(c, "label"));
+    }
+
+    #[test]
+    fn numbers() {
+        assert_eq!(usb_size("usb_size=32017047552\n"), Ok(Some(32017047552)));
+        assert_eq!(usb_size("image=x\n"), Ok(None));
+        assert_eq!(usb_size("usb_size=32G\n"), Err("usb_size=32G: not a size in bytes".into()));
+        assert_eq!(usb_data_gib("usb_data_gib=64\n"), Ok(64));
+        assert_eq!(usb_data_gib(""), Ok(0));
+        assert_eq!(usb_data_gib("usb_data_gib=6.5\n"), Err("usb_data_gib=6.5: not a number".into()));
+    }
+
+    #[test]
+    fn written() {
+        let c = "image=a\ntime=1\n# x\nwifi_ssid = n\nlabel=l\n";
+        assert_eq!(without(c, &[TIME, WIFI_SSID]), "image=a\n# x\nlabel=l\n");
+        assert_eq!(check(LABEL, "ps5root-m2"), Ok(()));
+        assert_eq!(
+            check(LABEL, "ps5root-games"),
+            Err("label ps5root-games: up to 12 letters, digits, -, _ or .".into())
+        );
+        assert_eq!(check(LABEL, "a b"), Err("label a b: up to 12 letters, digits, -, _ or .".into()));
+        assert_eq!(check(FILESYSTEM, "zfs"), Err("filesystem zfs: ext4, btrfs or xfs".into()));
+        assert_eq!(check(BACKEND, "x"), Err("backend x: ostree or composefs".into()));
+        assert_eq!(check(USB_DATA_GIB, "0"), Err("data partition 0: a whole number of GiB".into()));
+        assert_eq!(check(USB_DATA_GIB, "64"), Ok(()));
+        assert_eq!(check(IMAGE, "a\nb"), Err("image has a line break".into()));
+        assert_eq!(check(FILESYSTEM, ""), Ok(()));
+    }
+
+    #[test]
+    fn labels() {
+        assert!(EXT4.check_label("ps5root-m2").is_ok());
+        assert!(XFS.check_label("ps5root-m2").is_ok());
+        assert!(XFS.check_label("ps5root-games").is_err());
+        assert!(BTRFS.check_label("ps5root-games").is_ok());
+        assert!(EXT4.check_label("").is_err());
+        assert!(EXT4.check_label("a b").is_err());
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(Filesystem::named("btrfs").map(|f| f.name), Ok("btrfs"));
+        assert_eq!(Filesystem::named("zfs").err().as_deref(), Some("filesystem zfs: ext4, btrfs or xfs"));
+        assert_eq!("composefs".parse::<Backend>(), Ok(Backend::Composefs));
+        assert!(Backend::Composefs.uses_esp() && !Backend::default().uses_esp());
+    }
+}
