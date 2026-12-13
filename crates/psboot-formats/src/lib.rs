@@ -3,3 +3,4 @@
 //! reads them as psboot does.
 pub mod bls;
 pub mod cpio;
+pub mod pe;

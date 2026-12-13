@@ -9,6 +9,7 @@ pub const CHR: u32 = 0o020000;
 /// An archive with nothing in it.
 pub const EMPTY: &[u8] = b"07070100000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000B00000000TRAILER!!!\0\0\0\0";
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Entry<'a> {
     pub name: &'a str,
     /// Type and permissions, as st_mode.
@@ -55,8 +56,48 @@ pub fn write<'a>(entries: impl IntoIterator<Item = Entry<'a>>) -> io::Result<Vec
     Ok(b)
 }
 
+/// `entries`, each after the directories above it (0755) that no entry before it is: the kernel makes no
+/// directory a file's name needs.
+pub fn with_dirs<'a>(entries: impl IntoIterator<Item = Entry<'a>>) -> Vec<Entry<'a>> {
+    let mut out: Vec<Entry<'a>> = vec![];
+    for e in entries {
+        let name = e.name.trim_start_matches('/');
+        for (i, _) in name.match_indices('/') {
+            if !out.iter().any(|o| o.name.trim_start_matches('/') == &name[..i]) {
+                out.push(Entry::new(&name[..i], DIR | 0o755, &[]));
+            }
+        }
+        out.push(e);
+    }
+    out
+}
+
 fn bad(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("cpio: {why}"))
+}
+
+const TRAILER: &str = "TRAILER!!!";
+
+/// The entry whose header is at `at` (a trailer's without its device), and where the one after it may start.
+fn entry(b: &[u8], at: usize) -> io::Result<(Entry<'_>, usize)> {
+    let head = b.get(at..at + 110).ok_or_else(|| bad("cut short"))?;
+    if &head[..6] != b"070701" && &head[..6] != b"070702" {
+        return Err(bad("not newc"));
+    }
+    let field = |i: usize| {
+        std::str::from_utf8(&head[6 + i * 8..14 + i * 8])
+            .ok()
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .ok_or_else(|| bad("bad header"))
+    };
+    let (mode, size, namesize) = (field(1)?, field(6)? as usize, field(11)? as usize);
+    let name_at = at + 110;
+    let name = b.get(name_at..name_at + namesize.saturating_sub(1)).ok_or_else(|| bad("name past the end"))?;
+    let name = std::str::from_utf8(name).map_err(|_| bad("name not UTF-8"))?;
+    let data_at = (name_at + namesize).next_multiple_of(4);
+    let data = b.get(data_at..data_at + size).ok_or_else(|| bad("data past the end"))?;
+    let rdev = if name == TRAILER { (0, 0) } else { (field(9)?, field(10)?) };
+    Ok((Entry { name, mode, data, rdev }, (data_at + size).next_multiple_of(4)))
 }
 
 /// Every entry of one or more archives one after the other, zeros between
@@ -69,29 +110,27 @@ pub fn read(b: &[u8]) -> io::Result<Vec<Entry<'_>>> {
             at += 1;
             continue;
         }
-        let head = b.get(at..at + 110).ok_or_else(|| bad("cut short"))?;
-        if &head[..6] != b"070701" && &head[..6] != b"070702" {
-            return Err(bad("not newc"));
-        }
-        let field = |i: usize| {
-            std::str::from_utf8(&head[6 + i * 8..14 + i * 8])
-                .ok()
-                .and_then(|s| u32::from_str_radix(s, 16).ok())
-                .ok_or_else(|| bad("bad header"))
-        };
-        let (mode, size, namesize) = (field(1)?, field(6)? as usize, field(11)? as usize);
-        let name_at = at + 110;
-        let name = b.get(name_at..name_at + namesize.saturating_sub(1)).ok_or_else(|| bad("name past the end"))?;
-        let name = std::str::from_utf8(name).map_err(|_| bad("name not UTF-8"))?;
-        let data_at = (name_at + namesize).next_multiple_of(4);
-        let data = b.get(data_at..data_at + size).ok_or_else(|| bad("data past the end"))?;
-        at = (data_at + size).next_multiple_of(4);
-        if name == "TRAILER!!!" {
+        let (e, next) = entry(b, at)?;
+        at = next;
+        if e.name == TRAILER {
             continue;
         }
-        out.push(Entry { name, mode, data, rdev: (field(9)?, field(10)?) });
+        out.push(e);
     }
     Ok(out)
+}
+
+/// The one archive at the start of `b`: its entries, and what follows its trailer, from the next multiple of 4.
+pub fn first(b: &[u8]) -> io::Result<(Vec<Entry<'_>>, &[u8])> {
+    let (mut out, mut at) = (vec![], 0);
+    loop {
+        let (e, next) = entry(b, at)?;
+        at = next;
+        if e.name == TRAILER {
+            return Ok((out, b.get(at..).ok_or_else(|| bad("cut short"))?));
+        }
+        out.push(e);
+    }
 }
 
 #[cfg(test)]
@@ -121,5 +160,43 @@ mod tests {
         assert_eq!(got, [("a", FILE | 0o400, &b"xy"[..]), ("d", DIR | 0o755, b""), ("l", LINK | 0o777, b"a")]);
         assert!(read(EMPTY).unwrap().is_empty());
         assert!(read(&c[..c.len() - 20]).is_err());
+    }
+
+    #[test]
+    fn the_first_archive_and_what_follows() {
+        let c = write([Entry::new("settings", FILE | 0o600, b"abc")]).unwrap();
+        let both = [&c[..], b"MZ and more"].concat();
+        let (e, rest) = first(&both).unwrap();
+        assert_eq!((e.len(), e[0].name, e[0].data, rest), (1, "settings", &b"abc"[..], &b"MZ and more"[..]));
+        assert_eq!(first(EMPTY).unwrap(), (vec![], &[][..]));
+        assert!(first(&both[..c.len() - 4]).is_err() && first(b"MZ").is_err());
+        assert!(read(&both).is_err(), "read takes all of it for archives");
+    }
+
+    #[test]
+    fn directories_first() {
+        let files = [
+            Entry::new("lib/firmware/nxp/a.bin", FILE | 0o644, b"a"),
+            Entry::new("lib/firmware/amdgpu/b.bin", FILE | 0o644, b"b"),
+            Entry::new("psboot", DIR | 0o700, &[]),
+            Entry::new("psboot/connection.json", FILE | 0o600, b"{}"),
+            Entry::new("top", FILE | 0o644, b""),
+        ];
+        let got: Vec<_> = with_dirs(files).iter().map(|e| (e.name, e.mode)).collect();
+        let dir = DIR | 0o755;
+        assert_eq!(
+            got,
+            [
+                ("lib", dir),
+                ("lib/firmware", dir),
+                ("lib/firmware/nxp", dir),
+                ("lib/firmware/nxp/a.bin", FILE | 0o644),
+                ("lib/firmware/amdgpu", dir),
+                ("lib/firmware/amdgpu/b.bin", FILE | 0o644),
+                ("psboot", DIR | 0o700),
+                ("psboot/connection.json", FILE | 0o600),
+                ("top", FILE | 0o644)
+            ]
+        );
     }
 }
