@@ -30,7 +30,7 @@ const SYSLOG_ACTION_SIZE_BUFFER: libc::c_int = 10;
 /// For serve-log, its own process: the token every request needs, the page's cancel request (a loader's menu makes it
 /// too) and the step the install is in when that step writes to the disk.
 const TOKEN: &str = "/run/psboot-install.token";
-pub const CANCEL: &str = "/run/psboot-install.cancel";
+pub use psboot_images::installer::CANCEL;
 const STEP: &str = "/run/psboot-install.step";
 /// Where the image comes from, for the page.
 const FROM: &str = "/run/psboot-install.from";

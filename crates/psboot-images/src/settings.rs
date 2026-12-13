@@ -14,11 +14,13 @@ pub const TARGET: &str = "target";
 pub const USB_SIZE: &str = "usb_size";
 /// The drive to install to by the kernel's name (`sda`, `nvme0n1`) and its exact size in bytes, as a chooser in
 /// Linux names it: refused when the two do not name one disk. With it `target=` says which of the platform's
-/// layouts the drive gets, and the whole drive is erased.
+/// layouts the drive gets, and the whole drive is erased; `target=free` only adds a partition in its free space.
 pub const DRIVE: &str = "drive";
 pub const DRIVE_SIZE: &str = "drive_size";
 /// A data partition of this many GiB at the end of a USB drive partitioned for the install.
 pub const USB_DATA_GIB: &str = "usb_data_gib";
+/// With `target=free`: the new partition's GiB; none, all of the free space.
+pub const SIZE_GIB: &str = "size_gib";
 /// The root's label, its file system ([`Filesystem`]) and bootc's backend ([`Backend`]); empty: the defaults.
 pub const LABEL: &str = "label";
 pub const FILESYSTEM: &str = "filesystem";
@@ -54,6 +56,14 @@ pub fn usb_data_gib(conf: &str) -> Result<u64, String> {
     let gib =
         get(conf, USB_DATA_GIB).map(|g| g.parse::<u64>().map_err(|_| format!("{USB_DATA_GIB}={g}: not a number")));
     Ok(gib.transpose()?.unwrap_or(0))
+}
+
+/// [`SIZE_GIB`]: bytes.
+pub fn size_gib(conf: &str) -> Result<Option<u64>, String> {
+    let gib = |g: &str| {
+        g.parse::<u32>().ok().filter(|&g| g > 0).ok_or_else(|| format!("{SIZE_GIB}={g}: not a number of GiB"))
+    };
+    get(conf, SIZE_GIB).map(|g| gib(g).map(|g| u64::from(g) << 30)).transpose()
 }
 
 /// [`DRIVE`] and [`DRIVE_SIZE`]: both or neither.
@@ -95,6 +105,7 @@ pub fn check(key: &str, v: &str) -> Result<(), String> {
         USB_DATA_GIB if !v.parse::<u32>().is_ok_and(|g| g > 0) => {
             Err(format!("data partition {v}: a whole number of GiB"))
         }
+        SIZE_GIB => size_gib(&format!("{SIZE_GIB}={v}")).map(drop),
         _ => Ok(()),
     }
 }
@@ -210,6 +221,10 @@ mod tests {
         assert_eq!(usb_data_gib("usb_data_gib=64\n"), Ok(64));
         assert_eq!(usb_data_gib(""), Ok(0));
         assert_eq!(usb_data_gib("usb_data_gib=6.5\n"), Err("usb_data_gib=6.5: not a number".into()));
+        assert_eq!(size_gib("size_gib=64\n"), Ok(Some(64 << 30)));
+        assert_eq!(size_gib("image=x\n"), Ok(None));
+        assert_eq!(size_gib("size_gib=0\n"), Err("size_gib=0: not a number of GiB".into()));
+        assert_eq!(check(SIZE_GIB, "1.5"), Err("size_gib=1.5: not a number of GiB".into()));
     }
 
     #[test]
