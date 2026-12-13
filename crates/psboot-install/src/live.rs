@@ -33,8 +33,9 @@ const REPORT: Duration = Duration::from_secs(30);
 
 /// Where under a kernel's modules folder (`usr/lib/modules/<version>/`) the modules psboot_images::live::WANTED
 /// names and what they depend on are.
-const MODULE_DIRS: [&str; 13] = [
+const MODULE_DIRS: [&str; 14] = [
     "kernel/fs/",
+    "kernel/block/",
     "kernel/lib/",
     "kernel/crypto/",
     "kernel/arch/",
