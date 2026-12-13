@@ -397,6 +397,7 @@ fn answer(m: FromPlugin) -> ToPlugin {
             ToPlugin::Ok
         }
         FromPlugin::Disks => ToPlugin::Disks(disks()),
+        FromPlugin::Drives => ToPlugin::Drives(drives()),
         FromPlugin::Mount(dev) => mount(&dev).map_or_else(ToPlugin::Error, ToPlugin::Text),
         FromPlugin::Uki(path) => match uki::info(Path::new(&path)) {
             Ok(i) => ToPlugin::Text(i.cmdline),
@@ -524,6 +525,35 @@ fn disks() -> Vec<Disk> {
     found
         .map(|(d, f)| Disk { dev: d.display().to_string(), label: f.label, kind: f.kind.into(), uuid: f.uuid })
         .collect()
+}
+
+/// Every whole disk, blank ones too ([`psboot_blk::drives`]).
+fn drives() -> Vec<abi::Drive> {
+    let part = |p: psboot_blk::drives::Partition| abi::Part {
+        n: p.n,
+        start: p.start,
+        size: p.size,
+        name: p.name,
+        kind: p.kind,
+        fs: p.fs,
+        label: p.label,
+    };
+    let drive = |d: psboot_blk::drives::Drive| abi::Drive {
+        psboot: home::started_from(&d.name),
+        name: d.name,
+        size: d.size,
+        sector: d.sector,
+        removable: d.removable,
+        usb: d.usb,
+        model: d.model,
+        table: d.table.name().into(),
+        first: d.usable.0,
+        end: d.usable.1,
+        fs: d.fs,
+        label: d.label,
+        parts: d.parts.into_iter().map(part).collect(),
+    };
+    psboot_blk::drives::list().into_iter().map(drive).collect()
 }
 
 /// Mounts `dev` read-only under scratch::PLUGIN_MOUNTS, once; or an image file in a file system mounted there, by a loop device.

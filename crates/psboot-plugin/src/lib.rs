@@ -16,7 +16,7 @@ use psboot_json::{Json, quote};
 pub const DIR: &str = "usr/lib/psboot/plugins";
 
 /// Raised when [`Host`] or what the lines say changes.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// What psboot hands a plugin as it starts it.
 #[repr(C)]
@@ -242,6 +242,49 @@ pub struct Disk {
     pub uuid: String,
 }
 
+/// A whole disk the kernel has, blank or not: no loop, RAM, device mapper, MD or optical one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drive {
+    /// The kernel's name: "sda", "nvme0n1"; its node is /dev/<name>.
+    pub name: String,
+    /// Bytes.
+    pub size: u64,
+    /// Its logical sector size.
+    pub sector: u64,
+    pub removable: bool,
+    /// On a USB bus.
+    pub usb: bool,
+    /// sysfs' model text; empty where it has none.
+    pub model: String,
+    /// psboot's own directory is on it: the disk psboot was started from, as far as psboot knows.
+    pub psboot: bool,
+    /// "gpt", "mbr" or "" for none.
+    pub table: String,
+    /// A GPT's room for partitions, in bytes from the disk's start: from its first usable LBA to after its last.
+    pub first: u64,
+    pub end: u64,
+    /// A file system on the whole disk ("vfat"...), and its label.
+    pub fs: String,
+    pub label: String,
+    pub parts: Vec<Part>,
+}
+
+/// A partition of a [`Drive`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Part {
+    pub n: u32,
+    /// Bytes from the disk's start, and its size in bytes.
+    pub start: u64,
+    pub size: u64,
+    /// A GPT's name.
+    pub name: String,
+    /// A GPT's type GUID, an MBR's type as two hex digits ("83").
+    pub kind: String,
+    /// The file system on it ("ext4"...), and its label, where psboot knows them.
+    pub fs: String,
+    pub label: String,
+}
+
 /// psboot's answers.
 #[derive(Debug, PartialEq)]
 pub enum ToPlugin {
@@ -255,6 +298,7 @@ pub enum ToPlugin {
     /// A download the server refused.
     Status(Status),
     Disks(Vec<Disk>),
+    Drives(Vec<Drive>),
     /// Where a disk was mounted, a UKI's cmdline.
     Text(String),
 }
@@ -296,17 +340,21 @@ pub enum FromPlugin {
     },
     /// The disks with a file system.
     Disks,
+    /// Every whole disk, blank ones too; answered by Drives.
+    Drives,
     /// Mounts a disk read-only (unmounted as psboot ends), or an image file on a disk it mounted (an ISO);
     /// answered by Text or Error.
     Mount(String),
-    /// A UKI's cmdline; answered by Text or Error.
+    /// A UKI's cmdline, empty: the running psboot's; answered by Text or Error.
     Uki(String),
     /// Boot this; answered by Error when it cannot.
     Boot {
         title: String,
+        /// A kernel or a UKI; empty: the running psboot's UKI, the file it was started from.
         kernel: String,
-        /// One a line, put one after another.
+        /// One a line, put one after another; a UKI's after its own and what psboot adds to it.
         initrd: String,
+        /// A UKI's in place of its own; empty: its own.
         cmdline: String,
         root: String,
     },
@@ -585,6 +633,78 @@ impl Disk {
     }
 }
 
+fn num(j: &Json, k: &str) -> u64 {
+    j.num(k).unwrap_or(0.0) as u64
+}
+
+fn yes(j: &Json, k: &str) -> bool {
+    j.get(k) == Some(&Json::Bool(true))
+}
+
+impl Drive {
+    fn json(&self) -> String {
+        fields(&[
+            ("name", q(&self.name)),
+            ("size", self.size.to_string()),
+            ("sector", self.sector.to_string()),
+            ("removable", self.removable.to_string()),
+            ("usb", self.usb.to_string()),
+            ("model", q(&self.model)),
+            ("psboot", self.psboot.to_string()),
+            ("table", q(&self.table)),
+            ("first", self.first.to_string()),
+            ("end", self.end.to_string()),
+            ("fs", q(&self.fs)),
+            ("label", q(&self.label)),
+            ("parts", list(&self.parts, Part::json)),
+        ])
+    }
+
+    fn from(j: &Json) -> Drive {
+        Drive {
+            name: str_of(j, "name"),
+            size: num(j, "size"),
+            sector: num(j, "sector"),
+            removable: yes(j, "removable"),
+            usb: yes(j, "usb"),
+            model: str_of(j, "model"),
+            psboot: yes(j, "psboot"),
+            table: str_of(j, "table"),
+            first: num(j, "first"),
+            end: num(j, "end"),
+            fs: str_of(j, "fs"),
+            label: str_of(j, "label"),
+            parts: j.list("parts").iter().map(Part::from).collect(),
+        }
+    }
+}
+
+impl Part {
+    fn json(&self) -> String {
+        fields(&[
+            ("n", self.n.to_string()),
+            ("start", self.start.to_string()),
+            ("size", self.size.to_string()),
+            ("name", q(&self.name)),
+            ("type", q(&self.kind)),
+            ("fs", q(&self.fs)),
+            ("label", q(&self.label)),
+        ])
+    }
+
+    fn from(j: &Json) -> Part {
+        Part {
+            n: num(j, "n") as u32,
+            start: num(j, "start"),
+            size: num(j, "size"),
+            name: str_of(j, "name"),
+            kind: str_of(j, "type"),
+            fs: str_of(j, "fs"),
+            label: str_of(j, "label"),
+        }
+    }
+}
+
 impl ToPlugin {
     pub fn line(&self) -> String {
         match self {
@@ -598,6 +718,7 @@ impl ToPlugin {
                 let list: Vec<String> = d.iter().map(Disk::json).collect();
                 fields(&[("disks", format!("[{}]", list.join(",")))])
             }
+            ToPlugin::Drives(d) => fields(&[("drives", list(d, Drive::json))]),
             ToPlugin::Text(t) => fields(&[("text", q(t))]),
         }
     }
@@ -617,6 +738,7 @@ impl ToPlugin {
             "status" => ToPlugin::Status(Status::from(j.get("status")?)?),
             "text" => ToPlugin::Text(j.str("text")?.into()),
             "disks" => ToPlugin::Disks(j.list("disks").iter().map(disk).collect()),
+            "drives" => ToPlugin::Drives(j.list("drives").iter().map(Drive::from).collect()),
             "back" => ToPlugin::Back,
             "ok" => ToPlugin::Ok,
             _ => return None,
@@ -630,6 +752,7 @@ impl FromPlugin {
             FromPlugin::Spawn(id) => fields(&[("spawn", q(id))]),
             FromPlugin::Resolve(h) => fields(&[("resolve", q(h))]),
             FromPlugin::Disks => fields(&[("disks", "true".into())]),
+            FromPlugin::Drives => fields(&[("drives", "true".into())]),
             FromPlugin::Mount(d) => fields(&[("mount", q(d))]),
             FromPlugin::Uki(p) => fields(&[("uki", q(p))]),
             FromPlugin::Panic(t) => fields(&[("panic", q(t))]),
@@ -683,6 +806,7 @@ impl FromPlugin {
             "spawn" => FromPlugin::Spawn(text()),
             "resolve" => FromPlugin::Resolve(text()),
             "disks" => FromPlugin::Disks,
+            "drives" => FromPlugin::Drives,
             "mount" => FromPlugin::Mount(text()),
             "uki" => FromPlugin::Uki(text()),
             "panic" => FromPlugin::Panic(text()),
@@ -799,6 +923,14 @@ pub fn disks() -> Vec<Disk> {
     }
 }
 
+/// Every whole disk, blank ones too.
+pub fn drives() -> Vec<Drive> {
+    match call(&FromPlugin::Drives) {
+        Some(ToPlugin::Drives(d)) => d,
+        _ => vec![],
+    }
+}
+
 fn text(m: FromPlugin) -> Result<String, String> {
     match call(&m) {
         Some(ToPlugin::Text(t)) => Ok(t),
@@ -827,12 +959,12 @@ pub fn resolve(host: &str) -> Result<String, String> {
     text(FromPlugin::Resolve(host.into()))
 }
 
-/// The cmdline of the UKI `path`; an error when it is none.
+/// The cmdline of the UKI `path`, of the running psboot's for ""; an error when it is none.
 pub fn uki(path: &str) -> Result<String, String> {
     text(FromPlugin::Uki(path.into()))
 }
 
-/// Asks psboot to boot; returns why it did not.
+/// Asks psboot to boot ([`FromPlugin::Boot`]: `kernel` "" for the running psboot); returns why it did not.
 pub fn boot(title: &str, kernel: &str, initrd: &str, cmdline: &str, root: &str) -> String {
     let b = FromPlugin::Boot {
         title: title.into(),
@@ -1022,8 +1154,10 @@ mod tests {
             FromPlugin::Spawn("scan".into()),
             FromPlugin::Resolve("boot.lan".into()),
             FromPlugin::Disks,
+            FromPlugin::Drives,
             FromPlugin::Mount("/dev/vda1".into()),
             FromPlugin::Uki("/a b.efi".into()),
+            FromPlugin::Uki(String::new()),
             FromPlugin::Panic("at x".into()),
             FromPlugin::Choose { head: "kroot: /".into(), items: vec![item.clone(), Item::default()], default: 1 },
             FromPlugin::Ask { label: "Arguments".into(), note: String::new(), text: "quiet".into(), secret: true },
@@ -1036,6 +1170,13 @@ mod tests {
                 initrd: String::new(),
                 cmdline: "c=1".into(),
                 root: "/dev/vda".into(),
+            },
+            FromPlugin::Boot {
+                title: "Install".into(),
+                kernel: String::new(),
+                initrd: "/usr/lib/a.img\n/tmp/b c.cpio".into(),
+                cmdline: String::new(),
+                root: String::new(),
             },
             FromPlugin::Get { url: "http://r/v2/".into(), to: "/x".into(), max: 9, headers: vec!["A: b".into()] },
             FromPlugin::Log("hi".into()),
@@ -1058,6 +1199,44 @@ mod tests {
                 kind: "ext4".into(),
                 uuid: "u".into(),
             }]),
+            ToPlugin::Drives(vec![]),
+            ToPlugin::Drives(vec![
+                Drive {
+                    name: "nvme0n1".into(),
+                    size: 2_000_398_934_016,
+                    sector: 4096,
+                    model: "Disk \"A\"".into(),
+                    psboot: true,
+                    table: "gpt".into(),
+                    first: 24576,
+                    end: 2_000_398_913_536,
+                    parts: vec![
+                        Part {
+                            n: 1,
+                            start: 1 << 20,
+                            size: 512 << 20,
+                            name: "EFI system".into(),
+                            kind: "c12a7328-f81f-11d2-ba4b-00a0c93ec93b".into(),
+                            fs: "vfat".into(),
+                            label: "ESP".into(),
+                        },
+                        Part { n: 3, start: 513 << 20, size: 1 << 30, ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+                Drive {
+                    name: "sdb".into(),
+                    size: 8 << 30,
+                    sector: 512,
+                    removable: true,
+                    usb: true,
+                    fs: "iso9660".into(),
+                    label: "LIVE".into(),
+                    table: "mbr".into(),
+                    parts: vec![Part { n: 5, kind: "0c".into(), ..Default::default() }],
+                    ..Default::default()
+                },
+            ]),
             ToPlugin::Text("/run/x".into()),
         ];
         for m in to {
