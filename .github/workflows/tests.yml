@@ -70,7 +70,7 @@ jobs:
         id: tools
         run: |
           sh .github/apt.sh install busybox-static zstd zip kmod libnl-3-dev libnl-genl-3-dev \
-            libssl-dev libzstd-dev zlib1g-dev pkg-config bison flex bc libelf-dev libgnutls28-dev uuid-dev
+            libssl-dev libzstd-dev zlib1g-dev pkg-config bison flex bc libelf-dev libgnutls28-dev uuid-dev musl-tools
           sh .github/rust.sh
           # For the caches' keys: what hostap links into its static binaries, and the rustc cargo's builds are of.
           {
@@ -121,6 +121,7 @@ jobs:
           cp stub/target/x86_64-unknown-uefi/release/psboot-stub.efi work/platform/psboot-stub-x86_64.efi
           cp plugins/target/x86_64-unknown-linux-gnu/release/libpsboot_https.so work/platform/psboot-https-x86_64.so
           cp target/x86_64-unknown-linux-musl/release/psboot-live work/platform/psboot-live-x86_64
+          cp target/x86_64-unknown-linux-musl/release/psboot-install work/platform/psboot-install-x86_64
           # The units an OS image copies (crates/psbootctl/rootfs), one file for every arch.
           tar -C crates/psbootctl/rootfs --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf work/platform/psboot-rootfs.tar usr
           # A tar keeps the files' modes.
@@ -235,7 +236,7 @@ jobs:
         run: |
           sh .github/apt.sh install qemu-system-arm qemu-efi-aarch64 busybox-static e2fsprogs xorriso \
             btrfs-progs zstd zip kmod cpio systemd-ukify systemd-boot-efi dosfstools mtools fdisk podman skopeo libnl-3-dev libnl-genl-3-dev \
-            libssl-dev libzstd-dev zlib1g-dev pkg-config build-essential bison flex bc libelf-dev libgnutls28-dev uuid-dev
+            libssl-dev libzstd-dev zlib1g-dev pkg-config build-essential bison flex bc libelf-dev libgnutls28-dev uuid-dev musl-tools
           sh .github/rust.sh
           if [ -e /dev/kvm ]; then sudo chmod 666 /dev/kvm && echo KVM=1 >> "$GITHUB_ENV"; fi
           fedora="$(skopeo inspect --raw "docker://quay.io/fedora/fedora-bootc:$FEDORA")"
@@ -298,6 +299,7 @@ jobs:
           cp stub/target/aarch64-unknown-uefi/release/psboot-stub.efi work/platform/psboot-stub-aarch64.efi
           cp plugins/target/aarch64-unknown-linux-gnu/release/libpsboot_https.so work/platform/psboot-https-aarch64.so
           cp target/aarch64-unknown-linux-musl/release/psboot-live work/platform/psboot-live-aarch64
+          cp target/aarch64-unknown-linux-musl/release/psboot-install work/platform/psboot-install-aarch64
       - name: psboot boots entries (Fedora's zboot kernel) through its menu, UKIs from an ESP; started by UEFI; PC, board, board through U-Boot
         run: |
           OVMF=/usr/share/AAVMF/AAVMF_CODE.fd PSBOOT_OUT=work/psboot UBOOT_SHIM=work/uboot-shim \

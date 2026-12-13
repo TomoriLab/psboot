@@ -41,6 +41,7 @@ request's from this repository: its head commit's, and `pr-<n>`), hold, for x86_
 | `psboot-<arch>-<name>.psb` | plugins (below) |
 | `psbootctl-<arch>` | installs and manages psboot from Linux (below); each `.efi` has it too |
 | `psboot-build-<arch>`, `psboot-stub-<arch>.efi`, `psboot-https-<arch>.so`, `psboot-live-<arch>` | static psboot-build, the UKIs' stub, the https plugin's program (`PSBOOT_HTTPS`) and the live /init (`PSBOOT_LIVE`, the live set's), for platform repositories (ghcr.io only) |
+| `psboot-install-<arch>` | static psboot-install, psboot's own installer, which puts a system in a drive's free space (`PSBOOT_INSTALLER`, the install set's, beside the platform's config, `PSBOOT_INSTALLER_CONF`), for platform repositories (ghcr.io only) |
 | `psboot-rootfs.tar` | the units an OS image unpacks at its `/` ([`crates/psbootctl/rootfs/`](crates/psbootctl/rootfs/); ghcr.io only) |
 
 ## Install
@@ -215,7 +216,8 @@ cargo run -p psboot-build -- target/x86_64-unknown-linux-musl/release/psboot wor
 ```
 
 `build/psboot.sh x86_64 work/kernel out` builds what the release has, with the plugins' programs, as CI does
-(its inputs at its top).
+(its inputs at its top). `build/rust.sh` compiles the C in psboot-install's TLS with musl-gcc (Debian's and Ubuntu's
+`musl-tools`).
 
 `psboot-build` without arguments prints its usage. What the initramfs and each plugin hold is a set in
 `crates/psboot-build/sets`: `<name>/files/` goes in as it is, with its modes (a `files/init` in the initramfs
