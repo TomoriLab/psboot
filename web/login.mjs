@@ -65,8 +65,8 @@ const end = await boot({
         setTimeout(() => v.write("systemctl --failed --no-pager; journalctl -b --no-pager -p warning | tail -n 60; echo DONE-\"\"-BLAME\n"), 5000);
         setTimeout(() => v.stop(), 60000);
       }
-      if (!ok && /login: $|# $/.test(tail)) {
-        console.error(`\n[login] ${tail.endsWith("# ") ? "shell" : "login prompt"} at ${s()} s`);
+      if (!ok && /login: $|# (\x1b\[6n)?$/.test(tail)) {
+        console.error(`\n[login] ${tail.endsWith("login: ") ? "login prompt" : "shell"} at ${s()} s`);
         ok = true;
         // Where the boot's time went, when root has no password (a pulled image) and systemd booted it.
         if (tail.endsWith("login: ")) v.write("root\n");

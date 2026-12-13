@@ -1,11 +1,13 @@
 // A container image booted the way the page does it, under Node: a registry
 // on localhost serves a two-layer arm64 image (gzip and zstd, with
 // whiteouts), pull unpacks it onto an empty disk, and psboot boots the
-// entry it wrote. What is not what its digest names is refused. Needs tar.
+// entry it wrote. Images with no kernel (unkernel's busybox, with an init
+// and without) boot on unkernel's. What is not what its digest names is
+// refused. Needs tar.
 // Usage: node container-test.mjs <psboot for aarch64, static>
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -34,7 +36,7 @@ echo "big: $(sha256sum /r/opt/big | cut -c1-16) $(cat $(find /r/opt/long -name n
 echo "booted: $(cat /proc/cmdline)"
 poweroff -f
 `);
-const put = (dir, path, data) => (mkdirSync(dirname(join(w, dir, path)), { recursive: true }), writeFileSync(join(w, dir, path), data));
+const put = (dir, path, data, mode) => (mkdirSync(dirname(join(w, dir, path)), { recursive: true }), writeFileSync(join(w, dir, path), data, { mode }));
 const image = Buffer.alloc(64);
 image.write("ARM\x64", 0x38, "latin1");
 put("lower", "usr/lib/modules/1.0/vmlinuz", gzipSync(image));
@@ -52,6 +54,22 @@ put("upper", "opt/x/b", "b\n");
 const big = Buffer.concat(Array.from({ length: 12288 }, (_, i) => createHash("sha256").update(String(i)).digest()).flatMap((d) => [d, Buffer.from(d.toString("hex"))]));
 put("upper", "opt/big", big);
 put("upper", `opt/${"long/".repeat(30)}name`, "long\n");
+// The images with no kernel: unkernel's busybox as /bin/sh, and an init for one.
+const busybox = ((b) => {
+  const text = (at, n) => new TextDecoder().decode(b.subarray(at, at + n));
+  for (let at = 0; at < b.length; ) {
+    const [size, nlen] = [54, 94].map((o) => parseInt(text(at + o, 8), 16));
+    const data = (at + 110 + nlen + 3) & ~3;
+    if (text(at + 110, nlen - 1) === "bin/busybox") return b.subarray(data, data + size);
+    at = (data + size + 3) & ~3;
+  }
+})(bundledBoot(kernel).initrd);
+put("plain", "bin/busybox", busybox, 0o755);
+symlinkSync("busybox", join(w, "plain/bin/sh"));
+put("init", "sbin/init", `#!/bin/sh
+echo "init: pid $$ root $(busybox grep ' / ext4 ' /proc/mounts | busybox cut -d' ' -f1,4)"
+busybox poweroff -f
+`, 0o755);
 const tar = (dir, ...opts) => execFileSync("tar", [...opts, "--numeric-owner", "--owner=0", "--group=0", "-C", join(w, dir), "-cf", "-", "."], { maxBuffer: 1 << 28 });
 // pax headers with no name, as ostree writes them.
 const unnamed = (t) => {
@@ -84,11 +102,14 @@ const index = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: "applica
 // And an image with no index, for amd64 only.
 const amd64 = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json",
   config: add("application/vnd.oci.image.config.v1+json", Buffer.from('{"architecture":"amd64","os":"linux"}')), layers }));
+const plain = add("application/vnd.oci.image.layer.v1.tar+gzip", gzipSync(tar("plain")));
+const kernelless = (...l) => Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config, layers: l }));
+const withInit = kernelless(plain, add("application/vnd.oci.image.layer.v1.tar+gzip", gzipSync(tar("init"))));
 // And one of the first layer only, for badlayer.
 const one = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config, layers: [layers[0]] }));
 const server = createServer((req, res) => {
-  const m = /^\/docker\.io\/v2\/library\/(testos|amd64os|badmanifest|badlayer)\/(manifests|blobs)\/(.+)$/.exec(req.url);
-  const body = m?.[3] === "latest" ? { amd64os: amd64, badlayer: one }[m[1]] ?? index : m && blobs.get(m[3]);
+  const m = /^\/docker\.io\/v2\/library\/(testos|amd64os|badmanifest|badlayer|shellos|initos)\/(manifests|blobs)\/(.+)$/.exec(req.url);
+  const body = m?.[3] === "latest" ? { amd64os: amd64, badlayer: one, shellos: kernelless(plain), initos: withInit }[m[1]] ?? index : m && blobs.get(m[3]);
   // badmanifest's arm64 manifest and badlayer's layer are of the right size, and not what their digests name.
   if (body && [`badmanifest ${arm64.digest}`, `badlayer ${layers[0].digest}`].includes(`${m[1]} ${m[3]}`))
     return res.writeHead(200).end(Buffer.concat([body.subarray(1), body.subarray(0, 1)]));
@@ -131,6 +152,16 @@ try {
 }
 const other = await pull({ kernel, stage, disk, ref: "amd64os", proxy, label: "psb-test" }).catch((e) => e.message);
 const badManifest = await pull({ kernel, stage, disk, ref: "badmanifest", proxy, label: "psb-test" }).catch((e) => e.message);
+// Each on a disk of its own.
+const kernellessDisk = async (ref, label) => {
+  await createImageFromKwsparse(join(w, `${label}.img`), bundledBoot(kernel).datadisk);
+  const d = await openDisk(join(w, `${label}.img`));
+  await relabel(d, label);
+  await pull({ kernel, stage, disk: d, ref, proxy, label, attach: show }).catch((e) => console.log(e.message));
+  return d;
+};
+const shellDisk = await kernellessDisk("shellos", "psb-shell");
+const initDisk = await kernellessDisk("initos", "psb-init");
 const badLayer = await pull({ kernel, stage, disk, ref: "badlayer", proxy, label: "psb-test", attach: show }).catch((e) => e.message);
 server.close();
 check(other === "amd64os is for amd64 only, not arm64", "an image for another architecture is refused before it is pulled");
@@ -147,10 +178,26 @@ out = "";
 await boot({ kernel, stage1, cmdline: "psboot.root=LABEL=psb-test psboot.entry=container", opts: { memoryMiB: 256, disks: [disk] }, attach: (vm) => show(vm) });
 check(/booted: .*root=\/dev\/wda rw enforcing=0 fsck.mode=skip/.test(out), "psboot boots the entry pull wrote, root= by its node");
 check(/etc: environment keep new shadow systemd keep=upper /.test(out), "upper layers win, and .wh. files remove what is below");
-check(/autologin: 2 1 env/.test(out), "the consoles log in as root; GNOME draws right on the page's GPU");
+check(/autologin: 3 1 env/.test(out), "the consoles log in as root; GNOME draws right on the page's GPU");
 check(/x: b root::20000:/.test(out), "an opaque directory hides what is below; root has no password");
 check(out.includes(`big: ${createHash("sha256").update(big).digest("hex").slice(0, 16)}`), "a zstd layer of many blocks unpacks intact");
 check(/big: \S+ long/.test(out), "a pax header with no name gives a long path");
+
+console.log("\n=== no kernel");
+out = "";
+await boot({ kernel, stage1, cmdline: "psboot.root=LABEL=psb-init psboot.entry=container", opts: { memoryMiB: 256, disks: [initDisk] }, attach: show });
+check(/init: pid 1 root \/dev\/wda rw/.test(out), "an image with no kernel boots on unkernel's: its root mounted, its init as PID 1");
+out = "";
+let typed = false;
+await boot({ kernel, stage1, cmdline: "psboot.root=LABEL=psb-shell psboot.entry=container", opts: { memoryMiB: 256, disks: [shellDisk] },
+  attach: (vm) => vm.onOutput((b) => {
+    out += new TextDecoder().decode(b);
+    process.stdout.write(b);
+    if (typed || !out.includes("has no init: a shell")) return;
+    typed = true;
+    setTimeout(() => vm.write("echo \"shell: pid $$ root $(busybox grep ' / ext4 ' /proc/mounts | busybox cut -d' ' -f1,4)\"; busybox poweroff -f\n"), 500);
+  }) });
+check(/shell: pid 1 root \/dev\/wda rw/.test(out), "an image with neither a kernel nor an init: its shell as PID 1");
 
 rmSync(w, { recursive: true, force: true });
 if (fails.length) {

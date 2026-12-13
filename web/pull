@@ -1,7 +1,8 @@
 #!/bin/busybox sh
 # Unpacks a container image onto /dev/wda (an empty ext4) in unkernel: the
 # host (container.mjs) serves its layers at http://psboot.web/, top layer
-# first and already filtered, then this writes a BLS entry for its kernel.
+# first and already filtered, then this writes a BLS entry for its kernel,
+# or, for an image with none, for unkernel's (host.mjs boots its root).
 export PATH=/bin:/usr/bin
 mount -t devtmpfs devtmpfs /dev
 mount -t proc proc /proc
@@ -25,27 +26,41 @@ while [ "$i" -lt "$n" ]; do
     i=$((i + 1))
 done
 k=$(ls /c/usr/lib/modules 2>/dev/null | sort | tail -n 1)
-[ -f "/c/usr/lib/modules/$k/vmlinuz" ] || fail "no kernel in /usr/lib/modules"
 # What the page asked to change in the image, of: nopassword autologin gnome.
 setup=" $(get setup) " || fail "no setup"
 asked() { case "$setup" in *" $1 "*) return 0 ;; esac; return 1; }
 # No password for root: these images have no user to log in as.
 if asked nopassword && [ -f /c/etc/shadow ]; then sed -i 's/^root:[^:]*:/root::/' /c/etc/shadow; fi
 # And the consoles log in as root: some images' PAM still asks for one.
-asked autologin && for g in getty serial-getty; do
-    mkdir -p "/c/etc/systemd/system/$g@.service.d"
+asked autologin && for g in getty@ serial-getty@ console-getty; do
+    mkdir -p "/c/etc/systemd/system/$g.service.d"
     printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear --keep-baud 115200,57600,38400,9600 - $TERM\n' \
-        > "/c/etc/systemd/system/$g@.service.d/psboot.conf"
+        > "/c/etc/systemd/system/$g.service.d/psboot.conf"
 done
+# systemd with no udev (a container's) never sees hvc0 come up: a getty on /dev/console instead.
+if [ -f /c/usr/lib/systemd/system/console-getty.service ] && [ ! -e /c/usr/lib/systemd/systemd-udevd ]; then
+    mkdir -p /c/etc/systemd/system/getty.target.wants
+    ln -sf /usr/lib/systemd/system/console-getty.service /c/etc/systemd/system/getty.target.wants/
+fi
+# busybox init (Alpine's) has gettys on tty1-6, which unkernel has not: one on its console instead.
+if [ -f /c/etc/inittab ] && ! grep -q '^hvc0:' /c/etc/inittab; then
+    sed -i 's/^tty[0-9]/#&/' /c/etc/inittab
+    if asked autologin; then echo 'hvc0::respawn:/bin/login -f root'; else echo 'hvc0::respawn:/sbin/getty -L 0 hvc0 vt100'; fi >> /c/etc/inittab
+fi
 # Full redraws and GTK's older GL renderer: with virgl on the page's WebGL2,
 # mutter leaves stale regions and GTK's ngl drops backgrounds.
 asked gnome && printf 'CLUTTER_PAINT=disable-clipped-redraws\nGSK_RENDERER=gl\n' >> /c/etc/environment
 mkdir -p /c/loader/entries
 {
     echo "title $(get title)"
-    echo "version $k"
-    echo "linux /usr/lib/modules/$k/vmlinuz"
-    [ -f "/c/usr/lib/modules/$k/initramfs.img" ] && echo "initrd /usr/lib/modules/$k/initramfs.img"
+    if [ -f "/c/usr/lib/modules/$k/vmlinuz" ]; then
+        echo "version $k"
+        echo "linux /usr/lib/modules/$k/vmlinuz"
+        [ -f "/c/usr/lib/modules/$k/initramfs.img" ] && echo "initrd /usr/lib/modules/$k/initramfs.img"
+    else
+        printf 'psboot rootfs\n' > /c/loader/rootfs
+        echo "linux /loader/rootfs"
+    fi
     echo "options $(get options)"
 } > /c/loader/entries/container.conf
 sync

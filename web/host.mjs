@@ -26,7 +26,38 @@ export const runtimes = [
       return (opts) => createKernel({ ...opts, kernel: host.kernel, initrd: rd, cmdline: `${cmdline} console=hvc0` });
     },
   },
+  {
+    // An OS with no kernel or initramfs (a plain container image, which pull
+    // marks so): unkernel's kernel and base initramfs mount its root= and
+    // start its init, or its shell when it has none.
+    name: "unkernel, for an OS without a kernel",
+    async take({ kernel, cmdline }, host) {
+      if (ascii(kernel, 0, ROOTFS.length) !== ROOTFS) return;
+      const rd = concat(bundledBoot(host.kernel).initrd, ROOTFS_INIT);
+      return (opts) => createKernel({ ...opts, kernel: host.kernel, initrd: rd, cmdline: `${cmdline} console=hvc0 rdinit=/rootfs-init` });
+    },
+  },
 ];
+
+/** What pull writes as the kernel of an OS that has none. */
+export const ROOTFS = "psboot rootfs\n";
+const ROOTFS_INIT = newc([["rootfs-init", 0o100755, new TextEncoder().encode(`#!/bin/busybox sh
+export PATH=/bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+for a in $(cat /proc/cmdline); do case $a in root=*) root=\${a#root=} ;; init=*) init=\${a#init=} ;; esac; done
+mkdir /r
+mount -o rw "$root" /r || { echo "rootfs: cannot mount $root"; exec sh; }
+for i in $init /sbin/init /usr/lib/systemd/systemd /init /bin/sh; do
+    [ -e "/r$i" ] || [ -L "/r$i" ] && break
+    i=
+done
+[ -n "$i" ] || { echo "rootfs: $root has neither an init nor /bin/sh: its root is on /r"; exec sh; }
+[ "$i" = /bin/sh ] && echo "rootfs: $root has no init: a shell"
+for d in dev proc sys; do mkdir -p "/r/$d" && mount --move "/$d" "/r/$d"; done
+exec switch_root /r "$i"
+`)]]);
 
 const ascii = (b, at, n) => new TextDecoder("latin1").decode(b.subarray(at, at + n));
 // The arm64 Image header's magic, plain or gzipped (Image.gz, as Alpine and
