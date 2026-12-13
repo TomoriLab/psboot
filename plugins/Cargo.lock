@@ -143,12 +143,11 @@ dependencies = [
 name = "psboot-bootc"
 version = "0.1.0"
 dependencies = [
- "miniz_oxide",
  "psboot-images",
  "psboot-plugin",
  "psboot-selinux",
+ "psboot-squashfs",
  "rustix",
- "ruzstd",
  "sha2",
 ]
 
@@ -230,6 +229,14 @@ dependencies = [
 [[package]]
 name = "psboot-selinux"
 version = "0.1.0"
+
+[[package]]
+name = "psboot-squashfs"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide",
+ "ruzstd",
+]
 
 [[package]]
 name = "psboot-url"

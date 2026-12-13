@@ -1,0 +1,17 @@
+[package]
+name = "psboot-squashfs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# no_std with alloc, as the bootc plugin is built; std adds std::io::Read sources and zstd's errors as std's.
+[features]
+default = ["std"]
+std = ["ruzstd/std"]
+
+[dependencies]
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
+ruzstd = { version = "0.9.1", default-features = false }

@@ -26,6 +26,18 @@ pub trait Out {
     fn write_at(&mut self, at: u64, b: &[u8]) -> Result<(), String>;
 }
 
+/// An image in memory.
+impl Out for Vec<u8> {
+    fn write_at(&mut self, at: u64, b: &[u8]) -> Result<(), String> {
+        let end = at as usize + b.len();
+        if self.len() < end {
+            self.resize(end, 0);
+        }
+        self[at as usize..end].copy_from_slice(b);
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Meta {
     /// The permission bits, set-id and sticky included.
@@ -626,17 +638,6 @@ fn prefix(k: &str) -> Option<(u16, &str)> {
 mod tests {
     use super::*;
     use std::process::Command;
-
-    impl Out for Vec<u8> {
-        fn write_at(&mut self, at: u64, b: &[u8]) -> Result<(), String> {
-            let end = at as usize + b.len();
-            if self.len() < end {
-                self.resize(end, 0);
-            }
-            self[at as usize..end].copy_from_slice(b);
-            Ok(())
-        }
-    }
 
     fn m(mode: u32) -> Meta {
         Meta { mode, uid: 1000, gid: 1000, mtime: 1_700_000_000, xattrs: vec![] }

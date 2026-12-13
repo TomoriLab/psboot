@@ -10,14 +10,11 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use psboot_plugin::{self as host, Item, Picked, Place};
 use psboot_selinux as selinux;
+use psboot_squashfs::{blob, layer, squashfs};
 
-mod blob;
 mod files;
-mod layer;
 mod login;
-mod lz4;
 mod registry;
-mod squashfs;
 
 /// psboot's live /init, from this plugin's .psb.
 const LIVE: &str = "/usr/lib/psboot/live";
@@ -329,7 +326,7 @@ fn unpack<O: squashfs::Out>(
     if files::digest(at)? != l.digest {
         return Err(format!("{}: the registry sent something else", l.digest));
     }
-    let tar = || blob::Tar::new(&l.media, blob::Blob::new(files::open(at)?));
+    let tar = || blob::Tar::new(&l.media, blob::Blob::new(files::Fd(files::open(at)?)));
     let later = layer::unpack(&mut tar()?, w, gone, kept)?;
     if !later.is_empty() {
         layer::links(&mut tar()?, w, &later, kept)?;
@@ -482,6 +479,9 @@ mod tests {
         let sh = format!("mkdir -p {k}; rmdir {k}; echo k > {k}; tar -cf layer.tar usr");
         assert!(std::process::Command::new("sh").args(["-ec", &sh]).current_dir(&dir).status().unwrap().success());
         let tar = tar.to_str().unwrap();
+        let sum = std::process::Command::new("sha256sum").arg(tar).output().unwrap();
+        let sum = String::from_utf8_lossy(&sum.stdout).split_whitespace().next().unwrap().to_string();
+        assert_eq!(files::digest(tar).unwrap(), format!("sha256:{sum}"));
         let mut l = registry::Layer { digest: files::digest(tar).unwrap(), size: 0, media: "tar".into() };
         let unpacked = |l: &registry::Layer| {
             let (mut w, mut kept) = (squashfs::Writer::new(vec![], 0), Kept::default());
@@ -516,7 +516,7 @@ mod tests {
                 -C l -cf layer.tar .");
         let mut w = squashfs::Writer::new(vec![], 0);
         let mut kept = Kept::default();
-        let open = || blob::Blob::new(files::open(dir.join("layer.tar").to_str().unwrap()).unwrap());
+        let open = || blob::Blob::new(files::Fd(files::open(dir.join("layer.tar").to_str().unwrap()).unwrap()));
         let mut tar = blob::Tar::new("tar", open()).unwrap();
         layer::unpack(&mut tar, &mut w, &mut layer::Gone::default(), &mut kept).unwrap();
         let p = label(&mut w, &kept).unwrap().unwrap();

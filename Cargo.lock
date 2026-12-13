@@ -899,6 +899,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "psboot-squashfs"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "ruzstd",
+]
+
+[[package]]
 name = "psboot-test"
 version = "0.1.0"
 dependencies = [

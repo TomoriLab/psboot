@@ -1,8 +1,9 @@
 //! Files in memory (psboot's root is a tmpfs): the downloads, the image, the initrd.
-use crate::squashfs::Out;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
+use psboot_squashfs::layer::Read;
+use psboot_squashfs::squashfs::Out;
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, Mode, OFlags};
 
@@ -67,6 +68,15 @@ pub fn meminfo(key: &str) -> Option<u64> {
     let t = String::from_utf8(psboot_plugin::read_file("/proc/meminfo", 1 << 16).ok()?).ok()?;
     let l = t.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?;
     Some(l.split_whitespace().next()?.parse::<u64>().ok()? << 10)
+}
+
+/// A file read as a layer is.
+pub struct Fd(pub OwnedFd);
+
+impl Read for Fd {
+    fn read(&mut self, b: &mut [u8]) -> Result<usize, String> {
+        rustix::io::read(&self.0, b).map_err(|e| e.to_string())
+    }
 }
 
 pub struct File(pub OwnedFd);

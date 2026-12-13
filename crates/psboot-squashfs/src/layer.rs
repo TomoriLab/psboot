@@ -450,7 +450,7 @@ fn put<O: Out>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blob::{Blob, Tar};
+    use crate::blob::{Blob, Io, Tar};
     use std::process::Command;
 
     #[derive(Default)]
@@ -655,7 +655,7 @@ mod tests {
             let mut w = Writer::new(vec![], 0);
             let (mut gone, mut kept) = (Gone::default(), Kept::default());
             for f in layers {
-                let open = || Blob::new(crate::files::open(dir.join(f).to_str().unwrap()).unwrap());
+                let open = || Blob::new(Io(std::fs::File::open(dir.join(f)).unwrap()));
                 let later = unpack(&mut Tar::new("tar", open()).unwrap(), &mut w, &mut gone, &mut kept).unwrap();
                 assert_eq!(later.is_empty(), *f == "up.tar");
                 links(&mut Tar::new("tar", open()).unwrap(), &mut w, &later, &mut kept).unwrap();
@@ -673,12 +673,9 @@ mod tests {
         let mut gone = Gone::default();
         let mut kept = Kept::default();
         for (f, media) in [("up.tzst", "application/vnd.oci.image.layer.v1.tar+zstd"), (low, "tar+gzip")] {
-            let open = || Blob::new(crate::files::open(dir.join(f).to_str().unwrap()).unwrap());
+            let open = || Blob::new(Io(std::fs::File::open(dir.join(f)).unwrap()));
             let mut tar = Tar::new(media, open()).unwrap();
             let later = unpack(&mut tar, &mut w, &mut gone, &mut kept).unwrap();
-            let sum = Command::new("sha256sum").arg(dir.join(f)).output().unwrap();
-            let sum = String::from_utf8_lossy(&sum.stdout).split_whitespace().next().unwrap().to_string();
-            assert_eq!(crate::files::digest(dir.join(f).to_str().unwrap()).unwrap(), format!("sha256:{sum}"));
             links(&mut Tar::new(media, open()).unwrap(), &mut w, &later, &mut kept).unwrap();
         }
         assert_eq!(kept.0, ["usr/lib/modules/6.9/vmlinuz=kernel\n"]);

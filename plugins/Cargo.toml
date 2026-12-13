@@ -17,6 +17,7 @@ psboot-efiboot = { path = "efiboot" }
 psboot-bootcfg = { path = "../crates/psboot-bootcfg" }
 psboot-images = { path = "../crates/psboot-images" }
 psboot-selinux = { path = "../crates/psboot-selinux" }
+psboot-squashfs = { path = "../crates/psboot-squashfs", default-features = false }
 psboot-url = { path = "../crates/psboot-url" }
 psboot-net = { path = "../crates/psboot-net", default-features = false }
 

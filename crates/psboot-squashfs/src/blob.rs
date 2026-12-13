@@ -2,31 +2,30 @@
 use crate::layer::Read;
 use alloc::boxed::Box;
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use miniz_oxide::inflate::stream::InflateState;
 use miniz_oxide::{DataFormat, MZFlush, MZStatus};
-use rustix::fd::OwnedFd;
 use ruzstd::decoding::StreamingDecoder;
 
 /// The file, read through a buffer.
-pub struct Blob {
-    fd: OwnedFd,
+pub struct Blob<R> {
+    src: R,
     buf: Vec<u8>,
     at: usize,
     end: usize,
 }
 
-impl Blob {
-    pub fn new(fd: OwnedFd) -> Self {
-        Blob { fd, buf: vec![0; 256 << 10], at: 0, end: 0 }
+impl<R: Read> Blob<R> {
+    pub fn new(src: R) -> Self {
+        Blob { src, buf: vec![0; 256 << 10], at: 0, end: 0 }
     }
 
     /// What is buffered, read in when there is none; empty at the end.
     fn fill(&mut self) -> Result<&[u8], String> {
         if self.at == self.end {
-            let n = rustix::io::read(&self.fd, &mut self.buf).map_err(|e| e.to_string())?;
+            let n = self.src.read(&mut self.buf)?;
             (self.at, self.end) = (0, n);
         }
         Ok(&self.buf[self.at..self.end])
@@ -42,7 +41,7 @@ impl Blob {
             self.buf.copy_within(self.at..self.end, 0);
             (self.end, self.at) = (self.end - self.at, 0);
             while self.end < n {
-                let k = rustix::io::read(&self.fd, &mut self.buf[self.end..]).map_err(|e| e.to_string())?;
+                let k = self.src.read(&mut self.buf[self.end..])?;
                 if k == 0 {
                     break;
                 }
@@ -65,7 +64,7 @@ impl Blob {
     }
 }
 
-impl Read for Blob {
+impl<R: Read> Read for Blob<R> {
     fn read(&mut self, b: &mut [u8]) -> Result<usize, String> {
         let have = self.fill()?;
         let n = have.len().min(b.len());
@@ -75,23 +74,39 @@ impl Read for Blob {
     }
 }
 
-impl ruzstd::io::Read for Blob {
+impl<R: Read> ruzstd::io::Read for Blob<R> {
     fn read(&mut self, b: &mut [u8]) -> Result<usize, ruzstd::io::Error> {
-        Read::read(self, b).map_err(|e| ruzstd::io::Error::new(ruzstd::io::ErrorKind::Other, Box::new(e)))
+        #[cfg(feature = "std")]
+        let e = std::io::Error::other;
+        #[cfg(not(feature = "std"))]
+        let e = |e: String| ruzstd::io::Error::new(ruzstd::io::ErrorKind::Other, Box::new(e));
+        Read::read(self, b).map_err(e)
+    }
+}
+
+/// A std::io::Read source.
+#[cfg(feature = "std")]
+pub struct Io<T>(pub T);
+
+#[cfg(feature = "std")]
+impl<T: std::io::Read> Read for Io<T> {
+    fn read(&mut self, b: &mut [u8]) -> Result<usize, String> {
+        use alloc::string::ToString;
+        self.0.read(b).map_err(|e| e.to_string())
     }
 }
 
 /// A layer's tar from its blob.
-pub enum Tar {
-    Plain(Blob),
-    Gzip(Box<InflateState>, Blob, bool),
+pub enum Tar<R: Read> {
+    Plain(Blob<R>),
+    Gzip(Box<InflateState>, Blob<R>, bool),
     /// The frame being read, or the blob between frames.
-    Zstd(Option<Box<StreamingDecoder<Blob, ruzstd::decoding::FrameDecoder>>>, Option<Blob>),
+    Zstd(Option<Box<StreamingDecoder<Blob<R>, ruzstd::decoding::FrameDecoder>>>, Option<Blob<R>>),
 }
 
-impl Tar {
+impl<R: Read> Tar<R> {
     /// By the layer's media type.
-    pub fn new(media: &str, mut b: Blob) -> Result<Tar, String> {
+    pub fn new(media: &str, mut b: Blob<R>) -> Result<Tar<R>, String> {
         if media.ends_with("gzip") {
             gzip_header(&mut b)?;
             Ok(Tar::Gzip(InflateState::new_boxed(DataFormat::Raw), b, false))
@@ -105,14 +120,14 @@ impl Tar {
     }
 }
 
-fn byte(b: &mut Blob) -> Result<u8, String> {
+fn byte<R: Read>(b: &mut Blob<R>) -> Result<u8, String> {
     let x = *b.fill()?.first().ok_or("the layer ends early")?;
     b.consume(1);
     Ok(x)
 }
 
 /// Skips gzip's header (RFC 1952).
-fn gzip_header(b: &mut Blob) -> Result<(), String> {
+fn gzip_header<R: Read>(b: &mut Blob<R>) -> Result<(), String> {
     let mut h = [0u8; 10];
     for x in &mut h {
         *x = byte(b)?;
@@ -139,7 +154,7 @@ fn gzip_header(b: &mut Blob) -> Result<(), String> {
     Ok(())
 }
 
-impl Read for Tar {
+impl<R: Read> Read for Tar<R> {
     fn read(&mut self, out: &mut [u8]) -> Result<usize, String> {
         match self {
             Tar::Plain(b) => b.read(out),
