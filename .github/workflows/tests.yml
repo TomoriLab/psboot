@@ -172,8 +172,9 @@ jobs:
           image="$(apt-cache depends linux-image-generic | awk '/Depends: linux-image-[0-9]/ {print $2}')"
           mkdir -p work/debs work/kernel && cd work/debs
           sh ../../.github/apt.sh download "$image" "${image/image/modules}"
-          # Wi-Fi's modules and mac80211_hwsim, where the release still has them apart.
-          sh ../../.github/apt.sh download "${image/image/modules-extra}" 2>/dev/null || true
+          # Wi-Fi's modules and mac80211_hwsim, where the release still has them apart: a package apt knows of.
+          extra="${image/image/modules-extra}"
+          if apt-cache show "$extra" > /dev/null 2>&1; then sh ../../.github/apt.sh download "$extra"; fi
           for d in *.deb; do dpkg-deb -x "$d" ../kernel; done
           sudo chmod -R a+r ../kernel/boot
           [ -w /dev/kvm ] || sudo chmod 666 /dev/kvm
