@@ -37,8 +37,9 @@ pub enum Choice {
     Back,
     /// An entry's options, to change before it boots.
     Edit(usize),
-    /// [`Menu::news`] said so: what was picked then, and the seconds left of the countdown.
-    News(usize, Option<u64>),
+    /// [`Menu::news`] said so: what was picked then, the seconds left of the countdown, and whether there was
+    /// input, which stops a countdown.
+    News(usize, Option<u64>, bool),
     /// [`Menu::hot`] ended the menu, with that picked.
     Hot(Hot, usize),
 }
@@ -103,13 +104,15 @@ pub fn choose(menu: Menu) -> Choice {
     let mut inputs = Inputs::new(serial().then(Term::open).flatten());
     inputs.scan();
     out.pad(inputs.pad());
-    let (start, mut sel, mut counting) = (Instant::now(), default, secs.is_some());
+    // Input stops the countdown.
+    let (start, mut sel, mut touched) = (Instant::now(), default, false);
     let (mut shown, mut beeped) = (None, None);
     // What the picture has: drawn again only when that changes, a big screen taking a while.
     let mut drawn = None;
     // What a typed key said, until the next key.
     let (mut note, mut shift) = (None::<String>, false);
     let choice = loop {
+        let counting = secs.is_some() && !touched;
         let left = counting.then(|| secs.unwrap_or(0).saturating_sub(start.elapsed().as_secs()));
         if left == Some(0) {
             break if sel < n { Choice::Waited(sel) } else { pick(sel) };
@@ -120,7 +123,7 @@ pub fn choose(menu: Menu) -> Choice {
         let now = (sel, left, start.elapsed().as_secs());
         if shown != Some(now) {
             if news() {
-                break Choice::News(sel, left);
+                break Choice::News(sel, left, touched);
             }
             items.truncate(n);
             items.extend(tools().into_iter().map(|t| Item { tool: true, ..t }));
@@ -144,7 +147,7 @@ pub fn choose(menu: Menu) -> Choice {
         }
         // A pad that just connected counts as input.
         if inputs.scan() {
-            counting = false;
+            touched = true;
         }
         if out.pad(inputs.pad()) {
             shown = None;
@@ -152,7 +155,7 @@ pub fn choose(menu: Menu) -> Choice {
         let mut picked = None;
         let (events, acts) = inputs.events(Duration::from_millis(if even { 33 } else { 100 }), &mut cur);
         if !acts.is_empty() {
-            counting = false;
+            touched = true;
             // Pointing picks the entry under the cursor, clicking boots it.
             match out.hit(&cur) {
                 Some(i) if acts.iter().any(|a| matches!(a, Act::Click)) => picked = Some(pick(i)),
@@ -175,7 +178,7 @@ pub fn choose(menu: Menu) -> Choice {
         }
         keys.extend(inputs.term().into_iter().map(|k| (term_key(k), term_hot(k), false)));
         for (k, h, held) in keys {
-            counting = false;
+            touched = true;
             if !held {
                 beeped = None;
             }
@@ -218,6 +221,17 @@ pub fn choose(menu: Menu) -> Choice {
         quiet(false);
     }
     choice
+}
+
+/// The screen a menu kept when it went for news, when no menu takes it again: given up as a menu gives it up
+/// for the entry picked, to the log over the boot logo or else the console.
+pub fn let_go() {
+    if let Some(mut out) = crate::out::kept()
+        && !out.handed()
+    {
+        out.done();
+        quiet(false);
+    }
 }
 
 /// The one corner icon of a list of what was found: look again.

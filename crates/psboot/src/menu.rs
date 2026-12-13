@@ -246,7 +246,7 @@ fn opened(p: &dyn Plugin, m: &Submenu, roots: &[Root], secs: Option<u64>) -> Pic
         ..Default::default()
     }) {
         ui::Choice::Hot(h, i) => ended(h, Resume { picked: Some(i), secs: None, menu: Some(m.id) }, &at),
-        ui::Choice::News(_, left) => {
+        ui::Choice::News(_, left, _) => {
             Pick::More(late.into_inner(), Resume { picked: None, secs: left, menu: Some(m.id) })
         }
         ui::Choice::Waited(i) if i < at.len() => waited(at.get(i)),
@@ -345,7 +345,7 @@ fn in_menu(choice: ui::Choice, roots: &[Root], at: &[At], more: &[Found], late: 
     let entries = at.len();
     match choice {
         ui::Choice::Hot(h, i) => ended(h, Resume { picked: Some(i), secs: None, menu: None }, at),
-        ui::Choice::News(i, left) => {
+        ui::Choice::News(i, left, _) => {
             Pick::More(late, Resume { picked: (i < entries).then_some(i), secs: left, menu: None })
         }
         // The icons of a second ago.
