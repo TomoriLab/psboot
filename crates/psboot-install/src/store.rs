@@ -389,10 +389,23 @@ fn destination(to: &str) -> Res<(Mount, FileSystem)> {
 
 /// `store IMAGE --to DRIVE [--live]`: IMAGE and the runtime the catalog names, by their digests, into the image store
 /// on DRIVE, with the catalog; with `live`, the image's live files beside it (crate::live), for psboot to try it.
+/// Without the catalog, the one stored beside IMAGE there: its live files are made without the network. A loader's
+/// menu stops it as it stops `auto` (crate::auto::CANCEL): before the next piece is read, what is half made not
+/// offered.
 pub fn command(image: &str, to: &str, url: Option<&str>, live: bool) -> Res {
     let (m, fs) = destination(to)?;
     log(&format!("storing {image} in the image store on {} ({fs:?}, {})", m.dev, m.dir.display()));
-    let catalog = catalog(url)?;
+    watch_cancel();
+    let catalog = match catalog(url) {
+        Ok(c) => c,
+        Err(e) => match stored_catalog(&m.dir, image) {
+            Some(c) => {
+                log(&format!("{e}; the catalog stored beside {image} is read instead"));
+                c
+            }
+            None => return Err(e),
+        },
+    };
     let layout = psboot_registry::store::store(&m.dir, names().list, fs, free(&m.dir), &catalog, image)?;
     if live {
         let r = live_files(&layout, &catalog, image, fs, free(&m.dir));
@@ -403,6 +416,26 @@ pub fn command(image: &str, to: &str, url: Option<&str>, live: bool) -> Res {
     unsafe { libc::sync() };
     log(&format!("done: {} take {image} from {}", names().store_users, m.dev));
     Ok(())
+}
+
+/// The catalog stored beside the layout that is `image`'s in the store at `top`.
+fn stored_catalog(top: &Path, image: &str) -> Option<Vec<u8>> {
+    let have = st::layouts(&top.join(DIR));
+    let (found, _) = st::image_of(&have, names().list, image);
+    found?.0.catalog.clone()
+}
+
+/// psboot_registry's CANCEL once the menu asks, by crate::auto::CANCEL; an earlier ask is forgotten.
+fn watch_cancel() {
+    const POLL: std::time::Duration = std::time::Duration::from_millis(200);
+    let _ = fs::remove_file(crate::auto::CANCEL);
+    std::thread::spawn(|| {
+        while !Path::new(crate::auto::CANCEL).exists() {
+            std::thread::sleep(POLL);
+        }
+        log("cancelled; stopping before the next piece is read");
+        psboot_registry::CANCEL.store(true, Ordering::Relaxed);
+    });
 }
 
 /// The live files of the image `layout` holds, which `catalog` stored as `image`.
