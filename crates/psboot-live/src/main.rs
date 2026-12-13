@@ -1,7 +1,9 @@
 //! /init of a live initrd, the bootc plugin's or psboot's "Try Linux…": loads its modules, mounts the image under an
 //! overlay in memory, loads the image's SELinux policy, sets up the logins psboot was asked for (labelled), and starts
 //! the image's init. The image is /root.squashfs in the initrd (the plugin's, in memory), or squashfs files on a
-//! drive that /drive names (psboot_images::live::Drive): its file system mounted read-only, the files stacked.
+//! drive that /drive names (psboot_images::live::Drive): its file system mounted read-only, the files stacked. On
+//! psboot's own kernel (the plugin's image with none, unpacked over psboot's initramfs) the image gets that kernel's
+//! modules and psboot's firmware; an image with no init starts its shell.
 use psboot_core::disk;
 use psboot_images::live;
 use psboot_selinux::{Kind, Labels};
@@ -236,6 +238,25 @@ fn upper(dir: &Path, at: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// What `from` has that `to` has not, copied there.
+fn missing(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for e in fs::read_dir(from)?.flatten() {
+        let (from, to) = (e.path(), to.join(e.file_name()));
+        let t = e.file_type()?;
+        if t.is_dir() {
+            missing(&from, &to)?;
+        } else if fs::symlink_metadata(&to).is_err() {
+            if t.is_symlink() {
+                std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+            } else {
+                fs::copy(&from, &to)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// How long a drive has to come.
 const DRIVE_WAIT: Duration = Duration::from_secs(60);
 
@@ -272,14 +293,27 @@ fn drive(t: &str) -> io::Result<String> {
 }
 
 fn run() -> io::Result<std::convert::Infallible> {
-    mount("devtmpfs", "/dev", "devtmpfs", 0, None)?;
-    mount("proc", "/proc", "proc", 0, None)?;
-    mount("sysfs", "/sys", "sysfs", 0, None)?;
+    // Busy: psboot started it on its own kernel and kept these.
+    for (what, at) in [("devtmpfs", "/dev"), ("proc", "/proc"), ("sysfs", "/sys")] {
+        match mount(what, at, what, 0, None) {
+            Err(e) if e.kind() != io::ErrorKind::ResourceBusy => return Err(e),
+            _ => {}
+        }
+    }
     for m in fs::read_to_string(format!("/{}", live::ORDER)).unwrap_or_default().lines().filter(|m| !m.is_empty()) {
         // The image may boot without it (a driver for hardware that is not there).
         if let Err(e) = load(&Path::new("/").join(live::MODULES_DIR).join(m)) {
             eprintln!("psboot-live: {e}");
         }
+    }
+    // On psboot's own kernel (an image with none) psboot's initramfs is the root here: its modules, and modprobe.
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim().to_string();
+    let own = Path::new("/lib/modules").join(&release);
+    let own = own.join("modules.dep").exists().then_some(own);
+    if own.is_some() {
+        let mut modprobe = std::process::Command::new("modprobe");
+        modprobe.args(["-q", "-a", "loop", "squashfs", "overlay"]).env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
+        let _ = modprobe.status();
     }
     let lower = match fs::read_to_string(format!("/{}", live::DRIVE)) {
         Ok(t) => drive(&t)?,
@@ -295,6 +329,16 @@ fn run() -> io::Result<std::convert::Infallible> {
     fs::create_dir_all("/rw/work")?;
     let options = format!("lowerdir={lower},upperdir=/rw/upper,workdir=/rw/work");
     mount("overlay", "/sysroot", "overlay", 0, Some(&options))?;
+    // The image gets the modules of the kernel it runs on, and psboot's firmware, where it has its own of neither.
+    if let Some(own) = &own {
+        let to = Path::new("/sysroot/lib/modules").join(&release);
+        let firmware = (Path::new("/lib/firmware"), Path::new("/sysroot/lib/firmware"));
+        for (from, to) in [(own.as_path(), to.as_path()), firmware].into_iter().filter(|(f, _)| f.exists()) {
+            if let Err(e) = missing(from, to) {
+                eprintln!("psboot-live: {}: {e}", to.display());
+            }
+        }
+    }
     // Read before it is out of reach, and gone from memory.
     let asked = fs::read_to_string("/login").unwrap_or_default();
     let _ = fs::remove_file("/login");
@@ -326,11 +370,13 @@ fn run() -> io::Result<std::convert::Infallible> {
     label(&made);
     let init = match wanted {
         Some(i) => i,
-        None => ["/sbin/init", "/usr/lib/systemd/systemd"]
-            .into_iter()
-            .find(|i| Path::new(i).exists())
-            .ok_or_else(|| io::Error::other("no /sbin/init in the image"))?
-            .to_string(),
+        None => {
+            let init = ["/sbin/init", "/usr/lib/systemd/systemd", "/init"].into_iter().find(|i| Path::new(i).exists());
+            if init.is_none() {
+                eprintln!("psboot-live: no init in the image: its shell");
+            }
+            init.unwrap_or("/bin/sh").to_string()
+        }
     };
     let e = std::process::Command::new(&init).arg0(&init).args(std::env::args_os().skip(1)).exec();
     Err(io::Error::new(e.kind(), format!("{init}: {e}")))

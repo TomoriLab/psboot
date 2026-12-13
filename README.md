@@ -161,7 +161,8 @@ code (`crates/psboot-plugin`); under Secure Boot firmware, keymaps, programs and
 - `https`: `https://` URLs, checked against Mozilla's roots and `/etc/psboot/certs/*.pem`
 - `files`: a file browser that boots a kernel, UKI, BLS entry file or ISO image
 - `bootc`: a bootc container image from its registry, run in memory, its files labelled from its own SELinux policy
-  (permissive by default; enforcing when picked)
+  (permissive by default; enforcing when picked); any other container image (no kernel of its own) runs on psboot's
+  kernel, without kexec, with psboot's modules and firmware, its init or else its shell
 - `windows`: Windows, WIMs, VHDs and installer ISOs, started by the firmware after a restart (real UEFI only);
   Windows by the boot option it made for itself where there is one (systemd-boot's `reboot-for-bitlocker`)
 - `apple` (arm64): macOS and the other systems in an Apple Silicon Mac's boot picker, started by iBoot after a

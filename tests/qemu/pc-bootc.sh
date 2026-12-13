@@ -1,6 +1,6 @@
 # A PC, a board and the network by psboot-build's files, a bootc image from a registry and from a drive; bootc's
 # composefs disk.
-if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu, pxe, https, bootc, live, live-split" PSBOOT_OUT; then
+if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu, pxe, https, bootc, bootc-own, live, live-split" PSBOOT_OUT; then
     MINIMAL=psboot-$ARCH-minimal
     [ -e "$PSBOOT_OUT/$MINIMAL.initrd" ] || MINIMAL=psboot-$ARCH
     pc_disk
@@ -95,7 +95,7 @@ if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu,
             { echo "https: no entries"; grep -a "psboot: \(plugin\|network\|https\)" "$OUT/https.log"; exit 1; }
     fi
     # A bootc image from a registry, run in memory: Advanced, Container image, its name, its kernel arguments.
-    if [ -e "$PSBOOT_OUT/psboot-$ARCH-bootc.psb" ] || skipped "bootc, live, live-split" "no psboot-$ARCH-bootc.psb in PSBOOT_OUT"; then
+    if [ -e "$PSBOOT_OUT/psboot-$ARCH-bootc.psb" ] || skipped "bootc, bootc-own, live, live-split" "no psboot-$ARCH-bootc.psb in PSBOOT_OUT"; then
         # Advanced, Network (no entries), Container image, then a user with a password and SELinux as the image has it.
         registry "$W/registry"
         "$BUSYBOX" httpd -f -p 127.0.0.1:8089 -h "$W/registry" &
@@ -108,6 +108,13 @@ if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu,
             "PSBOOT-QEMU-BOOTC overlay -gone-opaque-new-rw-user psboot-test=bootc console=$CON" \
             "psboot.dir=LABEL=pcroot:psboot"
         ! told bootc "PSBOOT-QEMU-BOOTC .*enforcing=" || { echo "bootc: enforcing= for an image without SELinux"; exit 1; }
+        # The same with no kernel: on psboot's own, no kexec, no SELinux or kernel arguments asked; its modules.
+        SERIAL_KEYS="${SERIAL_KEYS%%http:*}http://10.0.2.2:8089/plain:latest\r|psboot: Log in|\x1b[B\r|User name?|psboot\r|"
+        SERIAL_KEYS+="Password for psboot?|psboot 42\r|again?|psboot 42\r"
+        NET=http://10.0.2.2:8089/none FW=board run bootc-own "PSBOOT-QEMU-KERNEL [^ ]*-psboot [1-9]" "psboot.dir=LABEL=pcroot:psboot"
+        for w in "psboot: booting .*plain:latest on psboot's kernel" "PSBOOT-QEMU-BOOTC overlay -gone-opaque-new-rw-user "; do
+            told bootc-own "$w" || { echo "bootc-own: no '$w'"; grep -aE "PSBOOT-QEMU|psboot-live|psboot: (booting|Cannot)" "$OUT/bootc-own.log"; exit 1; }
+        done
         unset SERIAL_KEYS
         # The same image stored on a drive with live files, tried: Advanced, "Try Linux…", the image. Its root is
         # the overlay over the squashfs files on the drive's FAT, through loop devices; the kernel read through them

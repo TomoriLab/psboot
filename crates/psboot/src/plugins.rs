@@ -618,6 +618,9 @@ fn boot(title: String, kernel: &str, initrd: &str, cmdline: &str, root: &str) ->
     if !crate::policy().typed_boot {
         return crate::typed::REFUSED.into();
     }
+    if kernel == abi::RUNNING {
+        return crate::switch(&title, Path::new(initrd));
+    }
     let given = match own_or(kernel) {
         Ok(g) => g,
         Err(e) => return e,

@@ -1,5 +1,6 @@
 //! A psboot plugin: a bootc (OCI) image pulled into memory as one squashfs and booted with its own kernel under
-//! psboot's live /init, in a tmpfs overlay; nothing is written to a disk.
+//! psboot's live /init, in a tmpfs overlay; nothing is written to a disk. An image with no kernel (any other
+//! container image) boots on psboot's, without kexec.
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 use alloc::collections::BTreeMap;
@@ -55,7 +56,7 @@ impl host::Plugin for Bootc {
         if place != Place::Network {
             return vec![];
         }
-        let sub = "A bootc image from its registry, run in memory".into();
+        let sub = "A container image from its registry, run in memory".into();
         vec![Item { id: "bootc".into(), title: "Container image…".into(), sub, icon: "net".into(), off: false }]
     }
 
@@ -284,7 +285,7 @@ fn build(
         unpack(&at, l, &mut w, &mut gone, &mut kept)?;
         files::remove(&at);
     }
-    let kver = kept.kver().ok_or("no kernel in /usr/lib/modules")?;
+    let kver = kept.kver();
     if kept.files.contains_key("etc/selinux/config") {
         host::busy(&format!("{r}: labelling its files for SELinux"));
     }
@@ -307,10 +308,10 @@ fn build(
     add(&mut out, "init", 0o100755, &host::read_file(LIVE, 16 << 20)?)?;
     add(&mut out, "lib", 0o40755, &[])?;
     add(&mut out, "lib/modules", 0o40755, &[])?;
-    let modules = kept.modules(&kver);
+    let modules = kver.as_deref().map_or(vec![], |k| kept.modules(k));
     for m in &modules {
-        let data =
-            kept.files.get(&format!("usr/lib/modules/{kver}/{m}")).ok_or_else(|| format!("{m}: not in the image"))?;
+        let data = kept.files.get(&format!("usr/lib/modules/{}/{m}", kver.as_deref().unwrap_or_default()));
+        let data = data.ok_or_else(|| format!("{m}: not in the image"))?;
         let name = m.rsplit('/').next().unwrap_or(m);
         add(&mut out, &format!("lib/modules/{name}"), 0o100644, data)?;
     }
@@ -320,6 +321,8 @@ fn build(
         add(&mut out, "login", 0o100600, login.as_bytes())?;
     }
     add(&mut out, "TRAILER!!!", 0, &[])?;
+    // No kernel of its own: psboot's, whose modules the live /init gives it. Its arguments are psboot's.
+    let Some(kver) = kver else { return Ok(Some((host::RUNNING.into(), initrd, String::new()))) };
     let kernel = files::tmp("vmlinuz");
     files::write(&kernel, &kept.files[&format!("usr/lib/modules/{kver}/vmlinuz")])?;
     let Some(mode) = login::selinux(&policy) else { return Ok(None) };

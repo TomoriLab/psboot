@@ -191,6 +191,8 @@ grep -q "^psboot:x:1000:1000::/home/psboot:/bin/sh$" /etc/passwd && grep -q "^wh
 l="$(grep " / " /proc/mounts | grep -o "lowerdir=[^,]*")"
 echo "PSBOOT-QEMU-LIVE $l $(md5sum /usr/lib/modules/*/vmlinuz | cut -c1-32) $(cat /sys/block/loop*/loop/backing_file 2>/dev/null | tr "\n" " ")"
 echo "PSBOOT-QEMU-BOOTC $(grep " / " /proc/mounts | cut -d" " -f3) $w $(cat /proc/cmdline)"
+# The modules of the kernel it runs on: the image's, or psboot's for one with none.
+echo "PSBOOT-QEMU-KERNEL $(uname -r) $(grep -c . "/lib/modules/$(uname -r)/modules.dep")"
 sleep 1
 poweroff -f
 INIT
@@ -213,6 +215,14 @@ INIT
     mv "$r/blobs/$(echo "$d" | grep -o "sha256:[0-9a-f]*")" "$r/manifests/"
     echo "{\"schemaVersion\": 2, \"mediaType\": \"application/vnd.oci.image.index.v1+json\", \"manifests\": [$d]}" \
         > "$r/manifests/latest"
+    # plain: the same with no kernel and no index.
+    r="$1/v2/plain"
+    mkdir -p "$r/manifests" "$r/blobs"
+    rm -rf "$i/p" && cp -a "$i/1" "$i/p" && rm -r "$i/p/usr/lib/modules"
+    tar -C "$i/p" --owner=0 --group=0 --format=gnu -cf - . | gzip -n > "$W/plain1"
+    l=("$(blob "$W/plain1" application/vnd.oci.image.layer.v1.tar+gzip)" "$(blob "$W/layer2" application/vnd.oci.image.layer.v1.tar+zstd)")
+    d="$(blob "$W/config" application/vnd.oci.image.config.v1+json)"
+    echo "{\"schemaVersion\": 2, \"mediaType\": \"$m\", \"config\": $d, \"layers\": [${l[0]}, ${l[1]}]}" > "$r/manifests/latest"
 }
 
 # The test image from registry's files served at <registry>, stored as psboot-install's store --live stores it, on

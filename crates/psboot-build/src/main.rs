@@ -718,8 +718,15 @@ locked() {
         grep -qE '(^| )lockdown=(integrity|confidentiality)( |$)' /proc/cmdline
     fi
 }
+# What psboot started, which its plugins stop.
+stopped() {
+    for h in /usr/lib/psboot/exit/*; do [ -f "$h" ] && sh "$h"; done
+}
+# psboot exits 3 once it put another /init here (an image with no kernel, on psboot's): it runs in this one's place.
+export PSBOOT_SWITCH=3
 while :; do
     psboot
+    [ $? != 3 ] || { stopped; exec /init; }
     if locked; then
         echo "psboot: Secure Boot: no shell; the menu again in 5 s"
         sleep 5
@@ -727,8 +734,7 @@ while :; do
         echo "psboot: dropping to a shell; exit goes back to the menu"
         shell
     fi
-    # What psboot started, which its plugins stop.
-    for h in /usr/lib/psboot/exit/*; do [ -f "$h" ] && sh "$h"; done
+    stopped
 done
 "#;
 

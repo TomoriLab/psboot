@@ -964,7 +964,12 @@ pub fn uki(path: &str) -> Result<String, String> {
     text(FromPlugin::Uki(path.into()))
 }
 
-/// Asks psboot to boot ([`FromPlugin::Boot`]: `kernel` "" for the running psboot); returns why it did not.
+/// `kernel` for [`boot`]: no kexec; `initrd` (one archive) over the running psboot's initramfs, its /init in
+/// psboot's place on the kernel that runs.
+pub const RUNNING: &str = "-";
+
+/// Asks psboot to boot ([`FromPlugin::Boot`]: `kernel` "" for the running psboot, [`RUNNING`] for its kernel
+/// alone); returns why it did not.
 pub fn boot(title: &str, kernel: &str, initrd: &str, cmdline: &str, root: &str) -> String {
     let b = FromPlugin::Boot {
         title: title.into(),

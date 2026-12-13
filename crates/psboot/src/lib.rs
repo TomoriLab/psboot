@@ -954,6 +954,40 @@ pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -
     failed_boot(format!("kexec failed for {}: {err}", b.file.display()))
 }
 
+/// Boots the archive `initrd` on the kernel that runs, without kexec: its files over psboot's initramfs, then its
+/// /init as the first process, with no mount of psboot's but /dev, /proc and /sys. psboot is that process, or the
+/// one that started psboot said in PSBOOT_SWITCH which exit status has it start /init in its own place (psboot-build's
+/// /init does). Returns why not.
+pub(crate) fn switch(title: &str, initrd: &Path) -> String {
+    let code: Option<i32> = std::env::var("PSBOOT_SWITCH").ok().and_then(|c| c.parse().ok());
+    if std::process::id() != 1 && code.is_none() {
+        return "psboot's kernel runs only what psboot is the first process of, or its /init's PSBOOT_SWITCH".into();
+    }
+    log!("booting {title} on psboot's kernel");
+    late_key();
+    if let Err(e) = psboot_core::cpio::unpack_file(initrd, Path::new("/")) {
+        return format!("{}: {e}", initrd.display());
+    }
+    let _ = fs::remove_file(initrd);
+    stop();
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mut points: Vec<&str> = mounts.lines().filter_map(|l| l.split(' ').nth(4)).collect();
+    let kept =
+        |p: &str| p == "/" || ["/dev", "/proc", "/sys"].iter().any(|k| p == *k || p.starts_with(&format!("{k}/")));
+    points.retain(|p| !kept(p));
+    // Mounts under others first.
+    points.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    for p in points {
+        let _ = std::ffi::CString::new(p).map(|c| unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) });
+    }
+    unsafe { libc::sync() };
+    if let Some(c) = code.filter(|_| std::process::id() != 1) {
+        exit(c);
+    }
+    let e = Command::new("/init").exec();
+    failed_boot(format!("/init: {e}"))
+}
+
 /// The entry did not start, for `why`: back to the menu, or the restart loader.conf's reboot-on-error asks
 /// for, after 5 s as systemd-boot's.
 fn failed_boot(why: String) -> ! {

@@ -37,40 +37,96 @@ pub fn under(root: &Path, name: &str) -> Option<PathBuf> {
 /// already is replaced. Nothing is written through a link the archive made.
 /// Returns the paths written.
 pub fn unpack(entries: &[Entry], root: &Path) -> io::Result<Vec<PathBuf>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let (mut done, mut links) = (vec![], Vec::<PathBuf>::new());
+    let mut links = vec![];
+    let mut done = vec![];
     for e in entries {
-        let Some(p) = under(root, e.name) else { return Err(bad(&format!("{} leaves the root", e.name))) };
-        if links.iter().any(|l| p.starts_with(l)) {
-            return Err(bad(&format!("{} is through a link of the archive", e.name)));
-        }
-        if let Some(d) = p.parent() {
-            fs::create_dir_all(d)?;
-        }
-        match e.mode & 0o170000 {
-            DIR => fs::create_dir_all(&p)?,
-            FILE => {
-                let _ = fs::remove_file(&p);
-                let mut f = fs::File::options()
-                    .write(true)
-                    .create_new(true)
-                    .mode(e.mode & 0o7777)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                    .open(&p)?;
-                f.write_all(e.data)?;
-                f.set_permissions(fs::Permissions::from_mode(e.mode & 0o7777))?;
-            }
-            LINK => {
-                let _ = fs::remove_file(&p);
-                let to = std::str::from_utf8(e.data).map_err(|_| bad("link not UTF-8"))?;
-                symlink(to, &p)?;
-                links.push(p.clone());
-            }
-            _ => continue,
-        }
-        done.push(p);
+        done.extend(put(root, e.name, e.mode, &mut links, e.data, &mut |f| f.write_all(e.data))?);
     }
     Ok(done)
+}
+
+/// [`unpack`] of the archives in the file `from`, each file's data copied from it, not read into memory: an
+/// archive as big as the memory left.
+pub fn unpack_file(from: &Path, root: &Path) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::FileExt;
+    let f = fs::File::open(from)?;
+    let (len, mut at, mut links) = (f.metadata()?.len(), 0, vec![]);
+    while at < len {
+        let mut h = [0u8; 110];
+        f.read_exact_at(&mut h[..1], at)?;
+        // Zeros between archives.
+        if h[0] == 0 {
+            at += 1;
+            continue;
+        }
+        f.read_exact_at(&mut h, at)?;
+        let field = |i: usize| {
+            let hex = std::str::from_utf8(&h[6 + 8 * i..14 + 8 * i]).ok();
+            hex.and_then(|x| u32::from_str_radix(x, 16).ok()).ok_or_else(|| bad("header not hex"))
+        };
+        if !h.starts_with(b"07070") {
+            return Err(bad("not newc"));
+        }
+        let (mode, size, namesize) = (field(1)?, u64::from(field(6)?), field(11)? as usize);
+        let mut name = vec![0; namesize];
+        f.read_exact_at(&mut name, at + 110)?;
+        let name = std::str::from_utf8(&name[..namesize.saturating_sub(1)]).map_err(|_| bad("name not UTF-8"))?;
+        let data = (at + 110 + namesize as u64).next_multiple_of(4);
+        at = (data + size).next_multiple_of(4);
+        if name == "TRAILER!!!" {
+            continue;
+        }
+        // A link's target, the one thing read whole.
+        let mut target = vec![0; if mode & 0o170000 == LINK { size.min(4096) as usize } else { 0 }];
+        f.read_exact_at(&mut target, data)?;
+        let mut src = f.try_clone()?;
+        src.seek(SeekFrom::Start(data))?;
+        put(root, name, mode, &mut links, &target, &mut |out| io::copy(&mut (&mut src).take(size), out).map(drop))?;
+    }
+    Ok(())
+}
+
+/// One entry under `root`, its data written by `write`, a link's target `target`: the path written, if any.
+fn put(
+    root: &Path,
+    name: &str,
+    mode: u32,
+    links: &mut Vec<PathBuf>,
+    target: &[u8],
+    write: &mut dyn FnMut(&mut fs::File) -> io::Result<()>,
+) -> io::Result<Option<PathBuf>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(p) = under(root, name) else { return Err(bad(&format!("{name} leaves the root"))) };
+    if links.iter().any(|l| p.starts_with(l)) {
+        return Err(bad(&format!("{name} is through a link of the archive")));
+    }
+    if let Some(d) = p.parent() {
+        fs::create_dir_all(d)?;
+    }
+    match mode & 0o170000 {
+        DIR => fs::create_dir_all(&p)?,
+        FILE => {
+            // Removed first: it may be a running program's.
+            let _ = fs::remove_file(&p);
+            let mut f = fs::File::options()
+                .write(true)
+                .create_new(true)
+                .mode(mode & 0o7777)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&p)?;
+            write(&mut f)?;
+            f.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
+        }
+        LINK => {
+            let _ = fs::remove_file(&p);
+            let to = std::str::from_utf8(target).map_err(|_| bad("link not UTF-8"))?;
+            symlink(to, &p)?;
+            links.push(p.clone());
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(p))
 }
 
 /// [`unpack`], but through no link at all, the root's own or the archive's: what is written stays where its
@@ -145,6 +201,29 @@ mod tests {
         assert_eq!(fs::read(dir.join("z")).unwrap(), b"1");
         let evil = write([Entry::new("../evil", FILE | 0o644, b"1")]).unwrap();
         assert!(unpack(&read(&evil).unwrap(), &dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two archives in a file, zeros between them, a running program's file replaced, nothing past the root.
+    #[test]
+    fn from_a_file() {
+        let dir = std::env::temp_dir().join(format!("psboot-cpio-file-{}", std::process::id()));
+        let (root, file) = (dir.join("root"), dir.join("initrd"));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("init"), b"old").unwrap();
+        let big = vec![7u8; 3 << 20];
+        let mut c =
+            write([Entry::new("root.squashfs", FILE | 0o600, &big), Entry::new("d", DIR | 0o755, &[])]).unwrap();
+        c.extend([0; 8]);
+        c.extend(write([Entry::new("init", FILE | 0o755, b"new"), Entry::new("sh", LINK | 0o777, b"init")]).unwrap());
+        fs::write(&file, &c).unwrap();
+        unpack_file(&file, &root).unwrap();
+        assert_eq!(fs::read(root.join("root.squashfs")).unwrap(), big);
+        assert_eq!(fs::metadata(root.join("root.squashfs")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(root.join("sh")).unwrap(), b"new");
+        assert!(root.join("d").is_dir());
+        fs::write(&file, write([Entry::new("../evil", FILE | 0o644, b"1")]).unwrap()).unwrap();
+        assert!(unpack_file(&file, &root).is_err() && !dir.join("evil").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
