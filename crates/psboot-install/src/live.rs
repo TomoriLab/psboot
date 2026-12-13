@@ -138,6 +138,12 @@ pub fn description(dir: &Path) -> Option<Description> {
 /// The live files of the image `reference` at `digest`, in the store's layout `dir` on a file system `fs` with
 /// `free` bytes free: made once, its blobs checked first. Live files of another digest there are replaced.
 pub fn make(dir: &Path, reference: &str, digest: &str, fs: FileSystem, free: Option<u64>) -> Res {
+    make_split(dir, reference, digest, free, (fs.max_file(), RESERVE))
+}
+
+/// [`make`] with squashfs files of at most `most.0` bytes, `most.1` of each kept for its tables: the tests split a
+/// small image with it.
+pub fn make_split(dir: &Path, reference: &str, digest: &str, free: Option<u64>, most: (u64, u64)) -> Res {
     let done = dir.join(live::DIR);
     if description(&done).is_some_and(|d| d.digest == digest) {
         log(&format!("{}: live files there already; left as they are", done.display()));
@@ -166,7 +172,7 @@ pub fn make(dir: &Path, reference: &str, digest: &str, fs: FileSystem, free: Opt
         fs::remove_dir_all(&done).map_err(io(&done))?;
     }
     fs::create_dir_all(&part).map_err(io(&part))?;
-    let r = write(dir, &part, &image, reference, digest, fs, free);
+    let r = write(dir, &part, &image, reference, digest, most, free);
     if let Err(e) = r {
         let _ = fs::remove_dir_all(&part);
         return Err(e);
@@ -192,14 +198,14 @@ fn write(
     image: &oci::Image,
     reference: &str,
     digest: &str,
-    fs: FileSystem,
+    most: (u64, u64),
     free: Option<u64>,
 ) -> Res {
     let room = Arc::new(Room { written: AtomicU64::new(0), free, at: Mutex::new(Instant::now()) });
     let first = Out::create(part.join(live::squashfs_name(0)), room.clone())?;
     let at = part.to_path_buf();
     let next = Box::new(move |n: usize| Out::create(at.join(live::squashfs_name(n)), room.clone()));
-    let mut w = squashfs::Writer::split(first, next, fs.max_file(), RESERVE);
+    let mut w = squashfs::Writer::split(first, next, most.0, most.1);
     let (mut gone, mut kept) = (layer::Gone::default(), Kept::default());
     let n = image.layers.len();
     for (i, l) in image.layers.iter().enumerate().rev() {
@@ -380,6 +386,25 @@ mod tests {
         let before = fs::metadata(live.join("root.0.squashfs")).unwrap().modified().unwrap();
         make(&l, image, &digest, FileSystem::Fat, None).unwrap();
         assert_eq!(fs::metadata(live.join("root.0.squashfs")).unwrap().modified().unwrap(), before);
+        // Split small, as the tests' QEMU run has it: every directory in every file, each other file in one.
+        fs::remove_dir_all(&live).unwrap();
+        make_split(&l, image, &digest, None, (64 << 10, (64 << 10) - 266)).unwrap();
+        let d = description(&live).unwrap();
+        assert!(d.squashfs.len() > 1, "{:?}", d.squashfs);
+        let mut seen = vec![];
+        for (n, s) in d.squashfs.iter().enumerate() {
+            let x = t.join(format!("x{n}"));
+            let r = Command::new("unsquashfs").args(["-no-xattrs", "-d"]).arg(&x).arg(live.join(s)).output().unwrap();
+            assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+            assert!(x.join("etc").is_dir() && x.join("usr/lib/modules/6.9.1").is_dir() && x.join("bin").is_dir());
+            for f in ["etc/new", "bin/sh", "usr/lib/modules/6.9.1/vmlinuz", "etc/gone"] {
+                if x.join(f).is_file() {
+                    seen.push(f);
+                }
+            }
+        }
+        seen.sort();
+        assert_eq!(seen, ["bin/sh", "etc/new", "usr/lib/modules/6.9.1/vmlinuz"]);
         // A layer that is not what its digest names: nothing made.
         fs::remove_dir_all(&live).unwrap();
         let blob = fs::read_dir(l.join("blobs/sha256")).unwrap().flatten().find(|e| e.metadata().unwrap().len() > 100);
