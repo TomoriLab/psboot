@@ -1,7 +1,8 @@
-//! The image store: `psboot/images/` at the top of a partition (FAT, exFAT or ext4) of a USB drive, holding a copy
-//! of the catalog as it was when the images were stored and, in directories of any name, OCI image layouts as
-//! `skopeo copy --preserve-digests docker://<image>@<digest> oci:<dir>` writes them. A layout holds an image when its
-//! index.json names that image's manifest digest.
+//! The image store: `psboot/images/` at the top of a partition (FAT, exFAT or ext4) of a USB drive, holding, in
+//! directories of any name, OCI image layouts as `skopeo copy --preserve-digests docker://<image>@<digest> oci:<dir>`
+//! writes them. A layout holds an image when its index.json names that image's manifest digest. Beside its
+//! index.json a layout has the catalog as it was when its image was stored: what names the image by that digest, and
+//! the runtime that installs it. Images stored on different days are each found by their own.
 use crate::oci::{self, CONFIG, Descriptor, MANIFEST, Manifest, REF_NAME};
 use alloc::format;
 use alloc::string::String;
@@ -9,7 +10,8 @@ use alloc::vec::Vec;
 use psboot_json::{Json, quote};
 
 pub const DIR: &str = "psboot/images";
-pub const CATALOG: &str = "psboot/images/catalog.json";
+/// In a layout's directory: the catalog its image was stored by.
+pub const CATALOG: &str = "catalog.json";
 /// A layout's files besides its blobs.
 pub const OCI_LAYOUT: &str = "oci-layout";
 pub const INDEX_JSON: &str = "index.json";
@@ -90,8 +92,9 @@ pub struct Blob {
     pub path: String,
 }
 
-/// How an image manifest goes into a layout of its own: the blobs, written first (the manifest's own last), then
-/// [`LAYOUT_VERSION`] to [`OCI_LAYOUT`] and `index_json` to [`INDEX_JSON`], so that a layout cut short holds nothing.
+/// How an image manifest goes into a layout of its own: the blobs, written first (the manifest's own last), then the
+/// catalog to [`CATALOG`], [`LAYOUT_VERSION`] to [`OCI_LAYOUT`] and `index_json` to [`INDEX_JSON`], so that a layout
+/// cut short holds nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     pub digest: String,
