@@ -1,8 +1,8 @@
 //! What a root without Boot Loader Specification entries boots: the Linux entries of its GRUB configuration,
 //! else the kernels in its /boot that have an initrd beside them.
-use super::version::vercmp;
 use super::{Entry, NAME, Root, file_id, first};
 use psboot_bootcfg::grub;
+use psboot_formats::bls::vercmp;
 use std::fs;
 use std::path::{Path, PathBuf};
 

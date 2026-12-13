@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 /// UAPI version order, as systemd's strverscmp_improved: `~` sorts first, even before the end, then `-`, `^`
 /// and `.`; digit runs compare as numbers and beat letter runs; other characters only separate.
-pub(super) fn vercmp(a: &str, b: &str) -> Ordering {
+pub fn vercmp(a: &str, b: &str) -> Ordering {
     fn valid(c: &u8) -> bool {
         c.is_ascii_alphanumeric() || b"~-^.".contains(c)
     }

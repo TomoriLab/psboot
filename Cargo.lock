@@ -626,6 +626,7 @@ dependencies = [
  "psboot-blk",
  "psboot-bootcfg",
  "psboot-chain",
+ "psboot-formats",
  "ruzstd",
  "sha1",
  "sha2",
@@ -656,6 +657,10 @@ dependencies = [
  "psboot-blk",
  "psboot-core",
 ]
+
+[[package]]
+name = "psboot-formats"
+version = "0.1.0"
 
 [[package]]
 name = "psboot-json"
