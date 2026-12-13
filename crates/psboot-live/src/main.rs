@@ -239,7 +239,10 @@ fn upper(dir: &Path, at: &str, out: &mut Vec<PathBuf>) {
 /// How long a drive has to come.
 const DRIVE_WAIT: Duration = Duration::from_secs(60);
 
-/// The file system /drive names, once its device is there, mounted read-only on /drive; its squashfs files
+/// Where the drive's file system is mounted: not on /drive, which is the file that names it.
+const DRIVE_AT: &str = "/mnt";
+
+/// The file system /drive names, once its device is there, mounted read-only on [`DRIVE_AT`]; its squashfs files
 /// loop-mounted on /lower/<n>: overlayfs' lowerdir.
 fn drive(t: &str) -> io::Result<String> {
     let d = live::Drive::parse(t).map_err(|e| io::Error::other(format!("/drive: {e}")))?;
@@ -253,11 +256,11 @@ fn drive(t: &str) -> io::Result<String> {
         dev = disk::node(&d.fs);
     }
     let dev = dev.ok_or_else(|| io::Error::other(format!("{}: not there after {} s", d.fs, DRIVE_WAIT.as_secs())))?;
-    fs::create_dir_all("/drive")?;
-    disk::peek_at(&dev, "/drive", false).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dev.display())))?;
+    fs::create_dir_all(DRIVE_AT)?;
+    disk::peek_at(&dev, DRIVE_AT, false).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dev.display())))?;
     let mut lower = vec![];
     for (n, s) in d.squashfs.iter().enumerate() {
-        let file = Path::new("/drive").join(s);
+        let file = Path::new(DRIVE_AT).join(s);
         let (l, open) = disk::loop_device(&file).map_err(|e| io::Error::new(e.kind(), format!("{s}: {e}")))?;
         let at = format!("/lower/{n}");
         mount(&l.display().to_string(), &at, "squashfs", libc::MS_RDONLY, None)?;
@@ -345,6 +348,11 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_mounted_apart() {
+        assert_ne!(Path::new(DRIVE_AT), Path::new("/").join(live::DRIVE));
+    }
 
     #[test]
     fn names_and_hashes() {
