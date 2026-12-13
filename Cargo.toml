@@ -21,6 +21,7 @@ psboot-core = { path = "crates/psboot-core" }
 psboot-dm = { path = "crates/psboot-dm", default-features = false }
 psboot-efi = { path = "crates/psboot-efi" }
 psboot-formats = { path = "crates/psboot-formats" }
+psboot-images = { path = "crates/psboot-images" }
 psboot-net = { path = "crates/psboot-net" }
 psboot-ui = { path = "crates/psboot-ui", default-features = false }
 psboot-json = { path = "crates/psboot-json" }

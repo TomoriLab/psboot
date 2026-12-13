@@ -1,0 +1,20 @@
+[package]
+name = "psboot-registry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# What it depends on builds for psboot-ps5's payload too, which is not for Linux.
+[features]
+# test_hook reads the environment: the tests' stand-ins for a registry (PSBOOT_REGISTRY, PSBOOT_REGISTRY_CA) and
+# paths.
+test-hooks = []
+
+[dependencies]
+psboot-images.workspace = true
+ruzstd = "0.9.1"
+serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
