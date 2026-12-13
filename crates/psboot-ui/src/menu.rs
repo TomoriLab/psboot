@@ -90,11 +90,6 @@ impl Default for Menu<'_> {
     }
 }
 
-thread_local! {
-    /// The menu's screen while it is drawn again with what came.
-    static KEPT: std::cell::RefCell<Option<Out>> = const { std::cell::RefCell::new(None) };
-}
-
 /// Shows the entries until one is picked, or the menu's seconds go by without input.
 pub fn choose(menu: Menu) -> Choice {
     let Menu { title, entries, tools, default, secs, notes, back, news, hot: typed } = menu;
@@ -103,7 +98,7 @@ pub fn choose(menu: Menu) -> Choice {
     let pick = |i: usize| if i < n { Choice::Boot(i) } else { Choice::Tool(i - n) };
     let Some((tty, screen)) = menu_tty() else { return Choice::Boot(default) };
     // The screen the menu had when it went for news: shown again without going back to the console.
-    let mut out = KEPT.with(|k| k.borrow_mut().take()).unwrap_or_else(|| Out::new(tty, screen));
+    let mut out = crate::out::kept().unwrap_or_else(|| Out::new(tty, screen));
     let mut cur = out.cursor();
     let mut inputs = Inputs::new(serial().then(Term::open).flatten());
     inputs.scan();
@@ -215,7 +210,7 @@ pub fn choose(menu: Menu) -> Choice {
     };
     beep::stop();
     if matches!(choice, Choice::News(..)) {
-        KEPT.with(|k| *k.borrow_mut() = Some(out));
+        crate::out::keep(out);
         return choice;
     }
     if !out.handed() {

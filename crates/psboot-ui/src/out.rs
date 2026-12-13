@@ -181,8 +181,26 @@ impl Pic {
     }
 }
 
+thread_local! {
+    /// The menu's screen while the menu is away for news.
+    static KEPT: std::cell::RefCell<Option<Out>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `out` stays the screen's until the next menu or dialog takes it ([`kept`]): no console between, and no
+/// second opening, which KMS would not let draw.
+pub(crate) fn keep(out: Out) {
+    KEPT.with(|k| *k.borrow_mut() = Some(out));
+}
+
+pub(crate) fn kept() -> Option<Out> {
+    KEPT.with(|k| k.borrow_mut().take())
+}
+
 impl Out {
     pub(crate) fn open(tty: File) -> Out {
+        if let Some(out) = kept().filter(|o| o.pic.is_some()) {
+            return out;
+        }
         // The last picture's screen, still showing it: the next is drawn over it.
         if let Some(px) = crate::logo::unpark() {
             crate::logo::stop();
