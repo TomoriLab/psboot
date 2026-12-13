@@ -900,6 +900,23 @@ mod tests {
     }
 
     #[test]
+    fn the_installer_with_its_config() {
+        let all: Vec<Set> = sets().unwrap().into_iter().filter(|s| !s.name.starts_with("base")).collect();
+        let s = all.iter().find(|s| s.name == "install").unwrap();
+        let bins = [
+            ("PSBOOT_INSTALLER", "usr/lib/psboot/psboot-install"),
+            ("PSBOOT_INSTALLER_CONF", "etc/psboot/install.conf"),
+        ];
+        assert_eq!(s.bins, bins.map(|(v, p)| (v.to_string(), p.to_string())));
+        let with = ["install".to_string()];
+        assert!(left_out(&all, &with, &[], &|_| true).is_ok_and(|o| !o.contains("install")));
+        // Without either it makes no plugin; with one alone it is an error.
+        assert!(left_out(&all, &[], &[], &|_| false).unwrap().contains("install"));
+        let e = left_out(&all, &[], &[], &|v| v == "PSBOOT_INSTALLER").err().unwrap();
+        assert_eq!(e, "install: no PSBOOT_INSTALLER_CONF, though its other programs are given");
+    }
+
+    #[test]
     fn one_kernel_or_kver() {
         let dir = scratch().unwrap();
         assert!(only_kernel(&dir).is_err());
