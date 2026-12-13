@@ -1,9 +1,12 @@
 //! "Install Linux…" in the Advanced menu, when the platform's psboot has an installer ([`Installer`], which a
-//! plugin hands over by [`crate::Plugin::installer`]): the image, the drive, the file system and bootc's backend are
-//! chosen here, then the installer installs it in the psboot that is running. With the installer's store command, an
-//! image from the network may be saved instead, in the image store on a USB drive's partition picked here, as "Try
-//! Linux…" saves the images it boots. psboot reads image stores read-only and the catalog into memory; what writes is
-//! the installer, started once the drive's erasing, or what is saved where, is agreed to.
+//! plugin hands over by [`crate::Plugin::installer`], or psboot-install where its build put it and its config in the
+//! initramfs, [`free`]): the image, the drive, the file system and bootc's backend are chosen here, then the
+//! installer installs it in the psboot that is running, erasing the drive, or in a new partition of the size chosen
+//! in its free space. With the installer's store command, an image from the network may be saved instead, in the
+//! image store on a USB drive's partition picked here, as "Try Linux…" saves the images it boots. "Remove Linux…"
+//! deletes a partition psboot-install made. psboot reads image stores read-only and the catalog into memory; what
+//! writes is the installer, started once the drive's erasing, the new partition, what is saved where or what is
+//! deleted is agreed to.
 #![cfg_attr(not(feature = "install"), allow(dead_code, unused_imports))]
 pub(crate) use crate::stores::Layout;
 use crate::stores::{part_node, stores_on};
@@ -55,6 +58,16 @@ pub trait Installer: Sync {
         let _ = (image, dev, live);
         Err("the installer has no store command".into())
     }
+    /// Whether it removes a system it installed in free space ([`Installer::remove`]).
+    fn removes(&self) -> bool {
+        false
+    }
+    /// Starts deleting partition `n` of `drive` (the kernel's name), which it made and named `name`: its log as
+    /// [`Installer::start`]'s.
+    fn remove(&self, drive: &str, n: u32, name: &str) -> Result<Child, String> {
+        let _ = (drive, n, name);
+        Err("the installer removes nothing".into())
+    }
 }
 
 /// A drive an [`Installer`] installs to.
@@ -68,9 +81,12 @@ pub struct Target {
     pub settings: String,
     /// It may be the drive psboot was started from.
     pub running: bool,
+    /// The bytes of free space a new partition takes there, nothing on the drive erased; 0: the drive is erased.
+    pub free: u64,
 }
 
 const ITEM: &str = "Install Linux…";
+const REMOVE_ITEM: &str = "Remove Linux…";
 /// The most the catalog may have.
 #[cfg(feature = "net")]
 const JSON_MAX: u64 = 4 << 20;
@@ -82,10 +98,11 @@ pub struct Install;
 
 pub static INSTALL: Install = Install;
 
-/// The installer of the psboot that is running, if it has one.
+/// The installer of the psboot that is running, if it has one: a plugin's, else psboot-install where the initramfs
+/// has it.
 #[cfg(feature = "install")]
 pub(crate) fn installer() -> Option<&'static dyn Installer> {
-    crate::plugins().iter().find_map(|p| p.installer())
+    crate::plugins().iter().find_map(|p| p.installer()).or_else(free::installer)
 }
 
 #[cfg(not(feature = "install"))]
@@ -103,14 +120,25 @@ impl Plugin for Install {
         if !offered(place, installer().is_some(), policy().typed_boot) {
             return vec![];
         }
-        let look = ui::Look::system("disk", ITEM, ui::accent::SYSTEM);
-        vec![ui::Item { title: ITEM.into(), root: "On a drive of this machine".into(), look, ..Default::default() }]
+        let item = |title: &str, root: &str| {
+            let look = ui::Look::system("disk", title, ui::accent::SYSTEM);
+            ui::Item { title: title.into(), root: root.into(), look, ..Default::default() }
+        };
+        let mut v = vec![item(ITEM, "On a drive of this machine")];
+        if installer().is_some_and(|i| i.removes()) {
+            v.push(item(REMOVE_ITEM, "A system Install Linux… put in free space"));
+        }
+        v
     }
 
-    fn picked(&self, _place: Place, _n: usize) -> Picked {
+    fn picked(&self, _place: Place, n: usize) -> Picked {
         let Some(i) = installer() else { return Picked::Nothing };
-        log!("{ITEM}");
-        match flow(&mut Ui(None), i, &found, net().as_deref()) {
+        log!("{}", if n == 1 { REMOVE_ITEM } else { ITEM });
+        let outcome = match n {
+            1 => remove_flow(&mut Ui(None), i, &found),
+            _ => flow(&mut Ui(None), i, &found, net().as_deref()),
+        };
+        match outcome {
             Outcome::Nothing => Picked::Nothing,
             Outcome::Boot => Picked::Rescan,
             Outcome::Restart => {
@@ -204,13 +232,15 @@ pub(crate) struct Shown<'a> {
 }
 
 /// The installer's targets of `found`'s drives: not the drive psboot was started from unless the installer installs
-/// there, nor one with an image store, which erasing it would lose.
+/// there, nor one with an image store, which erasing it would lose; free space on either is as good as any.
 pub(crate) fn targets<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Shown<'a>> {
     let stores = |d: &str| found.layouts.iter().any(|l| l.drive == d);
     let mut v = vec![];
     for t in i.targets(&found.drives) {
         let Some(drive) = found.drives.iter().find(|d| d.name == t.drive) else { continue };
-        let out = if found.running.contains(&t.drive) && !t.running {
+        let out = if t.free > 0 {
+            None
+        } else if found.running.contains(&t.drive) && !t.running {
             Some("psboot was started from it")
         } else if stores(&t.drive) {
             Some("it has an image store")
@@ -266,7 +296,10 @@ pub(crate) fn about(s: &Shown) -> String {
         ("", false) => "Drive",
         (w, _) => w,
     };
-    let line = format!("{what}, {}: {}", size(s.drive.size), contents(s.drive));
+    let line = match s.target.free {
+        0 => format!("{what}, {}: {}", size(s.drive.size), contents(s.drive)),
+        free => format!("{what}, {}: {} free after {}", size(s.drive.size), size(free), contents(s.drive)),
+    };
     match s.out {
         Some(why) => format!("{line}. Not this one: {why}"),
         None => line,
@@ -451,22 +484,51 @@ fn after_image(
         let lines: Vec<Line> = usable.iter().map(|t| line(model(t.drive), about(t), "disk")).collect();
         let n = s.choose(&format!("Install {} on", image.name), &lines, 0)?;
         let t = usable[n];
+        // In free space: how much of it.
+        let gib = match t.target.free {
+            0 => None,
+            free => match free::how_much(s, free) {
+                Some(g) => g,
+                None => continue,
+            },
+        };
         let Some(fs) = pick(s, "File system", &i.filesystems(), |f| f.name) else { continue };
         let Some(backend) = pick(s, "bootc backend", &i.backends(), |b| b.name()) else { continue };
-        let what = if t.target.what.is_empty() { "drive" } else { t.target.what.as_str() };
-        let erase = format!("Erase the {what} {}, {}", model(t.drive), size(t.drive.size));
-        let gone = match contents(t.drive).as_str() {
-            "blank" => "It is blank.".to_string(),
-            c => format!("All of it goes: {c}."),
+        let (head, confirm) = match t.target.free {
+            0 => {
+                let what = if t.target.what.is_empty() { "drive" } else { t.target.what.as_str() };
+                let erase = format!("Erase the {what} {}, {}", model(t.drive), size(t.drive.size));
+                let gone = match contents(t.drive).as_str() {
+                    "blank" => "It is blank.".to_string(),
+                    c => format!("All of it goes: {c}."),
+                };
+                (
+                    format!("Erase {}?", model(t.drive)),
+                    line(&erase, format!("{gone} Then {} is installed.", image.name), "warning"),
+                )
+            }
+            free => {
+                let new = size(gib.map_or(free, |g| g << 30));
+                let what = format!(
+                    "A new partition of {new} in free space on {}; nothing on it is erased. Then {} is installed.",
+                    model(t.drive),
+                    image.name
+                );
+                (
+                    format!("Install on {}?", model(t.drive)),
+                    line(format!("Install {} in free space", image.name), what, "disk"),
+                )
+            }
         };
-        let confirm = [
-            line("Back", "", "advanced"),
-            line(&erase, format!("{gone} Then {} is installed.", image.name), "warning"),
-        ];
-        if s.choose(&format!("Erase {}?", model(t.drive)), &confirm, 0) != Some(1) {
+        if s.choose(&head, &[line("Back", "", "advanced"), confirm], 0) != Some(1) {
             continue;
         }
-        let text = match settings_text(image, &t.target, fs, backend) {
+        let text = match t.target.free {
+            0 => settings_text(image, &t.target, fs, backend),
+            _ => settings_text(image, &t.target, fs, backend)
+                .and_then(|text| free::settings(text, &free::label(&image.name, &found.drives), gib)),
+        };
+        let text = match text {
             Ok(t) => t,
             Err(e) => {
                 s.tell("Cannot install", &e);
@@ -648,9 +710,10 @@ fn run(s: &mut dyn Screens, i: &dyn Installer, settings: &str, head: &str, net: 
 
 /// What the installer's child does.
 #[derive(Clone, Copy)]
-enum Doing {
+pub(crate) enum Doing {
     Install,
     Store,
+    Remove,
 }
 
 impl Doing {
@@ -658,18 +721,19 @@ impl Doing {
         match self {
             Doing::Install => "install",
             Doing::Store => "download",
+            Doing::Remove => "removal",
         }
     }
 }
 
 /// Shows `child`'s log under `head` until it ends, Cancel stopping it once agreed to; whether it succeeded. A failure
 /// shows the log's last lines.
-fn run_child(s: &mut dyn Screens, i: &dyn Installer, child: Child, head: &str, doing: Doing) -> bool {
+pub(crate) fn run_child(s: &mut dyn Screens, i: &dyn Installer, child: Child, head: &str, doing: Doing) -> bool {
     let noun = doing.noun();
     let log = Arc::new(Log::default());
     let ok = follow(child, log.clone(), noun);
     let note = match doing {
-        Doing::Install => "It stops after the step it is in.",
+        Doing::Install | Doing::Remove => "It stops after the step it is in.",
         Doing::Store => "It stops before it reads on; what it saved so far is not offered.",
     };
     loop {
@@ -825,6 +889,9 @@ impl Screens for Ui {
         ui::confirm(title(), label, note)
     }
 }
+
+mod free;
+use free::remove_flow;
 
 #[cfg(test)]
 mod tests;

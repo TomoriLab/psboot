@@ -30,8 +30,9 @@ handoff = []
 # .psb files from psboot's directory: drivers and firmware, features turned on by etc/psboot/features, and code
 # psboot loads into itself (psboot-plugin).
 plugins = ["dep:psboot-psb", "dep:psboot-plugin"]
-# "Install Linux…" in the Advanced menu, for a platform whose psboot has an installer (psboot::install::Installer):
-# images from image stores and the catalog. Its catalog comes over https:// with the https plugin. With the
+# "Install Linux…" in the Advanced menu, for a platform whose psboot has an installer (psboot::install::Installer), or
+# psboot-install and its config in the initramfs (psboot-build's install set), which installs in free space and has
+# "Remove Linux…": images from image stores and the catalog. Its catalog comes over https:// with the https plugin. With the
 # installer's store command, it and "Try Linux…" save images on a USB drive.
 install = ["dep:psboot-images"]
 # "Try Linux…" in the Advanced menu: an image stored on a drive with live files (psboot-install's store --live), booted

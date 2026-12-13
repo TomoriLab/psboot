@@ -98,6 +98,9 @@ pub(crate) struct StandIn {
     pub stores: bool,
     /// What was stored: (image, partition, with live files).
     pub saved: Mutex<Vec<(String, String, bool)>>,
+    /// psboot-install's targets in free space, and its remove: what was removed (drive, partition, its name).
+    pub free: bool,
+    pub removed: Mutex<Vec<(String, u32, String)>>,
 }
 
 impl StandIn {
@@ -117,6 +120,9 @@ impl Installer for StandIn {
     }
 
     fn targets(&self, drives: &[Drive]) -> Vec<Target> {
+        if self.free {
+            return super::free::targets(drives);
+        }
         let target = |d: &Drive| {
             let what = match (d.name.starts_with("nvme"), d.usb) {
                 (true, _) => "M.2 SSD",
@@ -129,6 +135,7 @@ impl Installer for StandIn {
                 what: what.into(),
                 settings: format!("target={kind}\ndrive={}\ndrive_size={}\n", d.name, d.size),
                 running: d.name == "sda",
+                free: 0,
             })
         };
         drives.iter().filter_map(target).collect()
@@ -153,6 +160,15 @@ impl Installer for StandIn {
 
     fn store(&self, image: &str, dev: &str, live: bool) -> Result<Child, String> {
         self.saved.lock().unwrap().push((image.into(), dev.into(), live));
+        self.child()
+    }
+
+    fn removes(&self) -> bool {
+        self.free
+    }
+
+    fn remove(&self, drive: &str, n: u32, name: &str) -> Result<Child, String> {
+        self.removed.lock().unwrap().push((drive.into(), n, name.into()));
         self.child()
     }
 }
@@ -643,4 +659,160 @@ fn locked_down_none_of_it() {
         assert!(!crate::live::offered(Place::Advanced, false, true));
         assert!(!crate::live::offered(Place::Advanced, true, false));
     }
+}
+
+const MIB: u64 = 1 << 20;
+
+/// A drive with a GPT, 512-byte sectors: (first MiB, MiB after the last, type, GPT name) of each partition.
+fn gpt_drive(name: &str, size: u64, usb: bool, parts: &[(u64, u64, &str, &str)]) -> Drive {
+    let parts = parts
+        .iter()
+        .enumerate()
+        .map(|(i, (from, to, kind, name))| Partition {
+            n: i as u32 + 1,
+            start: from * MIB,
+            size: (to - from) * MIB,
+            kind: kind.to_string(),
+            name: name.to_string(),
+            ..Default::default()
+        })
+        .collect();
+    let usable = (34 * 512, size - 33 * 512);
+    Drive { name: name.into(), size, sector: 512, usb, table: Table::Gpt, usable, parts, ..Default::default() }
+}
+
+/// A Mac's SSD as the Asahi installer leaves it; a PC's disk with 156 GiB free after its partitions; a USB drive
+/// with less than the least offered; a blank one.
+fn free_drives() -> Vec<Drive> {
+    use psboot_blk::free::{APFS, APPLE_ISC, APPLE_RECOVERY};
+    let gib = 1u64 << 30;
+    vec![
+        gpt_drive(
+            "nvme0n1",
+            500 * gib,
+            false,
+            &[
+                (1, 513, APPLE_ISC, "iBootSystemContainer"),
+                (513, 200_000, APFS, "Container"),
+                (200_000, 202_560, APFS, "Container"),
+                (202_560, 203_060, gpt::ESP, "EFI"),
+                (500 * 1024 - 5 * 1024, 500 * 1024 - 1, APPLE_RECOVERY, "RecoveryOSContainer"),
+            ],
+        ),
+        gpt_drive("sda", 256 * gib, false, &[(1, 513, gpt::ESP, "esp"), (513, 100 * 1024, gpt::LINUX_DATA, "home")]),
+        gpt_drive("sdb", 32 * gib, true, &[(1, 22 * 1024, gpt::LINUX_DATA, "data")]),
+        drive("sdc", 64 * gib, true, "", &[]),
+    ]
+}
+
+#[test]
+fn free_space_where_it_can_be_used() {
+    let t = free::targets(&free_drives());
+    let free = (256 * 1024 - 100 * 1024 - 1) * MIB;
+    let settings = "target=free\ndrive=sda\ndrive_size=274877906944\n".to_string();
+    assert_eq!(t, [Target { drive: "sda".into(), what: "Drive".into(), settings, running: true, free }]);
+    assert!(free::room_on(&free_drives()[0]).unwrap_err().starts_with("an Apple Silicon disk"));
+    assert!(free::room_on(&free_drives()[2]).unwrap() < free::MIN);
+    let f = Found { drives: free_drives(), running: vec!["sda".into()], ..Found::default() };
+    let i = StandIn { free: true, ..Default::default() };
+    // psboot was started from it: free space is free all the same.
+    let shown = targets(&f, &i);
+    assert_eq!((shown.len(), shown[0].out), (1, None));
+    assert_eq!(about(&shown[0]), "Drive, 275 GB: 168 GB free after esp, home");
+    let sizes: Vec<(String, String, Option<u64>)> = free::sizes(free);
+    let got: Vec<(&str, &str, Option<u64>)> = sizes.iter().map(|(a, b, g)| (a.as_str(), b.as_str(), *g)).collect();
+    assert_eq!(
+        got,
+        [
+            ("All of it", "168 GB", None),
+            ("Half of it", "83 GB", Some(77)),
+            ("34 GB", "", Some(32)),
+            ("69 GB", "", Some(64)),
+            ("137 GB", "", Some(128))
+        ]
+    );
+    assert_eq!(free::sizes(20 << 30).len(), 1);
+    // Labels: the image's name, another where a partition has it.
+    let mut d = free_drives();
+    assert_eq!(free::label("Bluefin DX", &d), "bluefindx");
+    assert_eq!(free::label("…", &d), "linux");
+    d[1].parts[1].name = "psboot:bluefindx".into();
+    d[1].parts[0].label = "bluefindx-2".into();
+    assert_eq!(free::label("Bluefin DX", &d), "bluefindx-3");
+    assert_eq!(free::label("a-very-long-name", &d), "a-very-long-");
+    d[1].parts[1].name = "psboot:a-very-long-".into();
+    assert_eq!(free::label("a-very-long-name", &d), "a-very-lon-2");
+    assert_eq!(free::settings("image=x\n".into(), "a", Some(64)), Ok("image=x\nlabel=a\nsize_gib=64\n".into()));
+    assert!(free::settings(String::new(), "a b", None).is_err());
+}
+
+#[test]
+fn an_install_in_free_space() {
+    let i = StandIn { script: "echo psboot-install: done".into(), free: true, ..Default::default() };
+    let f = Found { drives: free_drives(), catalog: Some(Ok(catalog_json('b').into_bytes())), ..Found::default() };
+    // bluefin; sda; Esc on the sizes, sda again, 64 GiB; ext4; Back on the confirmation, then sda, all of it, xfs,
+    // install; Boot it.
+    let keys =
+        [Some(1), Some(0), None, Some(0), Some(3), Some(0), Some(0), Some(0), Some(0), Some(2), Some(1), Some(0)];
+    let (o, k) = walk(&keys, &i, f);
+    assert_eq!(o, Outcome::Boot);
+    k.saw(&[
+        "Install bluefin on [0]: sda | Drive, 275 GB: 168 GB free after esp, home",
+        "Size of the new partition [0]: All of it | 168 GB; Half of it | 83 GB; 34 GB | ; 69 GB | ; 137 GB | ",
+        "Install bluefin on [0]",
+        "Size of the new partition",
+        "File system [0]",
+        "Install on sda? [0]: Back | ; Install bluefin in free space | A new partition of 69 GB in free space on sda; \
+         nothing on it is erased. Then bluefin is installed.",
+        "Install on sda? [0]: Back | ; Install bluefin in free space | A new partition of 168 GB in free space on sda",
+        "watch Installing bluefin on sda: psboot-install: done",
+    ]);
+    // Only ostree: no backend to pick.
+    assert!(!k.seen.join("\n").contains("bootc backend"));
+    let started = i.started.lock().unwrap();
+    assert_eq!(
+        started[..],
+        [(
+            format!(
+                "image={O}bluefin:stable\nfilesystem=xfs\nbackend=ostree\ntarget=free\ndrive=sda\n\
+                 drive_size=274877906944\nlabel=bluefin\n"
+            ),
+            Some("eth0".into())
+        )]
+    );
+}
+
+#[test]
+fn removed_from_the_menu() {
+    let i = StandIn { script: "echo psboot-install: deleted".into(), free: true, ..Default::default() };
+    let mut d = free_drives();
+    d[1].parts.push(Partition { n: 3, name: "psboot:fedora".into(), size: 64 << 30, ..Default::default() });
+    d[1].parts.push(Partition { n: 4, name: "psboot:bluefin".into(), label: "blue".into(), ..Default::default() });
+    let look = |drives: Vec<Drive>| looks(vec![Found { drives, ..Found::default() }]);
+    // Back on the confirmation, then deleted.
+    let mut k = Keys::new(&[Some(0), None, Some(0), Some(1)]);
+    assert_eq!(free::remove_flow(&mut k, &i, &look(d.clone())), Outcome::Boot);
+    assert_eq!(*i.removed.lock().unwrap(), [("sda".to_string(), 4, "psboot:bluefin".to_string())]);
+    k.saw(&[
+        "busy Looking for systems",
+        "Remove [0]: blue on sda | Partition 4, 0 MB\n",
+        "Delete blue on sda? [0]: Back | ; Delete partition 4 of sda | psboot:bluefin, 0 MB: all on it goes; nothing \
+         else on the drive changes.",
+        "Remove [0]",
+        "watch Removing blue on sda: psboot-install: deleted",
+    ]);
+    // Only one that is not the table's last: said why; none: said so.
+    d[1].parts.swap(2, 3);
+    d[1].parts[2].n = 3;
+    d[1].parts[3] = Partition { n: 4, name: "theirs".into(), ..Default::default() };
+    let mut k = Keys::default();
+    assert_eq!(free::remove_flow(&mut k, &i, &look(d)), Outcome::Nothing);
+    assert_eq!(
+        k.seen[1],
+        "tell Nothing to remove: blue on sda: partition 4 comes after it in the table; remove that first"
+    );
+    let mut k = Keys::default();
+    free::remove_flow(&mut k, &i, &look(free_drives()));
+    assert_eq!(k.seen[1], "tell Nothing to remove: No partition here was made by Install Linux… in free space.");
+    assert_eq!(i.removed.lock().unwrap().len(), 1);
 }
