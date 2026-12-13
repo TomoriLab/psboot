@@ -1,0 +1,3 @@
+# psboot's live /init alone (crates/psboot-live), where the bootc set puts it: for an initramfs without the bootc
+# plugin, whose "Try Linux…" boots an image stored on a drive. Beside the bootc set it makes no plugin of its own.
+bin PSBOOT_LIVE usr/lib/psboot/live

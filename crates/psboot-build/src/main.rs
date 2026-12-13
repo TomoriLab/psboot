@@ -260,7 +260,7 @@ fn build(psboot: &str, tree: &str, out: &str, cmdline: &str) -> Result {
     if let Some(w) = with.iter().chain(&wanted).find(|w| !features.iter().any(|f| f.name == **w)) {
         return Err(format!("no feature {w}"));
     }
-    let mut left_out = left_out(&features, &with)?;
+    let mut left_out = left_out(&features, &with, &wanted, &|v| !env(v).is_empty())?;
     if !wanted.is_empty() {
         left_out.extend(features.iter().map(|f| &f.name).filter(|f| !with.contains(f) && !wanted.contains(f)).cloned());
     }
@@ -294,17 +294,24 @@ fn build(psboot: &str, tree: &str, out: &str, cmdline: &str) -> Result {
     uki(efi, &kver, &pe, &initrd, cmdline, keys.as_ref(), &out.join(format!("{name}.efi")))
 }
 
-/// The sets none of whose programs are given, which make no plugin. One with only some of them, or in WITH
-/// without them, is an error.
-fn left_out(features: &[Set], with: &[String]) -> Result<BTreeSet<String>> {
+/// The sets that make no plugin: those with a program not `given`, and those whose programs all come with a bigger
+/// set that is made (the live set's with the bootc set's) unless WITH or PLUGINS names them. One with only some of its
+/// programs given, the others no other set's, or in WITH without them all, is an error.
+fn left_out(
+    features: &[Set],
+    with: &[String],
+    wanted: &[String],
+    given: &dyn Fn(&str) -> bool,
+) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
+    let shared = |s: &Set, v: &str| features.iter().any(|t| t.name != s.name && t.bins.iter().any(|b| b.0 == v));
     for s in features {
-        let unset: Vec<&str> = s.bins.iter().map(|(v, _)| v.as_str()).filter(|v| env(v).is_empty()).collect();
+        let unset: Vec<&str> = s.bins.iter().map(|(v, _)| v.as_str()).filter(|v| !given(v)).collect();
         if unset.is_empty() {
             continue;
         }
         let names = unset.join(", ");
-        if unset.len() < s.bins.len() {
+        if s.bins.iter().any(|(v, _)| given(v) && !shared(s, v)) {
             return Err(format!("{}: no {names}, though its other programs are given", s.name));
         }
         if with.contains(&s.name) {
@@ -313,6 +320,17 @@ fn left_out(features: &[Set], with: &[String]) -> Result<BTreeSet<String>> {
         eprintln!("{}: no {names}, no plugin", s.name);
         out.insert(s.name.clone());
     }
+    let named = |n: &String| with.contains(n) || wanted.contains(n);
+    let made = |t: &Set| !out.contains(&t.name) && (wanted.is_empty() || named(&t.name));
+    let mut within = vec![];
+    for s in features.iter().filter(|s| !s.bins.is_empty() && !named(&s.name) && !out.contains(&s.name)) {
+        let bigger = |t: &&Set| made(t) && t.bins.len() > s.bins.len() && s.bins.iter().all(|b| t.bins.contains(b));
+        if let Some(t) = features.iter().find(bigger) {
+            eprintln!("{}: its programs come with {}, no plugin", s.name, t.name);
+            within.push(s.name.clone());
+        }
+    }
+    out.extend(within);
     Ok(out)
 }
 
@@ -851,6 +869,34 @@ mod tests {
             (vec!["a/b".to_string()], vec!["m".to_string()], vec![("V".into(), "usr/sbin/v".into())])
         );
         assert!(Set::parse("x", "dir\n").is_err() && Set::parse("x", "file a b\n").is_err());
+    }
+
+    #[test]
+    fn the_live_init_alone_or_with_bootc() {
+        let all: Vec<Set> = sets().unwrap().into_iter().filter(|s| !s.name.starts_with("base")).collect();
+        let names = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+        let given = |v: &'static [&'static str]| move |b: &str| v.contains(&b);
+        let made = |with: &[&str], wanted: &[&str], g: &dyn Fn(&str) -> bool| {
+            let out = left_out(&all, &names(with), &names(wanted), g).unwrap();
+            let mut v: Vec<&str> = all.iter().map(|s| s.name.as_str()).filter(|n| !out.contains(*n)).collect();
+            v.retain(|n| wanted.is_empty() || with.contains(n) || wanted.contains(n));
+            v
+        };
+        let every = |_: &str| true;
+        // A release's: the live /init in the bootc plugin, no plugin of its own.
+        let r = made(&["bt", "keymap", "net", "pad", "wifi"], &[], &every);
+        assert!(r.contains(&"bootc") && !r.contains(&"live"), "{r:?}");
+        // A platform's initramfs with it, without the bootc plugin.
+        let g = given(&["PSBOOT_LIVE", "UBOOT_SHIM", "PSBOOT_HTTPS"]);
+        assert_eq!(made(&["uefi", "keymap", "https", "live"], &["uefi"], &g), ["https", "keymap", "live", "uefi"]);
+        // Named, it is made beside bootc.
+        assert!(made(&[], &["bootc", "live"], &every).contains(&"live"));
+        // bootc with its own plugin given and the live /init not is still an error.
+        let g = given(&["PSBOOT_BOOTC"]);
+        let e = left_out(&all, &[], &[], &g).err().unwrap();
+        assert_eq!(e, "bootc: no PSBOOT_LIVE, though its other programs are given");
+        let e = left_out(&all, &names(&["live"]), &[], &given(&[])).err().unwrap();
+        assert_eq!(e, "live: in WITH, but no PSBOOT_LIVE");
     }
 
     #[test]
