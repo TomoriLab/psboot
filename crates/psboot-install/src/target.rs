@@ -40,6 +40,11 @@ pub fn named(conf: &str) -> Res<Option<String>> {
     named_in(&config().sys_block, name, size).map(Some)
 }
 
+/// The whole disk `name` of `size` bytes, as /dev/<name>; refused as [`named`] refuses it.
+pub fn named_disk(name: &str, size: u64) -> Res<String> {
+    named_in(&config().sys_block, name, size)
+}
+
 fn named_in(sys: &Path, name: &str, size: u64) -> Res<String> {
     let dir = sys.join(name);
     if !dir.exists() {

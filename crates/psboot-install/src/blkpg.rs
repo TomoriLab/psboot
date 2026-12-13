@@ -1,4 +1,5 @@
-//! The kernel's partitions of a disk, told with BLKPG where the kernel does not read the disk's table itself.
+//! The kernel's partitions of a disk, told with BLKPG where the kernel does not read the disk's table itself, or
+//! must not read a table of a disk in use again.
 use crate::{Res, dev_name, ok, part_path, wait_for};
 use std::fs::{self, File};
 use std::io;
@@ -67,6 +68,26 @@ pub fn kernel_parts(disk: &str, sector: u64, parts: &[(u32, u64, u64)]) -> Res {
                 io::Error::last_os_error()
             ));
         }
+    }
+    Ok(())
+}
+
+/// disk's partition n gone from the kernel, where it has one: refused while it is in use (mounted, say).
+pub fn kernel_del(disk: &str, n: u32) -> Res {
+    ok("udevadm", &["settle", "--timeout=10"]);
+    let name = dev_name(disk).ok_or_else(|| format!("{disk}: no such device"))?;
+    if !Path::new(&part_path(&format!("/sys/class/block/{name}"), n)).exists() {
+        return Ok(());
+    }
+    let f = File::open(disk).map_err(|e| format!("{disk}: {e}"))?;
+    let mut p = BlkpgPart { start: 0, length: 0, pno: n as i32, devname: [0; 64], volname: [0; 64] };
+    let a = BlkpgArg { op: BLKPG_DEL_PARTITION, flags: 0, datalen: size_of::<BlkpgPart>() as i32, data: &mut p };
+    if unsafe { libc::ioctl(f.as_raw_fd(), BLKPG, &a) } != 0 {
+        let e = io::Error::last_os_error();
+        return Err(match e.raw_os_error() {
+            Some(libc::EBUSY) => format!("{}: in use (mounted?); not removing it", part_path(disk, n)),
+            _ => format!("the kernel did not let go of partition {n} of {disk}: {e}"),
+        });
     }
     Ok(())
 }

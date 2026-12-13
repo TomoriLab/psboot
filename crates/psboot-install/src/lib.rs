@@ -5,6 +5,7 @@
 pub mod auto;
 pub mod blkpg;
 pub mod config;
+pub mod free;
 pub mod kmod;
 pub mod live;
 pub mod method;
