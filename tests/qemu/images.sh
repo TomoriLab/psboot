@@ -57,7 +57,7 @@ truncate -s 128M "$W/root.img"
 mkfs.ext4 -q -L kroot -d "$W/root" "$W/root.img"
 
 test_uki() { # <out> <psboot-test value> [<ukify arguments>]: the entries' kernel and initrd as a UKI
-    ukify build --efi-arch $EFI --linux "$PE" --initrd "$W/final.img" --cmdline "console=$CON psboot-test=$2" "${@:3}" \
+    ukify build --efi-arch $EFI --linux "$PE" --uname "$KVER" --initrd "$W/final.img" --cmdline "console=$CON psboot-test=$2" "${@:3}" \
         --output "$1" > /dev/null
 }
 
@@ -110,7 +110,7 @@ if [ -n "${OVMF_SB:-}" ]; then
     done
     b sign "$W/db.key" "$W/signed.psb" > /dev/null
     # And a UKI boots signed with such a key, not once its command line is changed. Their entries sort last.
-    ukify build --efi-arch $EFI --linux "$W/root/boot/vmlinuz-own" --initrd "$W/final.img" --cmdline "console=$CON psboot-test=uki-own" \
+    ukify build --efi-arch $EFI --linux "$W/root/boot/vmlinuz-own" --uname "$KVER" --initrd "$W/final.img" --cmdline "console=$CON psboot-test=uki-own" \
         --secureboot-private-key "$W/db.key" --secureboot-certificate "$W/db.crt" --output "$W/own.efi" > /dev/null
     LC_ALL=C sed "s/psboot-test=uki-own/psboot-test=uki-bad/" "$W/own.efi" > "$W/bad.efi"
     for k in own bad; do
