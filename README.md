@@ -40,7 +40,7 @@ request's from this repository: its head commit's, and `pr-<n>`), hold, for x86_
 | `psboot-<arch>-minimal.efi`, `-minimal.initrd` | disks, USB, input and file systems only |
 | `psboot-<arch>-<name>.psb` | plugins (below) |
 | `psbootctl-<arch>` | installs and manages psboot from Linux (below); each `.efi` has it too |
-| `psboot-build-<arch>`, `psboot-stub-<arch>.efi`, `psboot-https-<arch>.so` | static psboot-build, the UKIs' stub and the https plugin's program (`PSBOOT_HTTPS`), for platform repositories (ghcr.io only) |
+| `psboot-build-<arch>`, `psboot-stub-<arch>.efi`, `psboot-https-<arch>.so`, `psboot-live-<arch>` | static psboot-build, the UKIs' stub, the https plugin's program (`PSBOOT_HTTPS`) and the live /init (`PSBOOT_LIVE`, the live set's), for platform repositories (ghcr.io only) |
 | `psboot-rootfs.tar` | the units an OS image unpacks at its `/` ([`crates/psbootctl/rootfs/`](crates/psbootctl/rootfs/); ghcr.io only) |
 
 ## Install
@@ -225,7 +225,10 @@ replaces psboot's), and `<name>/set` lists its modules and programs (`Set::parse
 `plugins`, `svg`, `uefi` and `wifi` are its built-in plugins. `install` is "Install Linux…" in the Advanced menu, for a
 platform whose psboot build hands over an installer (`psboot::install::Installer`, psboot-ps5's ps5-install). `live`
 is "Try Linux…" there: an image in an image store with the live files `store --live` made beside it, its root read
-from the drive by the bootc set's live /init.
+from the drive by the live /init (the bootc set's, or the live set's alone). With an installer that has a store
+command, both save images in `psboot/images/` on a USB drive's FAT or exFAT partition picked in the menu, after a
+screen that says so: "Install Linux…" an image from the network, "Try Linux…" a stored image's live files or an image
+from the network with them, then boots it. That is all psboot's menu has written besides `psboot/config`.
 
 ## Test
 
