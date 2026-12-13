@@ -115,6 +115,8 @@ jobs:
           mkdir -p work/platform
           cp target/x86_64-unknown-linux-musl/release/psboot-build work/platform/psboot-build-x86_64
           cp stub/target/x86_64-unknown-uefi/release/psboot-stub.efi work/platform/psboot-stub-x86_64.efi
+          # The units an OS image copies (crates/psbootctl/rootfs), one file for every arch.
+          tar -C crates/psbootctl/rootfs --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf work/platform/psboot-rootfs.tar usr
           # A tar keeps the files' modes.
           tar -cf build.tar target/x86_64-unknown-linux-musl/release/psboot plugins/target/x86_64-unknown-linux-gnu/release/*.so \
             winpe/target/x86_64-pc-windows-msvc/release/psboot-winpe.exe stub/target/x86_64-unknown-uefi/release/psboot-stub.efi \
