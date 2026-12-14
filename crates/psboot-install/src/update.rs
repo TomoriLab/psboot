@@ -6,7 +6,7 @@
 use crate::auto::{CANCEL, cancel_point};
 use crate::mounts;
 use crate::net::{address, network};
-use crate::{Res, log, out};
+use crate::{Res, log, out, step};
 use psboot_blk::probe::probe;
 use psboot_core::uki;
 use psboot_images::oci::{self, Sha256};
@@ -401,6 +401,7 @@ pub fn command(url: &str, esp: &str, check: bool) -> Res {
 fn online(url: &str, esp: &str, check: bool) -> Res {
     esp_ok(esp, "updating")?;
     let sums = format!("{url}/{SUMS}");
+    step("Looking for new files");
     log(&format!("reading {sums}"));
     let text = psboot_registry::get_up_to(&sums, SUMS_MAX)?;
     let list = parse(&String::from_utf8(text).map_err(|_| format!("{sums}: not text"))?)?;
@@ -441,9 +442,11 @@ fn run(
         out(&format!("download {all}"));
         return Ok(());
     }
+    step("Downloading psboot's new files");
     let files = download(url, plan, get)?;
     cancel_point()?;
     let files: Vec<(&Planned, &[u8])> = changes.iter().copied().zip(files.iter().map(Vec::as_slice)).collect();
+    step("Writing psboot's new files");
     log(&format!("writing {} files on {esp}; this is not cancelled", files.len()));
     mounted(esp, false, |top| {
         let again = self::plan(top, &plan.iter().map(|p| p.listed.clone()).collect::<Vec<_>>())?;

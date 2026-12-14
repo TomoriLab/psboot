@@ -417,8 +417,10 @@ pub fn command(image: &str, to: &str, url: Option<&str>, live: bool) -> Res {
             None => return Err(e),
         },
     };
+    crate::step("Downloading the image");
     let layout = psboot_registry::store::store(&m.dir, names().list, fs, free(&m.dir), &catalog, image)?;
     if live {
+        crate::step("Making the live files");
         let r = live_files(&layout, &catalog, image, fs, free(&m.dir));
         unsafe { libc::sync() };
         r?;

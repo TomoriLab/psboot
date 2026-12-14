@@ -47,12 +47,44 @@ pub fn out(line: &str) {
     }
 }
 
+fn name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| me().file_name().map_or_else(|| names().command.into(), |n| n.to_string_lossy().into_owned()))
+}
+
 /// A line of the log, after the program's name.
 pub fn log(msg: &str) {
-    static NAME: OnceLock<String> = OnceLock::new();
-    let name = NAME
-        .get_or_init(|| me().file_name().map_or_else(|| names().command.into(), |n| n.to_string_lossy().into_owned()));
-    out(&format!("{name}: {msg}"));
+    out(&format!("{}: {msg}", name()));
+}
+
+/// What it does now, in a few words, for a screen that shows that rather than the log
+/// ([`psboot_images::installer::Said`]); a line of the log too.
+pub fn step(text: &str) {
+    log(&psboot_images::installer::step(text));
+}
+
+/// How far the step is, `done` bytes of `total`: a line for a program that reads the output, not a terminal, and not
+/// in the log file; at most each second.
+pub fn progress(done: u64, total: Option<u64>, mib_s: f64) {
+    static TERMINAL: OnceLock<bool> = OnceLock::new();
+    static SHOWN: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
+    if *TERMINAL.get_or_init(|| unsafe { libc::isatty(1) } == 1) {
+        return;
+    }
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if shown.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(1)) {
+        return;
+    }
+    let line = format!("{}: {}", name(), psboot_images::installer::progress(done, total, mib_s));
+    if shown.as_ref().is_none_or(|(_, was)| *was != line) {
+        println!("{line}");
+        *shown = Some((Instant::now(), line));
+    }
+}
+
+/// psboot-registry's: its lines in the log, its downloads' progress as [`progress`].
+pub fn registry_hooks() -> psboot_registry::Hooks {
+    psboot_registry::Hooks { log, progress: |done, total, mib_s| progress(done, Some(total), mib_s), tick: || {} }
 }
 
 pub fn confirm(yes: bool, what: &str) -> Res {

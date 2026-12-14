@@ -93,6 +93,7 @@ pub fn run(root: &str) -> Res {
         None => handed.as_ref().map_or((None, None), |(s, p)| (Some(s.as_str()), p.as_deref())),
     };
     let missing = r.stored.missing(image);
+    crate::step("Connecting to the network");
     let Some((up, wifi)) = network(ssid, psk) else {
         let check =
             format!("check the Wi-Fi{} or plug in the ethernet cable", ssid.map_or(String::new(), |s| format!(" {s}")));
@@ -129,7 +130,7 @@ pub fn run(root: &str) -> Res {
             .is_ok()
     {
         let url = format!("http://{}:{PORT}/", addr.as_deref().unwrap_or("?"));
-        log(&format!("progress: {url}"));
+        log(&format!("progress page: {url}"));
         // On the TV only: the log is on the page.
         match new_token() {
             Ok(t) => println!("{}: progress page: {url}?token={t}", names().command),
@@ -164,6 +165,7 @@ fn finish(dest: &mut dyn Target, image: &str, dry: bool, r: &Root) -> Res {
 
 /// The drive made ready and the root installed; when the install fails, what the target made ready taken back.
 fn installed(dest: &mut dyn Target, image: &str, r: &Root) -> Res {
+    crate::step("Preparing the drive");
     dest.prepare(image, r)?;
     let Err(e) = target::install(dest, image, true, r) else { return Ok(()) };
     let retry = platform().retry();

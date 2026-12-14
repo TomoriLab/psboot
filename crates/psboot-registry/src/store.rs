@@ -317,17 +317,21 @@ fn there(path: &Path, digest: &str, size: u64) -> bool {
         })
 }
 
-/// The blob of `image`'s repository to `path`, through its check, by way of a file beside it.
-fn download(image: &str, digest: &str, size: u64, path: &Path) -> Result<(), String> {
+/// The blob of `image`'s repository to `path`, through its check, by way of a file beside it; its progress shown
+/// as part of `done` of `total` bytes, to which it adds its own.
+fn download(image: &str, digest: &str, size: u64, path: &Path, (done, total): (&mut u64, u64)) -> Result<(), String> {
     let blob = registry::blob(image, digest, size)?;
     let mut r = BlobReader::new(&blob);
+    (r.before, r.show) = (*done, Some(total));
     let tmp = path.with_extension("part");
     let name = tmp.display().to_string();
     let mut f = File::create(&tmp).map_err(|e| format!("{name}: {e}"))?;
     let check = Check::new(digest, Some(size))?;
     copy_checked(digest, &mut r, &mut f, check, size).map_err(|e| r.failed.clone().unwrap_or(e))?;
     r.verify()?;
-    f.sync_all().and_then(|_| fs::rename(&tmp, path)).map_err(|e| format!("{name}: {e}"))
+    f.sync_all().and_then(|_| fs::rename(&tmp, path)).map_err(|e| format!("{name}: {e}"))?;
+    *done += size;
+    Ok(())
 }
 
 /// A blob file of an earlier copy in `from`, of the right size: moved into the new layout rather than downloaded.
@@ -337,8 +341,15 @@ fn earlier_file(from: &[PathBuf], b: &layout::Blob) -> Option<PathBuf> {
 
 /// The layout `dir` of `plan`: the blobs, the manifest (and the index it is reached through) last of them, then the
 /// catalog, oci-layout and index.json, so that one cut short holds nothing. A blob in an earlier copy in `from` is
-/// moved here first, then checked as one found here.
-fn write_layout(w: &Wanted, dir: &Path, plan: &Plan, got: &Fetched, from: &[PathBuf]) -> Result<(), String> {
+/// moved here first, then checked as one found here. The downloads' progress as part of `done` of `total` bytes.
+fn write_layout(
+    w: &Wanted,
+    dir: &Path,
+    plan: &Plan,
+    got: &Fetched,
+    from: &[PathBuf],
+    (done, total): (&mut u64, u64),
+) -> Result<(), String> {
     let in_memory = |d: &str| d == plan.digest || plan.index.as_deref() == Some(d);
     let blobs = dir.join("blobs/sha256");
     fs::create_dir_all(&blobs).map_err(|e| format!("{}: {e}", blobs.display()))?;
@@ -375,7 +386,7 @@ fn write_layout(w: &Wanted, dir: &Path, plan: &Plan, got: &Fetched, from: &[Path
             }
         } else {
             log(&format!("{}: {} MiB", b.digest, b.size.div_ceil(1 << 20)));
-            download(&w.image, &b.digest, b.size, &path)?;
+            download(&w.image, &b.digest, b.size, &path, (&mut *done, total))?;
         }
     }
     if let Some(c) = w.catalog {
@@ -519,11 +530,12 @@ fn store_for(
             total.div_ceil(1 << 20)
         ));
     }
+    let mut done = 0;
     for (w, got, plan) in &plans {
         let dir = images.join(&w.dir);
         log(&format!("{} {}: into {}", w.what, w.image, dir.display()));
         let from: &[PathBuf] = if w.what == "image" { &from } else { &[] };
-        write_layout(w, &dir, plan, got, from).map_err(|e| format!("{}: {e}", w.image))?;
+        write_layout(w, &dir, plan, got, from, (&mut done, total)).map_err(|e| format!("{}: {e}", w.image))?;
     }
     for dir in &from {
         match remove(dir) {

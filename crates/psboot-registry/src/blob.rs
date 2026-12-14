@@ -16,6 +16,8 @@ pub struct BlobReader<'a> {
     shown: Instant,
     /// The total to show progress against, 0 for none; None: not shown.
     pub show: Option<u64>,
+    /// Bytes of that total done before this blob.
+    pub before: u64,
     pub pos: u64,
     /// Why the last read failed: the zstd decoder hides it.
     pub(crate) failed: Option<String>,
@@ -33,6 +35,7 @@ impl<'a> BlobReader<'a> {
             reported: now,
             shown: now,
             show: Some(blob.size),
+            before: 0,
             pos: 0,
             failed: None,
         }
@@ -66,7 +69,7 @@ impl<'a> BlobReader<'a> {
     fn report(&mut self) {
         if let Some(total) = self.show.filter(|_| self.shown.elapsed() >= Duration::from_millis(500)) {
             self.shown = Instant::now();
-            crate::progress(self.pos, total, self.rate());
+            crate::progress(self.before + self.pos, total, self.rate());
         }
         if self.reported.elapsed() >= Duration::from_secs(30) {
             self.reported = Instant::now();

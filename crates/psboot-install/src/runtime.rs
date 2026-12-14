@@ -5,7 +5,7 @@ use crate::mounts::mount_points;
 use crate::platform::names;
 use crate::root::Root;
 use crate::store::{Layout, SOURCE, registry_of};
-use crate::{Res, dev_name, log, me, out, run};
+use crate::{Res, dev_name, log, me, out, progress, run, step};
 use psboot_registry::{checked, find_layer};
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -38,6 +38,8 @@ pub const TREE: &str = "/run/psboot-install/tree";
 pub const PLATFORM: &str = "/run/psboot-install/platform";
 const FS_IOC_SETFSLABEL: libc::Ioctl = 0x4100_9432;
 const WATCH_INTERVAL: Duration = Duration::from_secs(20);
+/// How often [`watch`] looks, for the progress it shows.
+const LOOK: Duration = Duration::from_secs(1);
 /// How long a busy mount is given, and how often it is tried.
 const BUSY: Duration = Duration::from_secs(5);
 const BUSY_AGAIN: Duration = Duration::from_millis(250);
@@ -89,6 +91,7 @@ fn unpack(r: impl Read, dir: &Path) -> io::Result<()> {
 
 /// The runtime into dir from a store's layout, checked already.
 fn unpack_stored(runtime: &str, l: &Layout, dir: &Path) -> Res {
+    step("Unpacking the installer");
     log(&format!("unpacking the installer runtime {runtime} from {l}"));
     let layer = psboot_registry::store::first_layer(&l.dir, &l.image)?;
     let tar = File::open(&layer).and_then(psboot_registry::unzstd).map_err(|e| format!("{}: {e}", layer.display()))?;
@@ -97,6 +100,7 @@ fn unpack_stored(runtime: &str, l: &Layout, dir: &Path) -> Res {
 
 /// The runtime into dir, by way of a file beside it: unpacked as root only once its digest is checked.
 fn fetch(runtime: &str, dir: &Path) -> Res {
+    step("Downloading the installer");
     log(&format!("getting the installer runtime {runtime} from {}", registry_of(runtime)));
     if !runtime.contains("@sha256:") {
         log("it is named by a tag, not a digest: whatever the registry has under it now");
@@ -189,10 +193,39 @@ fn put_platform(root: &Path) -> Res {
     Ok(())
 }
 
-/// Bytes the network interfaces have received.
-fn received() -> u64 {
-    let nets = fs::read_dir("/sys/class/net").into_iter().flatten().flatten().filter(|e| e.file_name() != "lo");
-    nets.filter_map(|e| fs::read_to_string(e.path().join("statistics/rx_bytes")).ok()?.trim().parse::<u64>().ok()).sum()
+/// The interfaces downloads come in on: psboot's network (`--net`), else those of the default routes, else all but
+/// the loopback. Not a bridge or a container's: what comes through one came in on another too.
+fn interfaces() -> Vec<String> {
+    if let Some(n) = &config().net {
+        return vec![n.clone()];
+    }
+    let routes = fs::read_to_string("/proc/net/route").unwrap_or_default();
+    let mut v = default_routes(&routes);
+    if v.is_empty() {
+        let all = fs::read_dir("/sys/class/net").into_iter().flatten().flatten();
+        v = all.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "lo").collect();
+    }
+    v
+}
+
+/// /proc/net/route's interfaces with a route to 0.0.0.0/0.
+fn default_routes(routes: &str) -> Vec<String> {
+    let mut v: Vec<String> = vec![];
+    for l in routes.lines().skip(1) {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        if let [name, "00000000", _, _, _, _, _, "00000000", ..] = w[..]
+            && !v.iter().any(|n| n == name)
+        {
+            v.push(name.to_string());
+        }
+    }
+    v
+}
+
+/// Bytes `nets` have received.
+fn received(nets: &[String]) -> u64 {
+    let rx = |n: &String| fs::read_to_string(format!("/sys/class/net/{n}/statistics/rx_bytes")).ok();
+    nets.iter().filter_map(|n| rx(n)?.trim().parse::<u64>().ok()).sum()
 }
 
 /// Bytes written to part: its stat's seventh field, in sectors.
@@ -203,7 +236,9 @@ fn written(part: &str) -> u64 {
 
 /// Logs what was downloaded and written to part every WATCH_INTERVAL while f runs: bootc, for one, prints no
 /// progress without a terminal. The registry knows only the compressed size, so the write has no total. From a
-/// store nothing is downloaded: the layout's size instead of the registry's.
+/// store nothing is downloaded: the layout's size instead of the registry's. The step is the download, against the
+/// registry's size, until that much came; then, as from a store, the install, how far unknown. What else the
+/// machine receives meanwhile counts too, so the download is a guess, and never more than all of it.
 fn watch<T>(image: &str, stored: Option<&Layout>, part: &str, f: impl FnOnce() -> T) -> T {
     let from = stored.map(|l| (l.size(), l.dev().to_string()));
     let total = match &from {
@@ -212,20 +247,39 @@ fn watch<T>(image: &str, stored: Option<&Layout>, part: &str, f: impl FnOnce() -
     };
     let (tx, rx) = mpsc::channel::<()>();
     let part = part.to_string();
+    let nets = interfaces();
     let t = thread::spawn(move || {
-        let (r0, w0) = (received(), written(&part));
-        let (mut last, mut at) = ((0, 0), Instant::now());
-        while rx.recv_timeout(WATCH_INTERVAL) == Err(RecvTimeoutError::Timeout) {
-            let (r, w) = (received().saturating_sub(r0), written(&part).saturating_sub(w0));
+        let (r0, w0) = (received(&nets), written(&part));
+        let (mut last, mut at, mut logged) = ((0, 0), Instant::now(), Instant::now());
+        let mut installing = from.is_some();
+        step(if installing { "Installing the image" } else { "Downloading the image" });
+        while rx.recv_timeout(LOOK) == Err(RecvTimeoutError::Timeout) {
+            let (r, w) = (received(&nets).saturating_sub(r0), written(&part).saturating_sub(w0));
+            if !installing {
+                match total {
+                    Some(t) if r >= t => {
+                        installing = true;
+                        step("Installing the image");
+                    }
+                    _ => progress(r, total, 0.0),
+                }
+            }
+            if logged.elapsed() < WATCH_INTERVAL {
+                continue;
+            }
             let s = at.elapsed().as_secs_f64() * (1 << 20) as f64;
             let rate = |now: u64, then: u64| now.saturating_sub(then) as f64 / s;
-            let of = total.map_or(String::new(), |t| format!(" of {} MiB ({}%)", t >> 20, (r * 100 / t).min(100)));
+            let of = match total {
+                Some(t) if r <= t => format!(" of {} MiB", t >> 20),
+                Some(t) => format!(", more than the image's {} MiB with all else received", t >> 20),
+                None => String::new(),
+            };
             let read = match &from {
                 Some((size, dev)) => format!("from the image store on {dev}: {} MiB", size >> 20),
                 None => format!("download: {} MiB{of}, {:.1} MiB/s", r >> 20, rate(r, last.0)),
             };
             log(&format!("{read}; write: {} MiB to {part}, {:.1} MiB/s", w >> 20, rate(w, last.1)));
-            (last, at) = ((r, w), Instant::now());
+            (last, at, logged) = ((r, w), Instant::now(), Instant::now());
         }
     });
     let r = f();
@@ -350,6 +404,7 @@ pub fn install(image: &str, part: &str, esp: Option<&Esp>, r: &Root, then: impl 
         watch(image, s.image.as_ref(), part, || inside(root, METHOD, &args))?;
         // Without its label the root is an unfinished install, which the next one overwrites.
         crate::auto::cancel_point()?;
+        step("Writing the boot files");
         set_label(&root.join(TARGET.trim_start_matches('/')), &r.label)?;
         let tree = root.join(TREE.trim_start_matches('/'));
         let tree = fs::read_to_string(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
@@ -357,4 +412,18 @@ pub fn install(image: &str, part: &str, esp: Option<&Esp>, r: &Root, then: impl 
         unsafe { libc::sync() };
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_routes() {
+        let routes = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+                      eth0\t00000000\t0102A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n\
+                      eth0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n\
+                      docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n\
+                      wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n";
+        assert_eq!(super::default_routes(routes), ["eth0", "wlan0"]);
+        assert!(super::default_routes("Iface\tDestination\n").is_empty());
+    }
 }

@@ -6,7 +6,7 @@ use psboot_images::installer::CONF;
 use psboot_install::generic::{self, GENERIC};
 use psboot_install::platform::{self, Platform};
 use psboot_install::runtime::PLATFORM;
-use psboot_install::{Res, auto, config, free, log, me, method, net, store, update};
+use psboot_install::{Res, auto, config, free, log, me, method, net, registry_hooks, store, update};
 use std::path::Path;
 use std::process::exit;
 
@@ -132,7 +132,7 @@ fn main() {
         exit(1);
     }
     platform::set(&GENERIC);
-    psboot_registry::set_hooks(psboot_registry::Hooks { log, progress: |_, _, _| {}, tick: || {} });
+    psboot_registry::set_hooks(registry_hooks());
     let mut c = config::Config::from_env();
     c.settings = a.settings.clone().map_or(c.settings, Into::into);
     c.net = a.net.clone().or(c.net);
