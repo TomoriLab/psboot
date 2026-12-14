@@ -9,7 +9,7 @@ use psboot_images::live;
 use psboot_selinux::{Kind, Labels};
 use std::ffi::CString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -17,6 +17,32 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const SHADOW: &str = "/etc/shadow";
+
+/// Whether its lines go to the kernel's log only, as psboot's do: psboot.quiet's value, else the kernel's own `quiet`.
+fn quiet(cmdline: &str) -> bool {
+    let words = || cmdline.split_whitespace().rev();
+    match words().find_map(|w| w.strip_prefix("psboot.quiet=")) {
+        Some(v) => psboot_core::boolean(v).unwrap_or(true),
+        None => words().any(|w| w == "quiet"),
+    }
+}
+
+/// A line of its own: on the console, or [`quiet`] only in the kernel's log. What ends in a shell or stops it is on
+/// the console always.
+fn say(line: &str) {
+    static QUIET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let quiet = *QUIET.get_or_init(|| quiet(&fs::read_to_string("/proc/cmdline").unwrap_or_default()));
+    let kmsg = || {
+        fs::OpenOptions::new().write(true).open("/dev/kmsg")?.write_all(format!("<5>psboot-live: {line}").as_bytes())
+    };
+    if !(quiet && kmsg().is_ok()) {
+        eprintln!("psboot-live: {line}");
+    }
+}
+
+macro_rules! say {
+    ($($a:tt)*) => { say(&format!($($a)*)) };
+}
 
 fn c(s: &str) -> CString {
     CString::new(s).unwrap_or_default()
@@ -59,7 +85,7 @@ fn login(t: &str, made: &mut Vec<PathBuf>) -> io::Result<()> {
             ["autologin"] => autologin(made)?,
             [] => {}
             // Not shown: it may hold a hash.
-            _ => eprintln!("psboot-live: a line of /login ignored"),
+            _ => say!("a line of /login ignored"),
         }
     }
     Ok(())
@@ -185,26 +211,26 @@ fn selinux(cmdline: &str) -> Option<Labels> {
         Ok(Some(p)) if p.mode != "disabled" => p,
         Ok(_) => return None,
         Err(e) => {
-            eprintln!("psboot-live: SELinux: {e}");
+            say!("SELinux: {e}");
             return None;
         }
     };
     let _ = mount("selinuxfs", "/sys/fs/selinux", "selinuxfs", libc::MS_NOSUID | libc::MS_NOEXEC, None);
     let Some(load) = ["/usr/sbin/load_policy", "/sbin/load_policy"].into_iter().find(|l| Path::new(l).exists()) else {
-        eprintln!("psboot-live: SELinux: no load_policy in the image");
+        say!("SELinux: no load_policy in the image");
         return None;
     };
     match std::process::Command::new(load).arg("-i").status() {
         Ok(s) if s.success() => {
-            eprintln!("psboot-live: SELinux policy {} loaded", p.name);
+            say!("SELinux policy {} loaded", p.name);
             Some(p.labels)
         }
         Ok(s) => {
-            eprintln!("psboot-live: SELinux: {load} -i: {s}");
+            say!("SELinux: {load} -i: {s}");
             None
         }
         Err(e) => {
-            eprintln!("psboot-live: SELinux: {load}: {e}");
+            say!("SELinux: {load}: {e}");
             None
         }
     }
@@ -222,7 +248,7 @@ fn relabel(l: &Labels, p: &Path) {
     let value = value.as_bytes_with_nul();
     let name = c(psboot_selinux::XATTR);
     if unsafe { libc::lsetxattr(path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0) } < 0 {
-        eprintln!("psboot-live: SELinux: {}: {}", real.display(), io::Error::last_os_error());
+        say!("SELinux: {}: {}", real.display(), io::Error::last_os_error());
     }
 }
 
@@ -270,7 +296,7 @@ fn drive(t: &str) -> io::Result<String> {
     let start = Instant::now();
     let mut dev = disk::node(&d.fs);
     if dev.is_none() {
-        eprintln!("psboot-live: waiting for {}", d.fs);
+        say!("waiting for {}", d.fs);
     }
     while dev.is_none() && start.elapsed() < DRIVE_WAIT {
         std::thread::sleep(Duration::from_millis(250));
@@ -288,7 +314,7 @@ fn drive(t: &str) -> io::Result<String> {
         drop(open);
         lower.push(at);
     }
-    eprintln!("psboot-live: {} from {}", d.squashfs.join(", "), dev.display());
+    say!("{} from {}", d.squashfs.join(", "), dev.display());
     Ok(lower.join(":"))
 }
 
@@ -303,7 +329,7 @@ fn run() -> io::Result<std::convert::Infallible> {
     for m in fs::read_to_string(format!("/{}", live::ORDER)).unwrap_or_default().lines().filter(|m| !m.is_empty()) {
         // The image may boot without it (a driver for hardware that is not there).
         if let Err(e) = load(&Path::new("/").join(live::MODULES_DIR).join(m)) {
-            eprintln!("psboot-live: {e}");
+            say!("{e}");
         }
     }
     // On psboot's own kernel (an image with none) psboot's initramfs is the root here: its modules, and modprobe.
@@ -335,7 +361,7 @@ fn run() -> io::Result<std::convert::Infallible> {
         let firmware = (Path::new("/lib/firmware"), Path::new("/sysroot/lib/firmware"));
         for (from, to) in [(own.as_path(), to.as_path()), firmware].into_iter().filter(|(f, _)| f.exists()) {
             if let Err(e) = missing(from, to) {
-                eprintln!("psboot-live: {}: {e}", to.display());
+                say!("{}: {e}", to.display());
             }
         }
     }
@@ -365,7 +391,7 @@ fn run() -> io::Result<std::convert::Infallible> {
     label(&early);
     let mut made = vec![];
     if let Err(e) = login(&asked, &mut made) {
-        eprintln!("psboot-live: {e}");
+        say!("{e}");
     }
     label(&made);
     let init = match wanted {
@@ -394,6 +420,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_as_psboot_quiet_else_the_kernels() {
+        assert!(quiet("ro quiet loglevel=3") && quiet("psboot.quiet=1") && quiet("quiet psboot.quiet=x"));
+        assert!(!quiet("ro") && !quiet("quiet psboot.quiet=0") && !quiet(""));
+    }
 
     #[test]
     fn drive_mounted_apart() {
