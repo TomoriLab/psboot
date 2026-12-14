@@ -1,6 +1,6 @@
 //! bootc's systems. ostree: an entry's tree is the deployment its ostree= links to, whose name stays after
 //! updates. composefs: composefs= or composefs.digest= names the image, which is the id; the tree is the image
-//! itself.
+//! itself, its files' data in the repository's objects.
 use psboot_core::bls::{Deployment, Layout};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,10 @@ impl Layout for Bootc {
         arg(args, "ostree=").map(String::from)
     }
 
+    fn image(&self, args: &[&str]) -> Option<(String, String)> {
+        image(args).map(|d| (format!("composefs/images/{d}"), "composefs/objects".into()))
+    }
+
     /// ostree's deployments. composefs' are EROFS images, and its state/deploy holds only their /etc.
     fn trees(&self, top: &Path) -> Vec<PathBuf> {
         let dirs = |p: PathBuf| fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
@@ -76,6 +80,8 @@ mod tests {
         );
         let v1 = ["root=UUID=2a52", "rw", "composefs.digest=?v1-sha512-12:fed"];
         assert_eq!(Bootc.id(&d, &v1), Some("fed".into()));
+        assert_eq!(Bootc.image(&v1), Some(("composefs/images/fed".into(), "composefs/objects".into())));
+        assert_eq!(Bootc.image(&ostree), None);
         assert_eq!(Bootc.id(&d, &["root=/dev/sda2"]), None);
         fs::create_dir_all(d.join("ostree/deploy/fedora/deploy/abc.0")).unwrap();
         assert_eq!(Bootc.trees(&d), [d.join("ostree/deploy/fedora/deploy/abc.0")]);

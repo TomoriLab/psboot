@@ -393,6 +393,11 @@ pub trait Layout: Sync {
     fn id(&self, root: &Path, args: &[&str]) -> Option<String>;
     /// The entry's tree, relative to the root.
     fn tree(&self, args: &[&str]) -> Option<String>;
+    /// The entry's tree when it is an EROFS image and no directory, as composefs mounts one: the image, and the
+    /// directory its files' data are in, relative to the root.
+    fn image(&self, _args: &[&str]) -> Option<(String, String)> {
+        None
+    }
     /// The trees on the root `top`, besides the root itself.
     fn trees(&self, _top: &Path) -> Vec<PathBuf> {
         vec![]
@@ -418,6 +423,12 @@ pub fn trees(top: &Path) -> Vec<PathBuf> {
 pub fn tree_of(args: &[String]) -> Option<String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     layout(|l| l.tree(&args))
+}
+
+/// The entry's tree as an EROFS image, as a [`Layout`] knows it.
+pub fn image_of(args: &[String]) -> Option<(String, String)> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    layout(|l| l.image(&args))
 }
 
 pub fn title(conf: &Path, e: &Entry) -> String {
