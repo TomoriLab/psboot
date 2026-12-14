@@ -1,0 +1,4 @@
+# The platform's boot logo, for a firmware that gives none (no ACPI BGRT: U-Boot on a DeviceTree machine): a PNG
+# (or SVG), drawn from psboot's start in the middle of the screen, behind the log over it (psboot.logo_log), 256
+# pixels across on a screen 2560 wide or more and half that on others, as m1n1 draws its own; else that is black.
+conf PSBOOT_LOGO usr/share/psboot/logo.png

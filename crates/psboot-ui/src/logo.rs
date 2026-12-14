@@ -1,7 +1,8 @@
-//! Unless psboot.logo_log=0: the firmware's boot logo (ACPI's BGRT) stays on the screen as its background, scaled
-//! to it, the kernel's log and psboot's over it in the console's font, until the menu, a dialog, a shell or a
-//! failure takes the screen, or the kernel that boots does. Once the menu or a dialog is done, the log has the
-//! screen again, on black without a logo: a picture to the kexec, never the console between.
+//! Unless psboot.logo_log=0, from psboot's start: the firmware's boot logo (ACPI's BGRT) stays on the screen as its
+//! background, scaled to it, else the platform's ([`PICTURE`]) is drawn, else black; the kernel's log and psboot's
+//! over it in the console's font, until the menu, a dialog, a shell or a failure takes the screen, or the kernel
+//! that boots does. Once the menu or a dialog is done, the log has the screen again: a picture to the kexec, never
+//! the console between.
 use crate::fb::Fb;
 use crate::gfx::{Area, Canvas};
 use crate::out::Pixels;
@@ -12,12 +13,18 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::os::fd::IntoRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const BGRT: &str = "/sys/firmware/acpi/bgrt";
+/// The platform's logo for a firmware without one (psboot-build's `logo` set), drawn in the middle of the screen:
+/// [`PICTURE_SIZE`] pixels across on one [`HIDPI`] wide or more, half that on others, as m1n1 draws its own.
+const PICTURE: &str = "/usr/share/psboot/logo.png";
+const PICTURE_SIZE: usize = 256;
+const HIDPI: usize = 2560;
 /// The largest image read: a 4K screen's, 32 bits a pixel.
 const IMAGE_MAX: u64 = 40 << 20;
 /// Lines kept, and the most drawn: a 4K screen's rows.
@@ -79,8 +86,8 @@ struct Logo {
     w: usize,
     h: usize,
     px: Vec<u32>,
-    /// Where the firmware drew it.
-    at: (usize, usize),
+    /// Where the firmware drew it; none for [`PICTURE`].
+    at: Option<(usize, usize)>,
 }
 
 /// An uncompressed BMP of 24 or 32 bits a pixel, which a BGRT's image is: width, height, 0x00RRGGBB from the top.
@@ -115,14 +122,26 @@ impl Logo {
             psboot_core::read_file(format!("{BGRT}/image"), IMAGE_MAX).map_err(|e| format!("{BGRT}/image: {e}"))?;
         let (w, h, px) = bmp(&image).ok_or("its image is no BMP of 24 or 32 bits a pixel")?;
         let at = (number("xoffset").unwrap_or(0), number("yoffset").unwrap_or(0));
-        Ok(Logo { w, h, px, at })
+        Ok(Logo { w, h, px, at: Some(at) })
+    }
+
+    /// [`PICTURE`]'s: PNG (or SVG), on black.
+    fn picture(b: &[u8]) -> Option<Logo> {
+        let s = crate::icons::decode(b, PICTURE_SIZE)?;
+        // Premultiplied: over black, its colour as it is.
+        Some(Logo { w: s.w, h: s.h, px: s.px.iter().map(|p| p & 0xffffff).collect(), at: None })
     }
 
     /// Where it goes on a screen `w` by `h`, and how much bigger: where the firmware drew it when that is the
     /// middle of this screen's width; scaled with its place when the firmware's screen was as wide as twice its
-    /// left edge and its width (another mode than the firmware's); else in the middle, made smaller to fit.
+    /// left edge and its width (another mode than the firmware's); else in the middle, made smaller to fit. The
+    /// platform's in the middle.
     fn place(&self, w: usize, h: usize) -> (usize, usize, f32) {
-        let (x, y) = self.at;
+        let Some((x, y)) = self.at else {
+            let f: f32 = if w >= HIDPI { 1.0 } else { 0.5 };
+            let f = f.min(w as f32 / self.w as f32).min(h as f32 / self.h as f32);
+            return ((w - size(self.w, f)) / 2, (h - size(self.h, f)) / 2, f);
+        };
         let fits = |x: usize, y: usize, f: f32| x + size(self.w, f) <= w && y + size(self.h, f) <= h;
         let theirs = 2 * x + self.w;
         if theirs.abs_diff(w) <= w / 50 && fits(x, y, 1.0) {
@@ -310,8 +329,7 @@ fn run(tty: File, parked: bool) {
     *KMSG.lock().unwrap_or_else(|e| e.into_inner()) = kmsg;
 }
 
-/// Starts it, with a logo from the firmware, unless psboot.logo_log=0 is on the kernel's command line; without
-/// a logo, only once the menu or a dialog is done.
+/// Starts it, unless psboot.logo_log=0 is on the kernel's command line: the screen is the log's from now on.
 pub fn start() {
     let asked = psboot_core::kernel_option("logo_log").as_deref().map(psboot_core::boolean);
     if asked == Some(Some(false)) {
@@ -319,18 +337,23 @@ pub fn start() {
     }
     let logo = match Logo::read() {
         Ok(l) => {
-            log!("the firmware's boot logo: {}x{} at {},{}", l.w, l.h, l.at.0, l.at.1);
+            let (x, y) = l.at.unwrap_or_default();
+            log!("the firmware's boot logo: {}x{} at {x},{y}", l.w, l.h);
             Some(l)
         }
         Err(e) => {
             if asked.is_some() {
                 log!("psboot.logo_log: no boot logo from the firmware: {e}");
             }
-            None
+            let b = psboot_core::read_file(PICTURE, IMAGE_MAX).ok();
+            let l = b.and_then(|b| Logo::picture(&b));
+            if l.is_none() && Path::new(PICTURE).exists() {
+                log!("{PICTURE}: no picture");
+            }
+            l
         }
     };
-    let now = logo.is_some();
-    if LOGO.set(logo).is_ok() && now {
+    if LOGO.set(logo).is_ok() {
         begin(false);
     }
 }
@@ -436,7 +459,7 @@ mod tests {
 
     #[test]
     fn places() {
-        let logo = |at| Logo { w: 200, h: 100, px: vec![], at };
+        let logo = |at| Logo { w: 200, h: 100, px: vec![], at: Some(at) };
         assert_eq!(logo((860, 300)).place(1920, 1080), (860, 300, 1.0));
         // The firmware's screen was 1024 wide: as big on this one.
         assert_eq!(logo((412, 200)).place(1920, 1080), (772, 375, 1.875));
@@ -445,11 +468,25 @@ mod tests {
         // Not in the middle of any screen it fits, or too low: in the middle, made smaller to fit.
         assert_eq!(logo((860, 1000)).place(1920, 1080), (860, 490, 1.0));
         assert_eq!(logo((0, 0)).place(100, 50), (0, 0, 0.5));
+        // The platform's: in the middle, as big as it is on a HiDPI screen, else half.
+        let picture = Logo { w: 256, h: 256, px: vec![], at: None };
+        assert_eq!(picture.place(2560, 1600), (1152, 672, 1.0));
+        assert_eq!(picture.place(1920, 1080), (896, 476, 0.5));
+        assert_eq!(picture.place(200, 100), (50, 0, 100.0 / 256.0));
+    }
+
+    #[test]
+    fn a_platform_picture_on_black() {
+        // Its left quarter see-through: black.
+        let l = Logo::picture(&crate::icons::tests::png_file(64, 64, [0x12, 0x34, 0x56])).unwrap();
+        assert_eq!((l.w, l.h, l.at), (PICTURE_SIZE, PICTURE_SIZE, None));
+        assert_eq!((l.px[0], l.px[PICTURE_SIZE * 128 + 200]), (0, 0x123456));
+        assert!(Logo::picture(b"no picture").is_none());
     }
 
     #[test]
     fn scales() {
-        let logo = Logo { w: 2, h: 2, px: vec![0x000000, 0x0000ff, 0x00ff00, 0xff0000], at: (0, 0) };
+        let logo = Logo { w: 2, h: 2, px: vec![0x000000, 0x0000ff, 0x00ff00, 0xff0000], at: Some((0, 0)) };
         assert_eq!(logo.scaled(0.5), (1, 1, vec![0x3f3f3f]));
         let (w, h, px) = logo.scaled(2.0);
         assert_eq!((w, h, px[0], px[3], px[15]), (4, 4, 0, 0x0000ff, 0xff0000));
