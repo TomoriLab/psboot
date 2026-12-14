@@ -170,9 +170,7 @@ impl Plugin for Install {
         let item = |kind| match kind {
             Item::Install => item("disk", ITEM, "On a drive of this machine".into()),
             Item::Remove => item("disk", REMOVE_ITEM, "A system Install Linux… put in free space".into()),
-            Item::Update => {
-                item("network", UPDATE_ITEM, format!("Its new files from {}", i.updates_from().unwrap_or_default()))
-            }
+            Item::Update => item("network", UPDATE_ITEM, update_note(i, &crate::version())),
         };
         shown(i).into_iter().map(item).collect()
     }
@@ -180,11 +178,13 @@ impl Plugin for Install {
     fn picked(&self, _place: Place, n: usize) -> Picked {
         let Some(i) = installer() else { return Picked::Nothing };
         let Some(&kind) = shown(i).get(n) else { return Picked::Nothing };
-        log!("{}", [ITEM, REMOVE_ITEM, UPDATE_ITEM][kind as usize]);
+        log!("{} (psboot {})", [ITEM, REMOVE_ITEM, UPDATE_ITEM][kind as usize], crate::version());
         let outcome = match kind {
             Item::Remove => remove_flow(&mut Ui(None), i, &found, &free::system, &free::on_esp),
             Item::Install => flow(&mut Ui(None), i, &found, net().as_deref()),
-            Item::Update => update::flow(&mut Ui(None), i, update::esp().as_deref(), net().as_deref()),
+            Item::Update => {
+                update::flow(&mut Ui(None), i, update::esp().as_deref(), net().as_deref(), &crate::version())
+            }
         };
         match outcome {
             Outcome::Nothing => Picked::Nothing,
@@ -196,6 +196,11 @@ impl Plugin for Install {
             }
         }
     }
+}
+
+/// The line under "Update psboot…": where from, and which psboot this is, `this`.
+fn update_note(i: &dyn Installer, this: &str) -> String {
+    format!("Its new files from {}. This is psboot {this}", i.updates_from().unwrap_or_default())
 }
 
 /// Whether "Install Linux…", and with it the downloads, is in `place`: the Advanced menu, with an installer, not when

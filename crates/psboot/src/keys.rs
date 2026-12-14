@@ -51,7 +51,7 @@ fn firmware() -> String {
 /// v's line.
 pub(crate) fn version() -> String {
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let (version, arch) = (env!("CARGO_PKG_VERSION"), std::env::consts::ARCH);
+    let (version, arch) = (crate::version(), std::env::consts::ARCH);
     format!("psboot {version} ({arch}), Linux {}, {}", kernel.trim(), firmware())
 }
 

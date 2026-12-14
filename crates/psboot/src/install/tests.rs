@@ -1011,6 +1011,10 @@ fn the_menus_items_of_an_installer() {
     assert_eq!(shown(&i), [Item::Install, Item::Update]);
     i.free = true;
     assert_eq!(shown(&i), [Item::Install, Item::Remove, Item::Update]);
+    assert_eq!(
+        update_note(&i, "0.1.0+20261214050521-g78a93b37ae51"),
+        "Its new files from asahi.psboot.dev. This is psboot 0.1.0+20261214050521-g78a93b37ae51"
+    );
 }
 
 #[test]
@@ -1028,11 +1032,11 @@ fn psboot_updated_from_the_menu() {
     let esp = Some("/dev/nvme0n1p4");
     // Back on the confirmation: checked only.
     let mut k = Keys::new(&[Some(0)]);
-    assert_eq!(update::flow(&mut k, &i, esp, Some("eth0")), Outcome::Nothing);
+    assert_eq!(update::flow(&mut k, &i, esp, Some("eth0"), "0.1.0+old"), Outcome::Nothing);
     assert_eq!(*i.updates.lock().unwrap(), [("/dev/nvme0n1p4".to_string(), true, Some("eth0".to_string()))]);
     // Agreed to, then Restart.
     let mut k = Keys::new(&[Some(1), Some(0)]);
-    assert_eq!(update::flow(&mut k, &i, esp, None), Outcome::Restart);
+    assert_eq!(update::flow(&mut k, &i, esp, None, "0.1.0+old"), Outcome::Restart);
     assert_eq!(
         i.updates.lock().unwrap()[1..],
         [("/dev/nvme0n1p4".into(), true, None), ("/dev/nvme0n1p4".into(), false, None)]
@@ -1040,30 +1044,45 @@ fn psboot_updated_from_the_menu() {
     k.saw(&[
         "watch Looking for an update from asahi.psboot.dev: new ? m1n1/boot.bin / download 41000000",
         "Update psboot? [0]: Back | ; Update psboot from asahi.psboot.dev | Changed: EFI/BOOT/BOOTAA64.EFI. New: \
-         m1n1/boot.bin. 41 MB or more to download. Written on /dev/nvme0n1p4; nothing else on it changes. Now psboot \
-         0.1.0+old.",
+         m1n1/boot.bin. 41 MB or more to download. Written on /dev/nvme0n1p4; nothing else on it changes. This is \
+         psboot 0.1.0+old, the one on /dev/nvme0n1p4.",
         "watch Updating psboot on /dev/nvme0n1p4: ",
         "psboot was updated: restart to use it [0]: Restart | To start psboot 0.1.0+new; this is 0.1.0+old; Later",
     ]);
     // Later.
     let mut k = Keys::new(&[Some(1), Some(1)]);
-    assert_eq!(update::flow(&mut k, &i, esp, None), Outcome::Nothing);
+    assert_eq!(update::flow(&mut k, &i, esp, None, "0.1.0+old"), Outcome::Nothing);
     // Up to date; a failed check; no partition known.
     let same =
         StandIn { updates_from: Some("h"), check: "echo now 0.1.0 EFI/BOOT/BOOTAA64.EFI".into(), ..Default::default() };
     let mut k = Keys::default();
-    assert_eq!(update::flow(&mut k, &same, esp, None), Outcome::Nothing);
-    k.saw(&["tell psboot is up to date: Its files on /dev/nvme0n1p4 are those h has. It is psboot 0.1.0."]);
+    assert_eq!(update::flow(&mut k, &same, esp, None, "0.1.0"), Outcome::Nothing);
+    k.saw(&[
+        "tell psboot is up to date: Its files on /dev/nvme0n1p4 are those h has. This is psboot 0.1.0, the one on \
+         /dev/nvme0n1p4.",
+    ]);
+    // Up to date, but the psboot running is not the one on the ESP: an update not restarted into yet.
+    let mut k = Keys::default();
+    update::flow(&mut k, &same, esp, None, "0.0.9");
+    k.saw(&[
+        "tell psboot is up to date: Its files on /dev/nvme0n1p4 are those h has. This is psboot 0.0.9; the one on \
+         /dev/nvme0n1p4 is 0.1.0. Restart to start it.",
+    ]);
+    // A psboot without .psbver on the ESP: the running one's alone.
+    let unknown = StandIn { updates_from: Some("h"), check: "true".into(), ..Default::default() };
+    let mut k = Keys::default();
+    update::flow(&mut k, &unknown, esp, None, "0.1.0");
+    k.saw(&["tell psboot is up to date: Its files on /dev/nvme0n1p4 are those h has. This is psboot 0.1.0."]);
     let failed = StandIn {
         updates_from: Some("h"),
         check: "echo psboot-install: no network; exit 1".into(),
         ..Default::default()
     };
     let mut k = Keys::default();
-    assert_eq!(update::flow(&mut k, &failed, esp, None), Outcome::Nothing);
+    assert_eq!(update::flow(&mut k, &failed, esp, None, "0.1.0"), Outcome::Nothing);
     k.saw(&["show The check failed: psboot-install: no network\nthe installer ended: exit status: 1"]);
     let mut k = Keys::default();
-    assert_eq!(update::flow(&mut k, &failed, None, None), Outcome::Nothing);
+    assert_eq!(update::flow(&mut k, &failed, None, None, "0.1.0"), Outcome::Nothing);
     assert_eq!(
         k.seen,
         ["tell Cannot update psboot: psboot does not know the partition it was started from: no stub or loader said."]

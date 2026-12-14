@@ -8,7 +8,9 @@
 #   WITH=<set>,...     the sets in psboot-<arch>.efi's initramfs, default bt,keymap,net,pad,wifi
 #   HOSTAP=<dir>       build/hostap.sh's wpa_supplicant and hostapd, built there unless both are; default: a scratch one
 #   UBOOT_SHIM=<file>  uefi/build.sh's (KEPT= as it takes it), made there: on the ESP, and on x86_64 the uefi plugin's
-#   BUILD=<build>      the UKIs' version, as psboot-build takes it; psboot-build's other inputs pass through
+#   BUILD=<build>      the UKIs' version, as psboot-build takes it, and psboot's own (its menu's v); default: the
+#                      checkout's commit by its time, 20261214050521-g78a93b37ae51
+# psboot-build's other inputs pass through.
 set -eu
 arch=$1
 case "$arch" in
@@ -27,6 +29,9 @@ cd "$(dirname "$0")/.."
 d=${CARGO_TARGET_DIR:-}
 r=${d:-target}/$arch-unknown-linux-musl/release g=${d:-plugins/target}/$arch-unknown-linux-gnu/release
 
+[ -n "${BUILD:-}" ] ||
+    BUILD=$(TZ=UTC git log -1 --abbrev=12 --date=format-local:%Y%m%d%H%M%S --format=%cd-g%h 2>/dev/null) || BUILD=''
+export BUILD
 sh build/rust.sh "$arch"
 if [ ! -e "$hostap/wpa_supplicant" ] || [ ! -e "$hostap/hostapd" ]; then
     bash build/hostap.sh "$hostap"

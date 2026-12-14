@@ -41,8 +41,18 @@ pub(crate) fn versions(lines: &[String]) -> Option<(String, String)> {
     })
 }
 
+/// Which psboot runs, `this`, and which is on the ESP, where they differ or the ESP's is not known: "This is psboot
+/// 0.1.0+b; the one on /dev/nvme0n1p4 is 0.1.0+a."
+fn which(f: &Found, esp: &str, this: &str) -> String {
+    match &f.now {
+        Some(now) if now == this => format!("This is psboot {this}, the one on {esp}."),
+        Some(now) => format!("This is psboot {this}; the one on {esp} is {now}."),
+        None => format!("This is psboot {this}."),
+    }
+}
+
 /// The line under the update on the confirmation.
-fn about(f: &Found, esp: &str) -> String {
+fn about(f: &Found, esp: &str, this: &str) -> String {
     let named = |w: &str| f.files.iter().filter(|x| x.0 == w).map(|x| x.2.as_str()).collect::<Vec<_>>().join(", ");
     let mut v = vec![];
     for (w, title) in [("changed", "Changed"), ("new", "New")] {
@@ -53,9 +63,7 @@ fn about(f: &Found, esp: &str) -> String {
     }
     let more = if f.files.iter().any(|x| x.1.is_none()) { " or more" } else { "" };
     v.push(format!("{}{more} to download. Written on {esp}; nothing else on it changes.", size(f.download)));
-    if let Some(now) = &f.now {
-        v.push(format!("Now psboot {now}."));
-    }
+    v.push(which(f, esp, this));
     v.join(" ")
 }
 
@@ -65,8 +73,15 @@ pub(crate) fn esp() -> Option<String> {
     Some(psboot_core::disk::node(&spec)?.display().to_string())
 }
 
-/// The screens: the check, the confirmation of what changes, the update, and the restart.
-pub(crate) fn flow(s: &mut dyn Screens, i: &dyn Installer, esp: Option<&str>, net: Option<&str>) -> Outcome {
+/// The screens: the check, the confirmation of what changes, the update, and the restart; `this` is the running
+/// psboot's version ([`crate::version`]).
+pub(crate) fn flow(
+    s: &mut dyn Screens,
+    i: &dyn Installer,
+    esp: Option<&str>,
+    net: Option<&str>,
+    this: &str,
+) -> Outcome {
     let from = i.updates_from().unwrap_or_default().to_string();
     let Some(esp) = esp else {
         s.tell(
@@ -88,11 +103,16 @@ pub(crate) fn flow(s: &mut dyn Screens, i: &dyn Installer, esp: Option<&str>, ne
     };
     let f = found(&lines);
     if f.files.is_empty() {
-        let now = f.now.as_ref().map_or(String::new(), |v| format!(" It is psboot {v}."));
-        s.tell("psboot is up to date", &format!("Its files on {esp} are those {from} has.{now}"));
+        let restart = match &f.now {
+            Some(now) if now != this => " Restart to start it.",
+            _ => "",
+        };
+        let which = which(&f, esp, this);
+        s.tell("psboot is up to date", &format!("Its files on {esp} are those {from} has. {which}{restart}"));
         return Outcome::Nothing;
     }
-    let confirm = [line("Back", "", "advanced"), line(format!("Update psboot from {from}"), about(&f, esp), "network")];
+    let confirm =
+        [line("Back", "", "advanced"), line(format!("Update psboot from {from}"), about(&f, esp, this), "network")];
     if s.choose("Update psboot?", &confirm, 0) != Some(1) {
         return Outcome::Nothing;
     }
@@ -101,9 +121,8 @@ pub(crate) fn flow(s: &mut dyn Screens, i: &dyn Installer, esp: Option<&str>, ne
         return Outcome::Nothing;
     };
     let restart = match versions(&lines) {
-        Some((old, new)) if old != "-" => format!("To start psboot {new}; this is {old}"),
-        Some((_, new)) => format!("To start psboot {new}"),
-        None => "To start the new psboot".into(),
+        Some((_, new)) => format!("To start psboot {new}; this is {this}"),
+        None => format!("To start the new psboot; this is {this}"),
     };
     let lines = [line("Restart", restart, "power"), line("Later", "The new psboot starts the next time", "advanced")];
     match s.choose("psboot was updated: restart to use it", &lines, 0) {
