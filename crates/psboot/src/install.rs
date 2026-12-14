@@ -34,12 +34,15 @@ pub trait Installer: Sync {
     fn store_how(&self) -> &'static str;
     /// Of `drives`, the ones it installs to.
     fn targets(&self, drives: &[Drive]) -> Vec<Target>;
-    /// The file systems and bootc backends it offers, its default first.
+    /// The file systems it offers, its default first.
     fn filesystems(&self) -> Vec<&'static Filesystem> {
         FILESYSTEMS.to_vec()
     }
-    fn backends(&self) -> Vec<Backend> {
-        Backend::ALL.to_vec()
+    /// The bootc backends it has for a root of `fs` on `drive`, its default first, each with why it is not offered
+    /// there, where it is not; `esp` is the partition psboot was started from.
+    fn backends(&self, fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
+        let _ = (fs, drive, esp);
+        Backend::ALL.map(|b| (b, None)).to_vec()
     }
     /// Starts an install by `settings` (psboot_images::settings' lines), on psboot's network interface `net` when it
     /// has one: its log comes on the child's stdout and stderr, and it exits 0 once installed.
@@ -71,10 +74,10 @@ pub trait Installer: Sync {
     fn removes(&self) -> bool {
         false
     }
-    /// Starts deleting partition `n` of `drive` (the kernel's name), which it made and named `name`: its log as
-    /// [`Installer::start`]'s.
-    fn remove(&self, drive: &str, n: u32, name: &str) -> Result<Child, String> {
-        let _ = (drive, n, name);
+    /// Starts deleting partition `n` of `drive` (the kernel's name), which it made and named `name`, and its boot
+    /// entries on `esp`, the partition psboot was started from: its log as [`Installer::start`]'s.
+    fn remove(&self, drive: &str, n: u32, name: &str, esp: Option<&str>) -> Result<Child, String> {
+        let _ = (drive, n, name, esp);
         Err("the installer removes nothing".into())
     }
     /// The host it updates psboot's own boot files from ([`Installer::update`]); None, the default, for one that
@@ -177,7 +180,7 @@ impl Plugin for Install {
         let Some(&kind) = shown(i).get(n) else { return Picked::Nothing };
         log!("{}", [ITEM, REMOVE_ITEM, UPDATE_ITEM][kind as usize]);
         let outcome = match kind {
-            Item::Remove => remove_flow(&mut Ui(None), i, &found, &free::system),
+            Item::Remove => remove_flow(&mut Ui(None), i, &found, &free::system, &free::on_esp),
             Item::Install => flow(&mut Ui(None), i, &found, net().as_deref()),
             Item::Update => update::flow(&mut Ui(None), i, update::esp().as_deref(), net().as_deref()),
         };
@@ -220,6 +223,8 @@ pub(crate) struct Found {
     pub layouts: Vec<Layout>,
     /// The catalog: None without a network, else what came.
     pub catalog: Option<Result<Vec<u8>, String>>,
+    /// The partition psboot was started from, as "Update psboot…" knows it.
+    pub esp: Option<String>,
 }
 
 /// An image to install.
@@ -388,10 +393,12 @@ pub(crate) struct Line {
     pub title: String,
     pub sub: String,
     pub icon: &'static str,
+    /// Grey: not to be had here, `sub` says why.
+    pub off: bool,
 }
 
 fn line(title: impl Into<String>, sub: impl Into<String>, icon: &'static str) -> Line {
-    Line { title: title.into(), sub: sub.into(), icon }
+    Line { title: title.into(), sub: sub.into(), icon, off: false }
 }
 
 /// An install's log as it comes, and whether it ended.
@@ -555,7 +562,9 @@ fn after_image(
             },
         };
         let Some(fs) = pick(s, "File system", &i.filesystems(), |f| f.name) else { continue };
-        let Some(backend) = pick(s, "bootc backend", &i.backends(), |b| b.name()) else { continue };
+        let Some(backend) = pick_backend(s, &i.backends(fs, t.drive, found.esp.as_deref())) else { continue };
+        // In free space, composefs's boot files go on psboot's ESP.
+        let esp = found.esp.as_deref().filter(|_| t.room.is_some() && backend.uses_esp());
         let (head, confirm) = match &t.room {
             None => {
                 let what = if t.target.what.is_empty() { "drive" } else { t.target.what.as_str() };
@@ -571,9 +580,12 @@ fn after_image(
             }
             Some(r) => {
                 let new = size(gib.map_or(r.bytes(t.drive.sector), |g| g << 30));
+                let beside = esp.map_or(String::new(), |e| {
+                    format!(" Its boot entries and kernels go on psboot's ESP, {e}, beside psboot's files.")
+                });
                 let what = format!(
                     "A new partition of {new} on {}, in the free space {}. {}Nothing on the drive is erased. Then {} \
-                     is installed.",
+                     is installed.{beside}",
                     model(t.drive),
                     free::place(t.drive, r),
                     free::renumbered(t.drive, r.slot, true),
@@ -591,7 +603,7 @@ fn after_image(
         let text = match t.room {
             None => settings_text(image, &t.target, fs, backend, runtime),
             Some(_) => settings_text(image, &t.target, fs, backend, runtime)
-                .and_then(|text| free::settings(text, &free::label(&image.name, &found.drives), gib)),
+                .and_then(|text| free::settings(text, &free::label(&image.name, &found.drives), gib, esp)),
         };
         let text = match text {
             Ok(t) => t,
@@ -753,6 +765,30 @@ fn pick<T: Copy>(s: &mut dyn Screens, head: &str, choices: &[T], name: impl Fn(&
     s.choose(head, &lines, 0).map(|n| choices[n])
 }
 
+/// One of the backends `choices` has, the first that is offered by default; one that is not is grey, with why, and
+/// picking it says so. With one, and none grey, there is nothing to ask.
+fn pick_backend(s: &mut dyn Screens, choices: &[(Backend, Option<String>)]) -> Option<Backend> {
+    let first = choices.iter().position(|c| c.1.is_none())?;
+    if choices.len() < 2 {
+        return Some(choices[first].0);
+    }
+    let lines: Vec<Line> = choices
+        .iter()
+        .enumerate()
+        .map(|(n, (b, why))| match why {
+            None => line(b.name(), if n == first { "Default" } else { "" }, "file"),
+            Some(w) => Line { off: true, ..line(b.name(), w, "file") },
+        })
+        .collect();
+    loop {
+        let n = s.choose("bootc backend", &lines, first)?;
+        match &choices[n] {
+            (b, None) => return Some(*b),
+            (b, Some(why)) => s.tell(&format!("No {} here", b.name()), why),
+        }
+    }
+}
+
 /// Runs the installer with `settings` and shows its log until it ends.
 fn run(s: &mut dyn Screens, i: &dyn Installer, settings: &str, head: &str, net: Option<&str>) -> Outcome {
     log!("install: the installer's settings:\n{}", settings.trim_end());
@@ -880,7 +916,8 @@ pub(crate) fn found(catalog: bool) -> Found {
     };
     let home = drives.iter().flat_map(nodes).filter(|n| home::is(std::path::Path::new(n))).collect();
     let layouts = drives.iter().flat_map(stores_on).collect();
-    Found { catalog: if catalog { catalog_now() } else { None }, drives, running, home, layouts }
+    let esp = update::esp();
+    Found { catalog: if catalog { catalog_now() } else { None }, drives, running, home, layouts, esp }
 }
 
 #[cfg(feature = "net")]
@@ -907,6 +944,7 @@ fn ui_items(items: &[Line]) -> Vec<ui::Item> {
         title: l.title.clone(),
         root: l.sub.clone(),
         look: ui::Look::system(l.icon, &l.title, ui::accent::DEVICE),
+        off: l.off,
         ..Default::default()
     };
     items.iter().map(item).collect()

@@ -1,6 +1,7 @@
 //! psboot's own installer, psboot-install, where a platform's build put it in psboot's initramfs with its config
 //! (psboot_images::installer): the image in a new partition in a drive's free space, sized here, nothing on another
-//! partition changed but the number of those after it; and "Remove Linux…", which deletes such a partition again.
+//! partition changed but the number of those after it, composefs's boot files on psboot's ESP beside psboot's; and
+//! "Remove Linux…", which deletes such a partition again, with its boot entries on that ESP.
 use super::{Doing, Drive, Found, Installer, Line, Outcome, Room, Screens, Target, line, model, run_child, size};
 use crate::log;
 use crate::stores::{part_node, with_store};
@@ -9,7 +10,7 @@ use psboot_blk::free::{self as room, MARK};
 use psboot_blk::gpt::Entry;
 use psboot_core::bls;
 use psboot_images::installer::{self, CANCEL, COMMAND, CONF, FREE, LIST};
-use psboot_images::settings::{self, Backend, get};
+use psboot_images::settings::{self, Backend, Filesystem, SharedEsp, get};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -145,14 +146,84 @@ pub(crate) fn label(name: &str, drives: &[Drive]) -> String {
     (1..).map(nth).find(|l| !taken(l)).unwrap_or(base.clone())
 }
 
-/// `text`, the settings, with the root's `label` and the partition's GiB (None: all of the free space).
-pub(crate) fn settings(text: String, label: &str, gib: Option<u64>) -> Result<String, String> {
+/// `text`, the settings, with the root's `label`, the partition's GiB (None: all of the free space) and, for
+/// composefs, `esp`, psboot's ESP.
+pub(crate) fn settings(text: String, label: &str, gib: Option<u64>, esp: Option<&str>) -> Result<String, String> {
     settings::check(settings::LABEL, label)?;
     let mut text = text + &format!("{}={label}\n", settings::LABEL);
     if let Some(g) = gib {
         text += &format!("{}={g}\n", settings::SIZE_GIB);
     }
+    if let Some(e) = esp {
+        settings::check(settings::ESP, e)?;
+        text += &format!("{}={e}\n", settings::ESP);
+    }
     Ok(text)
+}
+
+/// The bytes of a page of this kernel's memory.
+fn page_size() -> u64 {
+    u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
+}
+
+/// What `esp`, the partition psboot was started from, is to a composefs root in free space on `d`
+/// ([`SharedEsp`]): its type and file system as `d` lists them, and, where they are an ESP's of FAT, what `read`
+/// finds on it (where it is mounted, entries, loader.conf, room).
+pub(crate) fn shared_esp(
+    d: &Drive,
+    esp: Option<&str>,
+    read: &dyn Fn(&str) -> Result<SharedEsp, String>,
+) -> Result<SharedEsp, String> {
+    let esp = esp.ok_or("psboot does not know the partition it was started from")?;
+    let Some(p) = d.parts.iter().find(|p| part_node(&d.name, p.n) == esp) else {
+        return Ok(SharedEsp { same_drive: false, ..SharedEsp::default() });
+    };
+    let (is_esp, fat) = (p.kind.eq_ignore_ascii_case(psboot_blk::gpt::ESP), p.fs == "vfat");
+    match is_esp && fat {
+        true => read(esp),
+        false => Ok(SharedEsp { esp: is_esp, fat, ..SharedEsp::default() }),
+    }
+}
+
+/// The backends for a root of `fs` in free space on `d`: ostree, and composefs where its boot files can go on `esp`,
+/// psboot's ESP, with pages of `page` bytes; else why not.
+pub(crate) fn backends_on(
+    fs: &Filesystem,
+    d: &Drive,
+    esp: Option<&str>,
+    page: u64,
+    read: &dyn Fn(&str) -> Result<SharedEsp, String>,
+) -> Vec<(Backend, Option<String>)> {
+    let composefs = shared_esp(d, esp, read).and_then(|s| s.refused(fs, page));
+    vec![(Backend::Ostree, None), (Backend::Composefs, composefs.err())]
+}
+
+/// What is on the ESP `esp`, read-only: where it is mounted, and, where nowhere, its entries, loader.conf and room.
+fn read_esp(esp: &str) -> Result<SharedEsp, String> {
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    if let Some(at) = mounts.lines().find_map(|l| l.strip_prefix(esp)?.strip_prefix(' ')?.split(' ').next()) {
+        return Ok(SharedEsp { mounted: Some(at.into()), ..SharedEsp::default() });
+    }
+    with_store(esp, |top| {
+        let conf = |e: fs::DirEntry| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("conf"));
+        let entries = fs::read_dir(top.join("loader/entries")).into_iter().flatten().flatten().any(conf)
+            || top.join("loader/entries.staged").exists();
+        SharedEsp {
+            entries,
+            loader_conf: top.join("loader/loader.conf").exists(),
+            free: free_bytes(top),
+            ..SharedEsp::default()
+        }
+    })
+}
+
+fn free_bytes(top: &Path) -> u64 {
+    let Ok(c) = std::ffi::CString::new(top.as_os_str().as_encoded_bytes()) else { return 0 };
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    match unsafe { libc::statvfs(c.as_ptr(), &mut s) } {
+        0 => s.f_bavail as u64 * s.f_frsize as u64,
+        _ => 0,
+    }
 }
 
 /// Readable by root only.
@@ -185,9 +256,9 @@ impl Installer for Free {
         room_on(drive).ok()
     }
 
-    /// ostree's: composefs keeps its boot files on an ESP, and this installer writes none.
-    fn backends(&self) -> Vec<Backend> {
-        vec![Backend::Ostree]
+    /// ostree, and composefs where psboot-install would put its boot files on psboot's ESP ([`backends_on`]).
+    fn backends(&self, fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
+        backends_on(fs, drive, esp, page_size(), &read_esp)
     }
 
     fn start(&self, conf: &str, net: Option<&str>) -> Result<Child, String> {
@@ -222,8 +293,13 @@ impl Installer for Free {
         true
     }
 
-    fn remove(&self, drive: &str, n: u32, name: &str) -> Result<Child, String> {
-        spawn(&["remove", drive, &n.to_string(), "--name", name, "-y"])
+    fn remove(&self, drive: &str, n: u32, name: &str, esp: Option<&str>) -> Result<Child, String> {
+        let n = n.to_string();
+        let mut args = vec!["remove", drive, &n, "--name", name, "-y"];
+        if let Some(e) = esp {
+            args.extend(["--esp", e]);
+        }
+        spawn(&args)
     }
 
     /// update='s host.
@@ -244,22 +320,44 @@ impl Installer for Free {
     }
 }
 
-/// A partition "Remove Linux…" offers: its drive, it, and the system on it, where its root can be read.
+/// A partition "Remove Linux…" offers: its drive, it, the system on it, where its root or psboot's ESP says, and
+/// the titles of its entries on psboot's ESP (composefs's).
 pub(crate) struct Ours<'a> {
     pub drive: &'a Drive,
     pub part: &'a Partition,
     pub system: Option<String>,
+    pub on_esp: Vec<String>,
 }
 
+/// What reads the partition's system, and its entries on psboot's ESP.
+pub(crate) type Reads<'r> =
+    (&'r dyn Fn(&Drive, &Partition) -> Option<String>, &'r dyn Fn(&Drive, &Partition) -> Vec<String>);
+
 /// The partitions an installer made in free space ([`MARK`]).
-pub(crate) fn ours<'a>(found: &'a Found, system: &dyn Fn(&Drive, &Partition) -> Option<String>) -> Vec<Ours<'a>> {
+pub(crate) fn ours<'a>(found: &'a Found, (system, on_esp): Reads) -> Vec<Ours<'a>> {
     let mut v = vec![];
     for d in found.drives.iter().filter(|d| d.table == Table::Gpt) {
         for p in d.parts.iter().filter(|p| p.name.starts_with(MARK)) {
-            v.push(Ours { drive: d, part: p, system: system(d, p) });
+            let on_esp = on_esp(d, p);
+            let system = system(d, p).or_else(|| on_esp.first().cloned());
+            v.push(Ours { drive: d, part: p, system, on_esp });
         }
     }
     v
+}
+
+/// The titles of the entries on psboot's ESP whose root= names the file system on `p` by its UUID.
+pub(crate) fn on_esp(d: &Drive, p: &Partition) -> Vec<String> {
+    let Some(esp) = super::update::esp() else { return vec![] };
+    let Some(uuid) = psboot_blk::probe::probe(Path::new(&part_node(&d.name, p.n))).map(|f| f.uuid) else {
+        return vec![];
+    };
+    let want = format!("root=UUID={uuid}");
+    let names = |e: &bls::Entry| bls::options(e).iter().any(|o| o.eq_ignore_ascii_case(&want));
+    let titles = with_store(&esp, |top| {
+        bls::Root(top).entries().iter().filter(|(_, e)| names(e)).map(|(c, e)| bls::title(c, e)).collect()
+    });
+    titles.unwrap_or_default()
 }
 
 /// The system on partition `p` of `d`: the title of the first of its boot entries, read with the partition mounted
@@ -275,6 +373,15 @@ pub(crate) fn our_title(o: &Ours) -> String {
     format!("{} on {}", if o.part.label.is_empty() { name } else { &o.part.label }, model(o.drive))
 }
 
+/// " Its 2 boot entries on psboot's ESP go too, with the kernels only they name."; empty without.
+fn our_entries(o: &Ours) -> String {
+    match o.on_esp.len() {
+        0 => String::new(),
+        1 => " Its boot entry on psboot's ESP goes too, with the kernel only it names.".into(),
+        n => format!(" Its {n} boot entries on psboot's ESP go too, with the kernels only they name."),
+    }
+}
+
 /// "Partition 5 of nvme0n1, 64 GB, Fedora Linux 42".
 fn our_about(o: &Ours) -> String {
     let system = o.system.as_ref().map_or(String::new(), |s| format!(", {s}"));
@@ -287,10 +394,11 @@ pub(crate) fn remove_flow(
     i: &dyn Installer,
     look: &dyn Fn(bool) -> Found,
     system: &dyn Fn(&Drive, &Partition) -> Option<String>,
+    on_esp: &dyn Fn(&Drive, &Partition) -> Vec<String>,
 ) -> Outcome {
     s.busy("Looking for systems");
     let found = look(false);
-    let all = ours(&found, system);
+    let all = ours(&found, (system, on_esp));
     if all.is_empty() {
         s.tell("Nothing to remove", "No partition here was made by Install Linux… in free space.");
         return Outcome::Nothing;
@@ -305,7 +413,11 @@ pub(crate) fn remove_flow(
             line("Back", "", "advanced"),
             line(
                 format!("Delete partition {} of {drive}", p.n),
-                format!("{}. All on it is deleted. {then}Nothing else on the drive changes.", our_about(o)),
+                format!(
+                    "{}. All on it is deleted.{} {then}Nothing else on the drive changes.",
+                    our_about(o),
+                    our_entries(o)
+                ),
                 "warning",
             ),
         ];
@@ -317,7 +429,7 @@ pub(crate) fn remove_flow(
             continue;
         }
         log!("remove: partition {} ({}) of {}", p.n, p.name, o.drive.name);
-        let child = match i.remove(&o.drive.name, p.n, &p.name) {
+        let child = match i.remove(&o.drive.name, p.n, &p.name, found.esp.as_deref()) {
             Ok(c) => c,
             Err(e) => {
                 s.tell("The installer did not start", &e);

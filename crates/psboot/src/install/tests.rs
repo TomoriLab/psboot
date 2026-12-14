@@ -1,5 +1,6 @@
 use super::*;
 use psboot_blk::drives::{Partition, Table};
+use psboot_images::settings::{Filesystem, SharedEsp};
 use std::collections::VecDeque;
 use std::process::{Command, Stdio};
 
@@ -109,6 +110,9 @@ fn drive(name: &str, size: u64, usb: bool, model: &str, parts: &[(&str, &str, &s
     Drive { name: name.into(), size, usb, model: model.into(), table, parts, ..Default::default() }
 }
 
+/// What the stand-in removed: drive, partition, its name, psboot's ESP.
+type Removed = (String, u32, String, Option<String>);
+
 /// A platform: the NVMe disk is its "M.2 SSD", USB drives its "USB drive"; sda, where psboot runs from, it installs
 /// to as well. With `stores`, a store command.
 #[derive(Default)]
@@ -122,11 +126,13 @@ pub(crate) struct StandIn {
     pub saved: Mutex<Vec<(String, String, bool)>>,
     /// psboot-install's targets in free space, and its remove: what was removed (drive, partition, its name).
     pub free: bool,
-    pub removed: Mutex<Vec<(String, u32, String)>>,
+    pub removed: Mutex<Vec<Removed>>,
     /// psboot-install's update: its host, the check's script, and the updates started (ESP, check, network).
     pub updates_from: Option<&'static str>,
     pub check: String,
     pub updates: Mutex<Vec<(String, bool, Option<String>)>>,
+    /// What psboot's ESP is found to hold, for composefs in free space; None: it cannot be read.
+    pub shared: Option<SharedEsp>,
 }
 
 impl StandIn {
@@ -166,8 +172,12 @@ impl Installer for StandIn {
         drives.iter().filter_map(target).collect()
     }
 
-    fn backends(&self) -> Vec<Backend> {
-        vec![Backend::Ostree]
+    fn backends(&self, fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
+        if !self.free {
+            return vec![(Backend::Ostree, None)];
+        }
+        let read = |_: &str| self.shared.clone().ok_or_else(|| "it cannot be read".to_string());
+        super::free::backends_on(fs, drive, esp, 4096, &read)
     }
 
     fn start(&self, settings: &str, net: Option<&str>) -> Result<Child, String> {
@@ -196,8 +206,8 @@ impl Installer for StandIn {
         self.free
     }
 
-    fn remove(&self, drive: &str, n: u32, name: &str) -> Result<Child, String> {
-        self.removed.lock().unwrap().push((drive.into(), n, name.into()));
+    fn remove(&self, drive: &str, n: u32, name: &str, esp: Option<&str>) -> Result<Child, String> {
+        self.removed.lock().unwrap().push((drive.into(), n, name.into(), esp.map(String::from)));
         self.child()
     }
 
@@ -226,6 +236,7 @@ pub(crate) fn found(cat: Option<&str>) -> Found {
         home: vec!["/dev/sdc1".into()],
         layouts: vec![stored("sdb", &d('a'), Some(&catalog_json('b'))), stored("sdb", &d('e'), None)],
         catalog: cat.map(|c| Ok(c.as_bytes().to_vec())),
+        esp: None,
     }
 }
 
@@ -333,7 +344,8 @@ impl Keys {
 
 impl Screens for Keys {
     fn choose(&mut self, head: &str, items: &[Line], default: usize) -> Option<usize> {
-        let lines: Vec<String> = items.iter().map(|l| format!("{} | {}", l.title, l.sub)).collect();
+        let lines: Vec<String> =
+            items.iter().map(|l| format!("{} | {}{}", l.title, l.sub, if l.off { " (grey)" } else { "" })).collect();
         self.seen.push(format!("{head} [{default}]: {}", lines.join("; ")));
         self.answers.pop_front().unwrap_or(None)
     }
@@ -806,18 +818,36 @@ fn free_space_where_it_can_be_used() {
     assert_eq!(free::label("-_-_-_-_-_-_-_", &d), "-_-_-_-_-_-_");
     d[1].parts[1].name = "psboot:a-very-long".into();
     assert_eq!(free::label("a-very-long-name", &d), "a-very-2");
-    assert_eq!(free::settings("image=x\n".into(), "a", Some(64)), Ok("image=x\nlabel=a\nsize_gib=64\n".into()));
-    assert!(free::settings(String::new(), "a b", None).is_err());
+    assert_eq!(free::settings("image=x\n".into(), "a", Some(64), None), Ok("image=x\nlabel=a\nsize_gib=64\n".into()));
+    assert!(free::settings(String::new(), "a b", None, None).is_err());
+    let esp = Some("/dev/nvme0n1p4");
+    assert_eq!(free::settings(String::new(), "a", None, esp), Ok("label=a\nesp=/dev/nvme0n1p4\n".into()));
+    assert!(free::settings(String::new(), "a", None, Some("nvme0n1p4")).is_err());
 }
 
 #[test]
 fn an_install_in_free_space() {
     let i = StandIn { script: "echo psboot-install: done".into(), free: true, ..Default::default() };
     let f = Found { drives: free_drives(), catalog: Some(Ok(catalog_json('b').into_bytes())), ..Found::default() };
-    // bluefin; sda; Esc on the sizes, sda again, 64 GiB; ext4; Back on the confirmation, then sda, all of it, xfs,
-    // install; Boot it.
-    let keys =
-        [Some(1), Some(1), None, Some(1), Some(3), Some(0), Some(0), Some(1), Some(0), Some(2), Some(1), Some(0)];
+    // bluefin; sda; Esc on the sizes, sda again, 64 GiB; ext4; ostree; Back on the confirmation, then sda, all of
+    // it, xfs, composefs (grey: said why), ostree, install; Boot it.
+    let keys = [
+        Some(1),
+        Some(1),
+        None,
+        Some(1),
+        Some(3),
+        Some(0),
+        Some(0),
+        Some(0),
+        Some(1),
+        Some(0),
+        Some(2),
+        Some(1),
+        Some(0),
+        Some(1),
+        Some(0),
+    ];
     let (o, k) = walk(&keys, &i, f);
     assert_eq!(o, Outcome::Boot);
     k.saw(&[
@@ -827,13 +857,14 @@ fn an_install_in_free_space() {
         "Install bluefin on [0]",
         "Size of the new partition",
         "File system [0]",
+        "bootc backend [0]: ostree | Default; composefs | psboot does not know the partition it was started from \
+         (grey)",
         "Install on sda? [0]: Back | ; Install bluefin in free space | A new partition of 69 GB on sda, in the free \
          space after partition 2 (Linux). Nothing on the drive is erased. Then bluefin is installed.",
+        "tell No composefs here: psboot does not know the partition it was started from",
         "Install on sda? [0]: Back | ; Install bluefin in free space | A new partition of 168 GB on sda",
         "watch Installing bluefin on sda: psboot-install: done",
     ]);
-    // Only ostree: no backend to pick.
-    assert!(!k.seen.join("\n").contains("bootc backend"));
     let started = i.started.lock().unwrap();
     assert_eq!(
         started[..],
@@ -853,14 +884,56 @@ fn an_install_in_free_space() {
 fn an_install_on_a_mac() {
     let i = StandIn { script: "echo psboot-install: done".into(), free: true, ..Default::default() };
     let f = Found { drives: free_drives(), catalog: Some(Ok(catalog_json('b').into_bytes())), ..Found::default() };
-    // bluefin; the Mac's SSD; 64 GiB; ext4; install.
-    let (o, k) = walk(&[Some(1), Some(0), Some(3), Some(0), Some(1), Some(0)], &i, f);
+    // bluefin; the Mac's SSD; 64 GiB; ext4; ostree; install.
+    let (o, k) = walk(&[Some(1), Some(0), Some(3), Some(0), Some(0), Some(1), Some(0)], &i, f);
     assert_eq!(o, Outcome::Boot);
     k.saw(&[
         "Install on nvme0n1? [0]: Back | ; Install bluefin in free space | A new partition of 69 GB on nvme0n1, in \
          the free space between partition 4 (EFI system) and partition 5 (Apple recovery). Partition 5 (Apple \
          recovery) becomes partition 6. Nothing on the drive is erased. Then bluefin is installed.",
     ]);
+}
+
+/// composefs in free space: offered where psboot's ESP can take its boot files, which go there.
+#[test]
+fn composefs_beside_psboot() {
+    let esp = Some("/dev/nvme0n1p4");
+    let mut drives = free_drives();
+    drives[0].parts[3].fs = "vfat".into();
+    let ext4 = Filesystem::named("ext4").unwrap();
+    let why = |d: &Drive, esp: Option<&str>, fs: &Filesystem, page: u64, s: SharedEsp| {
+        free::backends_on(fs, d, esp, page, &|_| Ok(s.clone())).remove(1).1
+    };
+    let ok = SharedEsp::default();
+    assert_eq!(why(&drives[0], esp, ext4, 4096, ok.clone()), None);
+    assert_eq!(why(&drives[1], esp, ext4, 4096, ok.clone()).unwrap(), "psboot's ESP is on another drive");
+    assert_eq!(
+        why(&drives[0], Some("/dev/nvme0n1p3"), ext4, 4096, ok.clone()).unwrap(),
+        "psboot's partition is not an ESP"
+    );
+    let full = SharedEsp { entries: true, ..ok.clone() };
+    assert!(why(&drives[0], esp, ext4, 4096, full).unwrap().ends_with("one composefs system per ESP"));
+    let btrfs = Filesystem::named("btrfs").unwrap();
+    assert_eq!(why(&drives[0], esp, btrfs, 4096, ok.clone()), None);
+    assert!(why(&drives[0], esp, btrfs, 16384, ok.clone()).unwrap().contains("btrfs"));
+    let mut fat_less = free_drives();
+    fat_less[0].parts[3].fs = "apfs".into();
+    assert_eq!(why(&fat_less[0], esp, ext4, 4096, ok.clone()).unwrap(), "psboot's ESP is not FAT");
+
+    let i = StandIn { script: "echo psboot-install: done".into(), free: true, shared: Some(ok), ..Default::default() };
+    let catalog = Some(Ok(catalog_json('b').into_bytes()));
+    let f = Found { drives, catalog, esp: esp.map(String::from), ..Found::default() };
+    // bluefin; the Mac's SSD; all of it; ext4; composefs; install.
+    let (o, k) = walk(&[Some(1), Some(0), Some(0), Some(0), Some(1), Some(1), Some(0)], &i, f);
+    assert_eq!(o, Outcome::Boot);
+    k.saw(&[
+        "bootc backend [0]: ostree | Default; composefs | ",
+        "Then bluefin is installed. Its boot entries and kernels go on psboot's ESP, /dev/nvme0n1p4, beside \
+         psboot's files.",
+    ]);
+    let started = i.started.lock().unwrap();
+    assert!(started[0].0.contains("backend=composefs\n"), "{}", started[0].0);
+    assert!(started[0].0.ends_with("label=bluefin\nesp=/dev/nvme0n1p4\n"), "{}", started[0].0);
 }
 
 #[test]
@@ -884,8 +957,9 @@ fn removed_from_the_menu() {
     let system = |_: &Drive, p: &Partition| (p.n == 5).then(|| "Fedora Linux 42 (ostree:0)".to_string());
     // The first, not the table's last: Back on the confirmation, Back on the second, then deleted.
     let mut k = Keys::new(&[Some(0), None, Some(0), Some(1), Some(0), Some(0), Some(1), Some(1)]);
-    assert_eq!(free::remove_flow(&mut k, &i, &look(d.clone()), &system), Outcome::Boot);
-    assert_eq!(*i.removed.lock().unwrap(), [("nvme0n1".to_string(), 5, "psboot:fedora".to_string())]);
+    let none = |_: &Drive, _: &Partition| vec![];
+    assert_eq!(free::remove_flow(&mut k, &i, &look(d.clone()), &system, &none), Outcome::Boot);
+    assert_eq!(*i.removed.lock().unwrap(), [("nvme0n1".to_string(), 5, "psboot:fedora".to_string(), None)]);
     k.saw(&[
         "busy Looking for systems",
         "Remove [0]: fedora on nvme0n1 | Partition 5 of nvme0n1, 69 GB, Fedora Linux 42 (ostree:0); blue on nvme0n1 \
@@ -903,9 +977,26 @@ fn removed_from_the_menu() {
     ]);
     // None: said so.
     let mut k = Keys::default();
-    free::remove_flow(&mut k, &i, &look(free_drives()), &system);
+    free::remove_flow(&mut k, &i, &look(free_drives()), &system, &none);
     assert_eq!(k.seen[1], "tell Nothing to remove: No partition here was made by Install Linux… in free space.");
     assert_eq!(i.removed.lock().unwrap().len(), 1);
+    // A composefs system: its entries on psboot's ESP, which go too, and which name it.
+    let esp = Some("/dev/nvme0n1p4".to_string());
+    let look = |drives: Vec<Drive>| looks(vec![Found { drives, esp: esp.clone(), ..Found::default() }]);
+    let on_esp = |_: &Drive, p: &Partition| match p.n {
+        5 => vec!["Fedora Linux 43 (composefs)".to_string(), "Fedora Linux 42 (composefs)".to_string()],
+        _ => vec![],
+    };
+    let unread = |_: &Drive, _: &Partition| None;
+    let mut k = Keys::new(&[Some(0), Some(1), Some(1)]);
+    assert_eq!(free::remove_flow(&mut k, &i, &look(d.clone()), &unread, &on_esp), Outcome::Boot);
+    k.saw(&[
+        "Remove [0]: fedora on nvme0n1 | Partition 5 of nvme0n1, 69 GB, Fedora Linux 43 (composefs); blue",
+        "Delete partition 5 of nvme0n1 | Partition 5 of nvme0n1, 69 GB, Fedora Linux 43 (composefs). All on it is \
+         deleted. Its 2 boot entries on psboot's ESP go too, with the kernels only they name. Partitions 6 to 7",
+    ]);
+    let removed = i.removed.lock().unwrap();
+    assert_eq!(removed[1], ("nvme0n1".to_string(), 5, "psboot:fedora".to_string(), esp.clone()));
 }
 
 #[test]

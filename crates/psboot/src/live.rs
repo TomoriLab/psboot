@@ -103,7 +103,7 @@ pub(crate) fn offers(found: &Found, i: Option<&dyn Installer>) -> Vec<Offer> {
 }
 
 fn line(title: String, sub: String, icon: &'static str) -> Line {
-    Line { title, sub, icon }
+    Line { title, sub, icon, off: false }
 }
 
 /// The screens, from the image to its boot; `look` reads the drives, the stores and, when asked to, the catalog;
