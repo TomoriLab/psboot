@@ -325,6 +325,9 @@ pub(crate) struct Keys {
     /// Watching the install: Cancel first, then until it ends.
     pub cancel: bool,
     pub stop: bool,
+    /// Watching it: Log first, then until it ends; what it did then.
+    pub log: bool,
+    pub now: Option<Now>,
 }
 
 impl Keys {
@@ -363,6 +366,12 @@ impl Screens for Keys {
     }
 
     fn watch(&mut self, head: &str, stop: &str, log: &Log) -> Watch {
+        if std::mem::take(&mut self.log) {
+            while log.lines.lock().unwrap().len() < 2 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return Watch::Log;
+        }
         if std::mem::take(&mut self.cancel) {
             self.seen.push(format!("watch {head}: {stop}"));
             return Watch::Cancel;
@@ -371,6 +380,7 @@ impl Screens for Keys {
             std::thread::sleep(Duration::from_millis(10));
         }
         self.seen.push(format!("watch {head}: {}", log.last(2).join(" / ")));
+        self.now = Some(log.now());
         Watch::Ended
     }
 
@@ -465,7 +475,10 @@ fn a_stored_image_cancelled_and_failed() {
     assert!(seen.contains("Image [0]: bazzite | stable, stored on sdb\n"), "{seen}");
     assert!(seen.contains("confirm Stop the install?"), "{seen}");
     assert!(
-        seen.ends_with("show The install failed: ps5-install: partitioning\nps5-install: cancelled\nthe installer ended: exit status: 1"),
+        seen.ends_with(
+            "show The install failed: ps5-install: partitioning\nps5-install: cancelled\nthe installer ended: exit status: \
+             1\n\nThe whole log: /tmp/psboot-install.log (c, then cat /tmp/psboot-install.log)"
+        ),
         "{seen}"
     );
 }
@@ -576,7 +589,7 @@ fn a_download_cancelled_or_failing() {
         let seen = k.seen.join("\n");
         assert_eq!(seen.contains("confirm Stop the download?"), cancel, "{seen}");
         assert!(seen.contains("show The download failed: "), "{seen}");
-        assert!(seen.contains(&format!("{last}\nthe installer ended: exit status: 1\nImage [0]: ")), "{seen}");
+        assert!(seen.contains(&format!("{last}\nthe installer ended: exit status: 1\n\nThe whole log: ")), "{seen}");
     }
 }
 
@@ -1071,4 +1084,33 @@ fn what_the_update_says() {
     assert_eq!(f.download, 5);
     assert_eq!(update::versions(&["version - 2 x".to_string()]), Some(("-".into(), "2".into())));
     assert_eq!(update::versions(&lines), None);
+}
+
+/// What it does and how far, on the screen; its progress not in the log.
+#[test]
+fn steps_and_progress() {
+    let log = Log::default();
+    let lines = [
+        "psboot-install: getting the installer runtime x",
+        "psboot-install: step: Downloading the installer",
+        "psboot-install: progress: 41% 5 of 12 MiB",
+        "method: making an ext4 file system on /dev/nvme0n1p5",
+        "psboot-install: step: Downloading the image",
+        "psboot-install: progress: 3 MiB",
+    ];
+    let logged: Vec<bool> = lines.iter().map(|l| log.add(l)).collect();
+    assert_eq!(logged, [true, true, false, true, true, false]);
+    assert_eq!(log.now(), Now { step: "Downloading the image".into(), percent: None, detail: "3 MiB".into() });
+    assert_eq!(log.last(9), [lines[0], lines[1], lines[3], lines[4]]);
+    log.add("psboot-install: progress: 7% 1 of 12 MiB");
+    log.add("psboot-install: step: Writing the boot files");
+    assert_eq!(log.now(), Now { step: "Writing the boot files".into(), ..Now::default() });
+    // Before it says: what the screen starts with.
+    let i =
+        StandIn { script: "echo x: step: Writing; echo x: progress: 50%; echo x: done".into(), ..Default::default() };
+    let mut k = Keys { log: true, ..Default::default() };
+    assert!(run_child(&mut k, &i, i.child().unwrap(), "Saving", Doing::Store));
+    k.saw(&["show Saving: the log so far: x: step: Writing\nx: done", "watch Saving: x: step: Writing / x: done"]);
+    assert_eq!(k.now, Some(Now { step: "Writing".into(), percent: Some(50), detail: String::new() }));
+    assert_eq!(Doing::Store.first(), "Getting ready");
 }

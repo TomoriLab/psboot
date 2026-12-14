@@ -15,6 +15,7 @@ use crate::{Picked, Place, Plugin, log, policy, title, ui};
 use psboot_blk::gpt;
 use psboot_core::home;
 use psboot_images::catalog::{self, List};
+use psboot_images::installer::{self, Said};
 use psboot_images::oci::Platform;
 use psboot_images::settings::{self, Backend, FILESYSTEMS, Filesystem};
 use psboot_images::store::{self as layout, DIR};
@@ -113,9 +114,10 @@ const UPDATE_ITEM: &str = "Update psboot…";
 /// The most the catalog may have.
 #[cfg(feature = "net")]
 const JSON_MAX: u64 = 4 << 20;
-/// The settings handed over, for the log; how many of the log's last lines are shown.
-const LAST_LINES: usize = 12;
+/// How many of the log's last lines a failure shows.
 const FAILED_LINES: usize = 40;
+/// Where psboot-install's `auto` keeps its whole log, and so a platform's installer on it.
+const INSTALL_LOG: &str = "/tmp/psboot-install.log";
 
 pub struct Install;
 
@@ -401,14 +403,42 @@ fn line(title: impl Into<String>, sub: impl Into<String>, icon: &'static str) ->
     Line { title: title.into(), sub: sub.into(), icon, off: false }
 }
 
-/// An install's log as it comes, and whether it ended.
+/// What the installer says it does ([`installer::Said`]), and how far, of 100 when it knows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Now {
+    pub step: String,
+    pub percent: Option<u8>,
+    pub detail: String,
+}
+
+/// An install's log as it comes, what it does now, and whether it ended.
 #[derive(Default)]
 pub(crate) struct Log {
     pub lines: Mutex<Vec<String>>,
+    pub now: Mutex<Now>,
     pub ended: Mutex<bool>,
 }
 
 impl Log {
+    /// A line of the child's: what it does now, or one of the log's. Whether it is the log's: progress is not.
+    pub fn add(&self, line: &str) -> bool {
+        let mut now = self.now.lock().unwrap();
+        match installer::said(line) {
+            Said::Progress(percent, detail) => {
+                (now.percent, now.detail) = (percent, detail.to_string());
+                return false;
+            }
+            Said::Step(step) => *now = Now { step: step.to_string(), ..Now::default() },
+            Said::Log => {}
+        }
+        self.lines.lock().unwrap().push(line.to_string());
+        true
+    }
+
+    pub fn now(&self) -> Now {
+        self.now.lock().unwrap().clone()
+    }
+
     pub fn last(&self, n: usize) -> Vec<String> {
         let l = self.lines.lock().unwrap();
         l[l.len().saturating_sub(n)..].to_vec()
@@ -425,6 +455,8 @@ pub(crate) enum Watch {
     Ended,
     /// Esc or Cancel while it runs.
     Cancel,
+    /// Its log so far, asked for.
+    Log,
 }
 
 /// The screens the chooser shows.
@@ -435,7 +467,8 @@ pub(crate) trait Screens {
     fn show(&mut self, head: &str, text: &str);
     /// Shown until the next screen.
     fn busy(&mut self, text: &str);
-    /// The log until it ends; `stop` is what Cancel does.
+    /// What it does and how far ([`Log::now`]) until it ends, Cancel in its place whatever the log; `stop` is what
+    /// Cancel does.
     fn watch(&mut self, head: &str, stop: &str, log: &Log) -> Watch;
     /// Whether to stop the install or the store.
     fn confirm(&mut self, label: &str, note: &str) -> bool;
@@ -821,6 +854,16 @@ pub(crate) enum Doing {
 }
 
 impl Doing {
+    /// What it does before it says ([`Now::step`]).
+    fn first(self) -> &'static str {
+        match self {
+            Doing::Install | Doing::Store => "Getting ready",
+            Doing::Remove => "Removing",
+            Doing::Check => "Looking for an update",
+            Doing::Update => "Updating",
+        }
+    }
+
     fn noun(self) -> &'static str {
         match self {
             Doing::Install => "install",
@@ -832,8 +875,8 @@ impl Doing {
     }
 }
 
-/// Shows `child`'s log under `head` until it ends, Cancel stopping it once agreed to; whether it succeeded. A failure
-/// shows the log's last lines.
+/// Shows how far `child` is under `head` until it ends, Cancel stopping it once agreed to, its log when asked for;
+/// whether it succeeded. A failure shows the log's last lines and where the rest is.
 pub(crate) fn run_child(s: &mut dyn Screens, i: &dyn Installer, child: Child, head: &str, doing: Doing) -> bool {
     watched(s, i, child, head, doing).is_some()
 }
@@ -848,6 +891,7 @@ pub(crate) fn watched(
 ) -> Option<Vec<String>> {
     let noun = doing.noun();
     let log = Arc::new(Log::default());
+    log.now.lock().unwrap().step = doing.first().into();
     let ok = follow(child, log.clone(), noun);
     let note = match doing {
         Doing::Install | Doing::Remove => "It stops after the step it is in.",
@@ -860,13 +904,23 @@ pub(crate) fn watched(
             Watch::Ended => break,
             Watch::Cancel if s.confirm(&format!("Stop the {noun}?"), note) => i.cancel(),
             Watch::Cancel => {}
+            Watch::Log => s.show(&format!("{head}: the log so far"), &log.lines.lock().unwrap().join("\n")),
         }
     }
     if ok.lock().unwrap().unwrap_or(false) {
         return Some(log.lines.lock().unwrap().clone());
     }
-    s.show(&format!("The {noun} failed"), &log.last(FAILED_LINES).join("\n"));
+    s.show(&format!("The {noun} failed"), &failed(doing, &log.last(FAILED_LINES)));
     None
+}
+
+/// A failure's page: the log's last lines, then where the whole log is.
+fn failed(doing: Doing, last: &[String]) -> String {
+    let whole = match doing {
+        Doing::Install => format!("{INSTALL_LOG} (c, then cat {INSTALL_LOG})"),
+        d => format!("the kernel's, its lines that start \"{}: \" (c, then dmesg)", d.noun()),
+    };
+    format!("{}\n\nThe whole log: {whole}", last.join("\n"))
 }
 
 /// The child's output into `log`, a line at a time, and once it ends whether it succeeded.
@@ -885,8 +939,9 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
             let log = log.clone();
             std::thread::spawn(move || {
                 for l in BufReader::new(r).lines().map_while(Result::ok) {
-                    log!("{noun}: {l}");
-                    log.lines.lock().unwrap().push(l);
+                    if log.add(&l) {
+                        log!("{noun}: {l}");
+                    }
                 }
             })
         })
@@ -979,26 +1034,24 @@ impl Screens for Ui {
         }
     }
 
-    /// The log's last lines under the menu's corner, Cancel to pick, until the child ends.
+    /// The step and its bar under the head, Cancel and Log below them in their places, until the child ends.
     fn watch(&mut self, head: &str, stop: &str, log: &Log) -> Watch {
         self.0 = None;
-        let cancel = ui_items(&[line("Cancel", stop, "warning")]);
-        let notes = || log.last(LAST_LINES);
+        let entries = ui_items(&[line("Cancel", stop, "warning"), line("Log", "What it said so far", "file")]);
+        let bar = || {
+            let now = log.now();
+            Some(ui::Bar { step: now.step, part: now.percent.map(|p| p as f32 / 100.0), detail: now.detail })
+        };
         let ended = || log.ended();
         loop {
             if log.ended() {
                 return Watch::Ended;
             }
-            let menu = ui::Menu {
-                title: head,
-                entries: &cancel,
-                back: true,
-                notes: &notes,
-                news: &ended,
-                ..Default::default()
-            };
+            let menu =
+                ui::Menu { title: head, entries: &entries, back: true, bar: &bar, news: &ended, ..Default::default() };
             match ui::choose(menu) {
                 ui::Choice::News(..) => return Watch::Ended,
+                ui::Choice::Boot(1) => return Watch::Log,
                 ui::Choice::Boot(_) | ui::Choice::Back => return Watch::Cancel,
                 _ => std::thread::sleep(Duration::from_millis(100)),
             }
