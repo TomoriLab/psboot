@@ -480,7 +480,7 @@ mod tests {
     /// A catalog naming bazzite:stable (alias latest) at `image` and the runtime at `runtime`.
     fn catalog(image: &str, runtime: &str) -> Vec<u8> {
         format!(
-            r#"{{"version":3,"platforms":{{"ps5":{{"method":"bootc","runtime":"ghcr.io/o/ps5-install-runtime@{runtime}",
+            r#"{{"version":3,"platforms":{{"ps5":{{"method":"bootc","runtime":"ghcr.io/o/psboot-install-runtime@{runtime}",
               "images":[{{"name":"bazzite","image":"{O}bazzite:stable","tag":"stable","aliases":["latest"],"digest":"{image}"}},
                         {{"name":"bluefin","image":"{O}bluefin:lts","tag":"lts","digest":"{}"}}]}}}}}}"#,
             d('b')
@@ -505,7 +505,7 @@ mod tests {
         let bluefin = held("bluefin", &d('b'), Some(catalog(&d('1'), &d('e'))));
         let rt = held("runtime-eeeeeeeeeeee", &d('e'), None);
         let all = [new.clone(), old.clone(), bluefin.clone(), rt.clone()];
-        let rt_of = |c| Some(format!("ghcr.io/o/ps5-install-runtime@{}", d(c)));
+        let rt_of = |c| Some(format!("ghcr.io/o/psboot-install-runtime@{}", d(c)));
         let (got, bad) = image_of(&all, P, &bazzite);
         assert_eq!(got.map(|(l, s)| (l.name.as_str(), s.digest, s.runtime)), Some(("bazzite-new", d('2'), rt_of('f'))));
         assert!(bad.is_empty());

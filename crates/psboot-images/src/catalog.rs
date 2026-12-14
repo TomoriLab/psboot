@@ -227,7 +227,7 @@ mod tests {
     pub fn sample() -> String {
         format!(
             r#"{{"version":3,"platforms":{{
-  "ps5":{{"method":"bootc","runtime":"ghcr.io/o/ps5-install-runtime@{rt}",
+  "ps5":{{"method":"bootc","runtime":"ghcr.io/o/psboot-install-runtime@{rt}",
     "images":[
       {{"name":"bazzite","base":"ghcr.io/ublue-os/bazzite:stable","kernel":"ogc","image":"{O}bazzite:stable","tag":"stable","aliases":["latest","stable-43"],"digest":"{a}"}},
       {{"name":"bluefin","base":"ghcr.io/ublue-os/bluefin:stable","image":"{O}bluefin:stable","tag":"stable","aliases":["gts"],"digest":"{b}"}},
@@ -306,8 +306,8 @@ mod tests {
         assert_eq!(Catalog::parse(b"\xff"), Err("the catalog is not text".into()));
         let bad = sample().replace(&d('b'), "sha256:abc");
         assert_eq!(e(&bad), format!("ps5: {O}bluefin:stable: sha256:abc: not a sha256 digest"));
-        let bad = sample().replace(&format!("ps5-install-runtime@{}", d('e')), "ps5-install-runtime:latest");
-        assert_eq!(e(&bad), "ps5: the runtime ghcr.io/o/ps5-install-runtime:latest is not named by a sha256 digest");
+        let bad = sample().replace(&format!("psboot-install-runtime@{}", d('e')), "psboot-install-runtime:latest");
+        assert_eq!(e(&bad), "ps5: the runtime ghcr.io/o/psboot-install-runtime:latest is not named by a sha256 digest");
         let none = Catalog::parse(br#"{"version":3}"#).unwrap();
         assert!(none.platforms.is_empty());
         let null = Catalog::parse(

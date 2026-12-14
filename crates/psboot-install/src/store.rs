@@ -463,7 +463,7 @@ mod tests {
     fn catalog(image: Option<&str>, runtime: char) -> String {
         let digest = image.map_or("null".into(), |d| format!("\"{d}\""));
         format!(
-            r#"{{"version":3,"platforms":{{"ps5":{{"method":"bootc","runtime":"ghcr.io/o/ps5-install-runtime@{}",
+            r#"{{"version":3,"platforms":{{"ps5":{{"method":"bootc","runtime":"ghcr.io/o/psboot-install-runtime@{}",
               "images":[{{"name":"bazzite","image":"{O}bazzite:stable","tag":"stable","aliases":["latest"],"digest":{digest}}},
                         {{"name":"bluefin","image":"{O}bluefin:lts","tag":"lts"}}]}}}}}}"#,
             d(runtime)
@@ -498,7 +498,7 @@ mod tests {
         let _ = fs::remove_dir_all(&t);
         let (a, b) = (t.join("a"), t.join("b"));
         let bazzite = format!("{O}bazzite:stable");
-        let rt = |c| format!("ghcr.io/o/ps5-install-runtime@{}", d(c));
+        let rt = |c| format!("ghcr.io/o/psboot-install-runtime@{}", d(c));
         let settings_rt = rt('9');
         let by = |image: char, runtime: char| Some(catalog(Some(&d(image)), runtime));
 
