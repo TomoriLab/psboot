@@ -4,7 +4,7 @@ use crate::evdev::{EV_KEY, KEY_LEFTSHIFT, KEY_RIGHTSHIFT};
 use crate::input::{Inputs, Key, Term, hot, key, term_hot, term_key};
 use crate::out::{Out, menu_tty};
 use crate::pointer::Act;
-use crate::{beep, quiet, serial};
+use crate::{beep, serial, settle};
 use psboot_core::debug;
 use psboot_core::icon::Look;
 use std::time::{Duration, Instant};
@@ -239,7 +239,7 @@ pub fn choose(menu: Menu) -> Choice {
     }
     if !out.handed() {
         out.done();
-        quiet(false);
+        settle();
     }
     choice
 }
@@ -251,7 +251,7 @@ pub fn let_go() {
         && !out.handed()
     {
         out.done();
-        quiet(false);
+        settle();
     }
 }
 

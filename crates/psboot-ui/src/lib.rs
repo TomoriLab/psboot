@@ -85,7 +85,7 @@ impl Screen {
                 log!("no screen; the boot menu on the serial console");
                 self.up = true;
             } else if !self.up {
-                quiet(false);
+                settle();
                 log!("no screen; no boot menu");
             }
         }
@@ -128,6 +128,13 @@ pub fn quiet(on: bool) {
     }
     if QUIET.swap(on, Ordering::Relaxed) != on {
         printk(on);
+    }
+}
+
+/// The menu's quiet over, nothing having failed: as psboot.quiet has it ([`hush`]), the console's otherwise.
+pub(crate) fn settle() {
+    if !psboot_core::hushed() {
+        quiet(false);
     }
 }
 
