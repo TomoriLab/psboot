@@ -68,7 +68,8 @@ async function run(id, until, display, net) {
   const end = await boot({
     kernel,
     stage1,
-    cmdline: `${net ? "psboot.url=http://psboot.test/entries.txt psboot.root=net" : "psboot.root=LABEL=psboot-test"} ${
+    // psboot.quiet=0: its lines on the console, which the checks read.
+    cmdline: `psboot.quiet=0 ${net ? "psboot.url=http://psboot.test/entries.txt psboot.root=net" : "psboot.root=LABEL=psboot-test"} ${
       id ? `psboot.entry=${id}` : "psboot.menu=1"
     }`,
     opts: {
