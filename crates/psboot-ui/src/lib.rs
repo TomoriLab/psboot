@@ -111,8 +111,8 @@ pub fn on_power(f: fn()) {
     let _ = POWER.set(f);
 }
 
-/// Drivers' kernel lines off the console too until the menu or a failure ([`quiet`]), with
-/// psboot.quiet=1: a boot logo stays.
+/// Drivers' kernel lines off the console too until the menu or a failure ([`quiet`]), unless psboot.quiet=0: a
+/// boot logo stays.
 pub fn hush() {
     if psboot_core::hushed() && !QUIET.swap(true, Ordering::Relaxed) {
         printk(true);

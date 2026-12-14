@@ -2,8 +2,9 @@
 
 run() { # <name> <what the serial log must show at the end> <extra kernel arguments>; FW=uefi|bios: from a disk, FW=pc|board: PSBOOT_OUT; WIN=<disk>: that one only, EXTRA=<disk>: that one too; both restart; DRIVE=<disk>: that one too, read-only, with FW=pc|board too; MENU=: no psboot.menu=6
     local name="$1" want="$2" args="$3" ok=0 ui=fb n=0 boot keys="${KEYS:-}" gpu=(-device "$GPU") serial=(-serial "file:$W/serial")
-    # printk.time=1: psboot's kernel has no timestamps, and said() knows the kernel's lines by theirs.
-    local cmdline="${PROFILE:-}console=$CON panic=-1 printk.time=1 ${MENU-psboot.menu=6} $args"
+    # printk.time=1: psboot's kernel has no timestamps, and said() knows the kernel's lines by theirs. psboot.quiet=0:
+    # psboot's lines on the serial console, which the checks read; a run's own psboot.quiet=1 comes after it.
+    local cmdline="${PROFILE:-}console=$CON panic=-1 printk.time=1 psboot.quiet=0 ${MENU-psboot.menu=6} $args"
     local disks=(-drive "file=$W/root.img,format=raw,if=virtio" -drive "file=$W/esp.img,format=raw,if=virtio"
         ${BOOTC_DISK:+-drive "file=$BOOTC_DISK,format=raw,if=virtio,snapshot=${SNAPSHOT:-on}"}
         ${CRYPT:+-drive "file=$W/crypt.img,format=raw,if=virtio,snapshot=on"}

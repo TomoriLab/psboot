@@ -144,8 +144,8 @@ pub fn listen(f: fn(&str)) {
     let _ = HEARD.set(f);
 }
 
-/// A line of [`log!`]: on the console, or with psboot.quiet=1 on the kernel's command line only in the kernel's
-/// log (a boot logo stays) until [`loud`]. Not psboot/config's: reading it logs.
+/// A line of [`log!`]: on the console, or [`hushed`] only in the kernel's log (a boot logo stays) until [`loud`].
+/// Not psboot/config's: reading it logs.
 pub fn say(line: &str) {
     if let Some(f) = HEARD.get() {
         f(line);
@@ -158,9 +158,21 @@ pub fn say(line: &str) {
     println!("{}: {line}", name());
 }
 
-/// psboot.quiet=1 on the kernel's command line, and no [`loud`] yet.
+/// psboot.quiet on the kernel's command line, else [`hush_by_default`]'s, and no [`loud`] yet.
 pub fn hushed() -> bool {
-    !LOUD.load(Ordering::Relaxed) && kernel_option("quiet").as_deref().and_then(boolean) == Some(true)
+    !LOUD.load(Ordering::Relaxed) && quiet(kernel_option("quiet").as_deref(), HUSH.load(Ordering::Relaxed))
+}
+
+static HUSH: AtomicBool = AtomicBool::new(false);
+
+/// [`hushed`] unless psboot.quiet=0: psboot's own default, not that of a program in the OS that logs.
+pub fn hush_by_default() {
+    HUSH.store(true, Ordering::Relaxed);
+}
+
+/// psboot.quiet's value, if any, else `default`: one that is no boolean is none.
+fn quiet(value: Option<&str>, default: bool) -> bool {
+    value.and_then(boolean).unwrap_or(default)
 }
 
 /// [`log!`] on the console from now on: a shell has it, or something failed.
@@ -297,6 +309,12 @@ mod tests {
         set_kernel_cmdline(" ro psboot.set-test=1 ");
         assert_eq!(kernel_cmdline(), "ro psboot.set-test=1");
         assert_eq!(kernel_option("set-test").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn quiet_by_default_unless_psboot_quiet_0() {
+        assert!(quiet(None, true) && quiet(Some("1"), true) && quiet(Some("yes"), false) && quiet(Some("x"), true));
+        assert!(!quiet(Some("0"), true) && !quiet(Some("off"), true) && !quiet(None, false));
     }
 
     #[test]

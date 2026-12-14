@@ -68,8 +68,9 @@ fn push(colour: u32, line: String) {
     NEWS.store(true, Ordering::Relaxed);
 }
 
+/// Not with psboot.quiet: a line of psboot's that matters comes with the console back ([`crate::quiet`]).
 fn heard(line: &str) {
-    if !STOP.load(Ordering::Relaxed) {
+    if !STOP.load(Ordering::Relaxed) && !psboot_core::hushed() {
         push(OURS, format!("{}: {line}", psboot_core::name()));
     }
 }
@@ -179,14 +180,16 @@ fn record(b: &[u8]) -> Option<(u32, String)> {
     (priority < 7).then(|| (priority, text.lines().next().unwrap_or_default().to_string()))
 }
 
-/// Reads what the kernel logged since; whether there was any.
+/// Reads what the kernel logged since; whether there was any to show: with psboot.quiet only errors, as the
+/// kernel's `quiet` has them on the console.
 fn read(kmsg: &mut File) -> bool {
     let mut buf = [0u8; 8192];
     let mut any = false;
+    let most = if psboot_core::hushed() { 3 } else { 6 };
     for _ in 0..BURST {
         match kmsg.read(&mut buf) {
             Ok(n) => {
-                if let Some((level, text)) = record(&buf[..n]) {
+                if let Some((level, text)) = record(&buf[..n]).filter(|r| r.0 <= most) {
                     push(if level <= 3 { ERROR } else { KERNEL }, text);
                     any = true;
                 }

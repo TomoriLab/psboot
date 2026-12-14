@@ -778,6 +778,7 @@ fn picked_on(dev: &Path, wants: &[Want]) -> (Vec<(PathBuf, bls::Entry)>, usize) 
 /// starts psboot again, is unmounted.
 fn setup(title: &'static str, plugins: Vec<&'static dyn Plugin>) {
     let _ = SETUP.set((title, plugins));
+    psboot_core::hush_by_default();
     ui::hush();
     ui::logo_log();
     self::plugins().iter().filter_map(|p| p.layout()).for_each(bls::add_layout);
