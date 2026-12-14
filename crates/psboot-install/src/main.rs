@@ -1,11 +1,12 @@
 //! psboot-install: psboot's own installer, psboot_install with the generic platform ([`psboot_install::generic`]),
 //! as psboot's "Install Linux…" runs it: a new partition in a drive's free space, nothing on another partition
-//! changed but the number of those after it; `remove` deletes one again.
+//! changed but the number of those after it; `remove` deletes one again; `update` puts psboot's new boot files on its
+//! ESP.
 use psboot_images::installer::CONF;
 use psboot_install::generic::{self, GENERIC};
 use psboot_install::platform::{self, Platform};
 use psboot_install::runtime::PLATFORM;
-use psboot_install::{Res, auto, config, free, log, me, method, net, store};
+use psboot_install::{Res, auto, config, free, log, me, method, net, store, update};
 use std::path::Path;
 use std::process::exit;
 
@@ -24,6 +25,10 @@ Usage:
                                  store IMAGE and the installer runtime in the image store (psboot/images/) on
                                  DRIVE, a FAT, exFAT or ext4 partition or the directory one is mounted on, for an
                                  install without the network; with IMAGE's live files for psboot's Try Linux…
+  psboot-install update --esp PARTITION [--check] [--net IFACE]
+                                 psboot's boot files on PARTITION, the ESP psboot was started from, as the
+                                 directory the config's update= names has them (its SHA256SUMS): the files that
+                                 differ downloaded and checked first, then each replaced; nothing else written
   psboot-install method ARGS...  the image list's own commands, in its runtime (see the list's README)
 
 Options:
@@ -33,8 +38,11 @@ Options:
   --catalog URL        store: the catalog to read (default: the image list's)
   --live               store: and IMAGE's live files
   --settings FILE      auto: the settings to follow
-  --net IFACE          auto: the network is up on IFACE already (psboot's): no Wi-Fi or DHCP
-  --config FILE        the platform's config (default /etc/psboot/install.conf): list=, its catalog list
+  --net IFACE          auto, update: the network is up on IFACE already (psboot's): no Wi-Fi or DHCP
+  --esp PARTITION      update: the ESP to update
+  --check              update: say what would change, and write nothing
+  --config FILE        the platform's config (default /etc/psboot/install.conf): list=, its catalog list;
+                       update=, the https:// URL of psboot's boot files for update
   -h, --help           show this";
 
 /// sysexits.h's EX_USAGE. Not 2, which `auto` exits with when there is no network.
@@ -45,12 +53,14 @@ struct Args {
     yes: bool,
     help: bool,
     live: bool,
+    check: bool,
     name: Option<String>,
     to: Option<String>,
     catalog: Option<String>,
     settings: Option<String>,
     net: Option<String>,
     config: Option<String>,
+    esp: Option<String>,
     words: Vec<String>,
 }
 
@@ -73,6 +83,7 @@ impl Args {
             match name {
                 "-y" | "--yes" => a.yes = switch()?,
                 "--live" => a.live = switch()?,
+                "--check" => a.check = switch()?,
                 "-h" | "--help" => a.help = switch()?,
                 "--name" => a.name = Some(value()?),
                 "--to" => a.to = Some(value()?),
@@ -80,6 +91,7 @@ impl Args {
                 "--settings" => a.settings = Some(value()?),
                 "--net" => a.net = Some(value()?),
                 "--config" => a.config = Some(value()?),
+                "--esp" => a.esp = Some(value()?),
                 "--" => {
                     a.words.extend(argv);
                     break;
@@ -135,6 +147,10 @@ fn main() {
         },
         ["method", ref args @ ..] if !args.is_empty() => method::run(args),
         ["auto", root] => auto::run(root),
+        ["update"] => match &a.esp {
+            Some(esp) => generic::update().and_then(|url| update::command(url, esp, a.check)),
+            None => usage_error("update needs --esp PARTITION"),
+        },
         [event @ ("deconfig" | "bound" | "renew" | "leasefail" | "nak")] => {
             net::dhcp_event(event);
             Ok(())
@@ -168,6 +184,9 @@ mod tests {
         let a = p(&["store", "--to", "/dev/sda2", "--live", "--", "img"]).unwrap();
         assert_eq!((a.words, a.to.as_deref(), a.live), (vec!["store".into(), "img".into()], Some("/dev/sda2"), true));
         assert_eq!(p(&["-y", "method", "x", "--yes"]).unwrap().words, ["method", "x", "--yes"]);
+        let a = p(&["update", "--esp", "/dev/nvme0n1p4", "--check", "--net=eth0"]).unwrap();
+        assert_eq!((a.words, a.esp.as_deref(), a.check), (vec!["update".to_string()], Some("/dev/nvme0n1p4"), true));
+        assert_eq!(p(&["update", "--check=1"]).err().as_deref(), Some("--check takes no value"));
         assert_eq!(p(&["auto", "--frob"]).err().as_deref(), Some("unknown option --frob"));
         assert_eq!(p(&["remove", "--name"]).err().as_deref(), Some("--name needs a value"));
     }

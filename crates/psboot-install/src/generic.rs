@@ -5,7 +5,7 @@ use crate::Res;
 use crate::free::Free;
 use crate::platform::{Drive, Names, Platform};
 use crate::target::Target;
-use psboot_images::installer::{COMMAND, FREE, LIST};
+use psboot_images::installer::{COMMAND, FREE, LIST, UPDATE};
 use psboot_images::settings::{self, get};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -15,6 +15,8 @@ pub struct Generic;
 pub static GENERIC: Generic = Generic;
 
 static NAMES: OnceLock<Names> = OnceLock::new();
+/// The config's update source ([`psboot_images::installer::update`]), or why it has none.
+static SOURCE: OnceLock<Res<String>> = OnceLock::new();
 
 fn leak(s: &str) -> &'static str {
     Box::leak(s.into())
@@ -45,7 +47,19 @@ pub fn load(path: &Path) -> Res {
     let conf = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let names = names_from(&conf).map_err(|e| format!("{}: {e}", path.display()))?;
     let _ = NAMES.set(names);
+    let _ = SOURCE.set(update_from(&conf).map_err(|e| format!("{}: {e}", path.display())));
     Ok(())
+}
+
+/// The update source the config `conf` names.
+pub fn update_from(conf: &str) -> Res<String> {
+    let url = psboot_images::installer::update(conf)?;
+    url.map(String::from).ok_or_else(|| format!("no {UPDATE}= in the installer's config: this platform has no update"))
+}
+
+/// The loaded config's update source.
+pub fn update() -> Res<&'static str> {
+    SOURCE.get().expect("the installer's config is loaded first").as_deref().map_err(Clone::clone)
 }
 
 impl Platform for Generic {
@@ -105,6 +119,15 @@ mod tests {
         let n = names_from("# Apple Silicon Macs\nlist=asahi\n").unwrap();
         assert_eq!(n.list, "asahi");
         assert_eq!(names_from("lists=x\n").err().as_deref(), Some("no list= in the installer's config"));
+        assert_eq!(
+            update_from("list=asahi\nupdate=https://asahi.psboot.dev/esp/\n"),
+            Ok("https://asahi.psboot.dev/esp".into())
+        );
+        assert_eq!(
+            update_from("list=asahi\n"),
+            Err("no update= in the installer's config: this platform has no update".into())
+        );
+        assert_eq!(update_from("update=http://h/esp\n"), Err("update=http://h/esp: not an https:// URL".into()));
         let _ = NAMES.set(n);
         crate::platform::set(&GENERIC);
         let target = |conf: &str| GENERIC.target(conf).map(|t| t.name());

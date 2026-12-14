@@ -20,6 +20,7 @@ pub mod runtime;
 pub mod store;
 pub mod target;
 pub mod udev;
+pub mod update;
 
 use mounts::mount_points;
 use platform::names;

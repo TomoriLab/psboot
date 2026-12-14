@@ -1,7 +1,7 @@
-//! The clock of a machine that keeps none (an Apple Silicon Mac under psboot reads 1970), before a registry is used:
-//! set to when the installer was built, then to the time the registry's answer says when that is later. Sound: the
-//! registry's certificate is checked as of the build time at least, as psboot's https plugin checks them; a clock
-//! that is set is left alone.
+//! The clock of a machine that keeps none (an Apple Silicon Mac under psboot reads 1970), before a registry or an
+//! update's host is used: set to when the installer was built, then to the time its answer says when that is later.
+//! Sound: the host's certificate is checked as of the build time at least, as psboot's https plugin checks them; a
+//! clock that is set is left alone.
 use crate::log;
 use crate::store::registry_of;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +20,12 @@ fn now() -> u64 {
 
 /// Sets the clock before image's registry is looked at, when it reads earlier than the build.
 pub fn set_if_unset(image: &str) {
+    set_by(&registry_of(image), || psboot_registry::date(image))
+}
+
+/// Sets the clock before `host` is used, when it reads earlier than the build: `date` has host's time, an HTTP date,
+/// asked once the clock reads the build's.
+pub fn set_by(host: &str, date: impl FnOnce() -> Result<String, String>) {
     let (was, built) = (now(), built());
     if was >= built {
         return;
@@ -28,9 +34,8 @@ pub fn set_if_unset(image: &str) {
     if let Err(e) = set(built) {
         return log(&format!("{unset} and cannot be set: {e}"));
     }
-    let host = registry_of(image);
     let at_build = format!("{unset}: now {}, when this installer was built", minute(built));
-    let served = psboot_registry::date(image).and_then(|d| http_date(&d).ok_or_else(|| format!("{d:?}: not a date")));
+    let served = date().and_then(|d| http_date(&d).ok_or_else(|| format!("{d:?}: not a date")));
     let to = decide(was, built, served.as_ref().ok().copied()).unwrap_or(built);
     match served {
         Err(e) => log(&format!("{at_build}; {host}'s time: {e}")),
