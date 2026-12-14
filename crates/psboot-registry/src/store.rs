@@ -5,7 +5,7 @@
 use crate::blob::BlobReader;
 use crate::{CANCEL, Reference, log, registry, tick};
 use psboot_images::catalog::{self, List, Offer};
-use psboot_images::oci::{self, Check, Image, Manifest};
+use psboot_images::oci::{self, Check, Image, Manifest, Platform};
 use psboot_images::store::{self as layout, CATALOG, DIR, FileSystem, INDEX_JSON, LAYOUT_VERSION, OCI_LAYOUT, Plan};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -38,6 +38,11 @@ impl Held {
     /// Whether it holds the manifest `digest`.
     pub fn holds(&self, digest: &str) -> bool {
         layout::holds(&self.index, digest) == Ok(true)
+    }
+
+    /// Whether it holds `digest` for `p`: an index's only with its manifest for `p` ([`layout::holds_for`]).
+    pub fn holds_for(&self, digest: &str, p: &Platform) -> bool {
+        layout::holds_for(&self.index, digest, p) == Ok(true)
     }
 
     /// Its catalog's list for `platform`; None without a catalog.
@@ -138,9 +143,9 @@ impl Store {
         self.top.join(DIR).join(&l.name)
     }
 
-    /// The first layout that holds the manifest `digest`.
+    /// The first layout that holds the manifest `digest` for this machine ([`Held::holds_for`]).
     pub fn holding(&self, digest: &str) -> Option<PathBuf> {
-        self.layouts.iter().find(|l| l.holds(digest)).map(|l| self.dir(l))
+        self.layouts.iter().find(|l| l.holds_for(digest, &Platform::NATIVE)).map(|l| self.dir(l))
     }
 
     /// The first layout that is `image`'s ([`image_of`]): its directory and as what; and why each catalog that
@@ -168,14 +173,45 @@ pub fn layouts(images: &Path) -> Vec<Held> {
     v
 }
 
-/// The manifest `digest` in the layout `dir`, read and checked against its digest.
-fn read_manifest(dir: &Path, digest: &str) -> Result<(Vec<u8>, Plan), String> {
+/// The blob `digest` in the layout `dir`, a manifest or an index: read and checked against its digest.
+fn read_blob(dir: &Path, digest: &str) -> Result<Vec<u8>, String> {
     let path = dir.join(oci::blob_path(digest)?);
     let mut b = vec![];
     File::open(&path)
         .and_then(|f| f.take(MANIFEST_MAX).read_to_end(&mut b))
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let plan = Plan::new(&b, digest, None).map_err(|e| format!("{}: {e}", path.display()))?;
+    match oci::digest(&b) {
+        d if d == digest => Ok(b),
+        d => Err(format!("{}: the data's digest is {d}", path.display())),
+    }
+}
+
+/// The manifest `digest` in the layout `dir`, read and checked against its digest; when `digest` names an index
+/// there, the index's manifest for `p`, which must be there too.
+fn read_manifest(dir: &Path, digest: &str, p: &Platform) -> Result<(Vec<u8>, Plan), String> {
+    let b = read_blob(dir, digest)?;
+    let v: Option<serde_json::Value> = serde_json::from_slice(&b).ok();
+    let (b, digest) = match v.filter(|v| v["manifests"].is_array() && v["layers"].is_null()) {
+        None => (b, digest.to_string()),
+        Some(v) => {
+            let e = registry::select(&v, p).map_err(|e| format!("{}: {digest}: {e}", dir.display()))?;
+            let d = e["digest"].as_str().unwrap_or_default();
+            let path = dir.join(oci::blob_path(d)?);
+            if !path.exists() {
+                return Err(format!(
+                    "{}: no linux/{p} manifest of {digest}: stored on a machine of another architecture",
+                    dir.display()
+                ));
+            }
+            let m = read_blob(dir, d)?;
+            if let Some(size) = e["size"].as_u64().filter(|&s| s != m.len() as u64) {
+                return Err(format!("{}: {} bytes, the index says {size}", path.display(), m.len()));
+            }
+            (m, d.to_string())
+        }
+    };
+    let path = dir.join(oci::blob_path(&digest)?);
+    let plan = Plan::new(&b, &digest, None).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((b, plan))
 }
 
@@ -212,18 +248,23 @@ fn copy_checked(what: &str, r: &mut impl Read, w: &mut impl Write, mut check: Ch
 }
 
 /// A layout `dir` that holds the manifest `digest`, every blob it names read and checked against its digest and
-/// size: the manifest. A bad copy is refused with the blob's path.
+/// size: the manifest. When `digest` names an index, the index is checked, then its manifest for this machine
+/// (oci::Platform::NATIVE) as one. A bad copy is refused with the blob's path.
 pub fn check(dir: &Path, digest: &str) -> Result<Image, String> {
+    check_for(dir, digest, &Platform::NATIVE)
+}
+
+fn check_for(dir: &Path, digest: &str, p: &Platform) -> Result<Image, String> {
     let at = |f: &str| dir.join(f);
     let text = |f: &str| fs::read_to_string(at(f)).map_err(|e| format!("{}: {e}", at(f).display()));
     layout::layout(&text(OCI_LAYOUT)?).map_err(|e| format!("{}: {e}", at(OCI_LAYOUT).display()))?;
     if !layout::holds(&text(INDEX_JSON)?, digest).map_err(|e| format!("{}: {e}", at(INDEX_JSON).display()))? {
         return Err(format!("{}: no {digest}", at(INDEX_JSON).display()));
     }
-    let (manifest, plan) = read_manifest(dir, digest)?;
+    let (manifest, plan) = read_manifest(dir, digest, p)?;
     let total: u64 = plan.blobs.iter().map(|b| b.size).sum();
     log(&format!("checking {} ({} MiB) against its digests", dir.display(), total >> 20));
-    for b in plan.blobs.iter().filter(|b| b.digest != digest) {
+    for b in plan.blobs.iter().filter(|b| b.digest != plan.digest) {
         let path = dir.join(&b.path);
         let name = path.display().to_string();
         let mut f = File::open(&path).map_err(|e| format!("{name}: {e}"))?;
@@ -242,6 +283,12 @@ pub fn first_layer(dir: &Path, image: &Image) -> Result<PathBuf, String> {
 /// The bytes a layout's image downloads as: its layers and config.
 pub fn size(image: &Image) -> u64 {
     image.config.iter().chain(&image.layers).filter_map(|d| d.size).sum()
+}
+
+/// What the registry sent for a [`Wanted`]: the manifest, and the index it was reached through (a runtime's).
+struct Fetched {
+    manifest: Vec<u8>,
+    index: Option<Vec<u8>>,
 }
 
 /// What goes into the store: an image by its digest, in a directory of its own, with the catalog for an image.
@@ -288,10 +335,11 @@ fn earlier_file(from: &[PathBuf], b: &layout::Blob) -> Option<PathBuf> {
     from.iter().map(|d| d.join(&b.path)).find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == b.size))
 }
 
-/// The layout `dir` of `plan`: the blobs, the manifest last of them, then the catalog, oci-layout and index.json, so
-/// that one cut short holds nothing. A blob in an earlier copy in `from` is moved here first, then checked as one
-/// found here.
-fn write_layout(w: &Wanted, dir: &Path, plan: &Plan, manifest: &[u8], from: &[PathBuf]) -> Result<(), String> {
+/// The layout `dir` of `plan`: the blobs, the manifest (and the index it is reached through) last of them, then the
+/// catalog, oci-layout and index.json, so that one cut short holds nothing. A blob in an earlier copy in `from` is
+/// moved here first, then checked as one found here.
+fn write_layout(w: &Wanted, dir: &Path, plan: &Plan, got: &Fetched, from: &[PathBuf]) -> Result<(), String> {
+    let in_memory = |d: &str| d == plan.digest || plan.index.as_deref() == Some(d);
     let blobs = dir.join("blobs/sha256");
     fs::create_dir_all(&blobs).map_err(|e| format!("{}: {e}", blobs.display()))?;
     let index = dir.join(INDEX_JSON);
@@ -300,7 +348,7 @@ fn write_layout(w: &Wanted, dir: &Path, plan: &Plan, manifest: &[u8], from: &[Pa
         _ => {}
     }
     let (mut moved, mut bytes) = (vec![], 0);
-    for b in plan.blobs.iter().filter(|b| b.digest != plan.digest) {
+    for b in plan.blobs.iter().filter(|b| !in_memory(&b.digest)) {
         let path = dir.join(&b.path);
         if path.exists() {
             continue;
@@ -318,7 +366,9 @@ fn write_layout(w: &Wanted, dir: &Path, plan: &Plan, manifest: &[u8], from: &[Pa
     for b in &plan.blobs {
         let path = dir.join(&b.path);
         if b.digest == plan.digest {
-            write_file(&path, manifest)?;
+            write_file(&path, &got.manifest)?;
+        } else if let (Some(i), true) = (&got.index, plan.index.as_deref() == Some(b.digest.as_str())) {
+            write_file(&path, i)?;
         } else if there(&path, &b.digest, b.size) {
             if !moved.contains(&b.digest.as_str()) {
                 log(&format!("{}: there already", b.digest));
@@ -363,6 +413,19 @@ pub fn store(
     catalog: &[u8],
     image: &str,
 ) -> Result<PathBuf, String> {
+    store_for(top, platform, fs, free, catalog, image, &Platform::NATIVE)
+}
+
+/// As [`store`], the runtime for the machine `p` (an index's manifest for it).
+fn store_for(
+    top: &Path,
+    platform: &str,
+    fs: FileSystem,
+    free: Option<u64>,
+    catalog: &[u8],
+    image: &str,
+    p: &Platform,
+) -> Result<PathBuf, String> {
     let list = catalog::list(catalog, platform)?;
     let o = offer(&list, image).ok_or_else(|| format!("the catalog does not name {image}"))?;
     let digest = o.digest.clone().ok_or_else(|| format!("{}: the catalog has no digest for it yet", o.image))?;
@@ -391,7 +454,7 @@ pub fn store(
             catalog: Some(catalog),
         }),
     }
-    match have.iter().find(|l| l.holds(runtime_digest)) {
+    match have.iter().find(|l| l.holds_for(runtime_digest, p)) {
         Some(l) => log(&format!("runtime {runtime}: in {DIR}/{} already; left as it is", l.name)),
         None => todo.push(Wanted {
             what: "runtime",
@@ -412,10 +475,27 @@ pub fn store(
     for w in todo {
         let r = Reference::parse(&w.image)?;
         log(&format!("{} {}: {} from {}", w.what, w.image, w.digest, r.registry));
-        let manifest = registry::manifest_bytes(&w.image, &w.digest)?;
-        let plan = Plan::new(&manifest, &w.digest, None).map_err(|e| format!("{}: {e}", w.image))?;
+        // An image's index is refused (Plan::new): the method reads its layout, which must hold one manifest. A
+        // runtime's is followed to the manifest for `p`, which goes beside it and those a layout of it has already.
+        let got = match w.what {
+            "runtime" => {
+                let (index, manifest) = registry::manifest_through(&w.image, &w.digest, p)?;
+                Fetched { manifest, index }
+            }
+            _ => Fetched { manifest: registry::manifest_bytes(&w.image, &w.digest)?, index: None },
+        };
+        let plan = match &got.index {
+            None => Plan::new(&got.manifest, &w.digest, None),
+            Some(index) => {
+                let d = oci::digest(&got.manifest);
+                log(&format!("{} {}: an index; its linux/{p} manifest {d}", w.what, w.image));
+                let there = have.iter().find(|l| l.name == w.dir).and_then(|l| layout::manifests(&l.index).ok());
+                Plan::new(&got.manifest, &d, None).and_then(|m| m.through(index, &w.digest, &there.unwrap_or_default()))
+            }
+        };
+        let plan = plan.map_err(|e| format!("{}: {e}", w.image))?;
         plan.fits(fs).map_err(|e| format!("{}: {e}; an exFAT or ext4 file system holds it", w.image))?;
-        plans.push((w, manifest, plan));
+        plans.push((w, got, plan));
     }
     // What is downloaded: the blobs neither in the layout already (a run cut short) nor in an earlier copy.
     let new = |w: &Wanted, b: &layout::Blob| {
@@ -439,11 +519,11 @@ pub fn store(
             total.div_ceil(1 << 20)
         ));
     }
-    for (w, manifest, plan) in &plans {
+    for (w, got, plan) in &plans {
         let dir = images.join(&w.dir);
         log(&format!("{} {}: into {}", w.what, w.image, dir.display()));
         let from: &[PathBuf] = if w.what == "image" { &from } else { &[] };
-        write_layout(w, &dir, plan, manifest, from).map_err(|e| format!("{}: {e}", w.image))?;
+        write_layout(w, &dir, plan, got, from).map_err(|e| format!("{}: {e}", w.image))?;
     }
     for dir in &from {
         match remove(dir) {
@@ -591,5 +671,87 @@ mod tests {
         assert_eq!(unused_runtimes(&layouts[1..], P), Ok(vec![e, "runtime-ffffffffffff"]));
         let broken = held("broken", &d('2'), Some(b"{".to_vec()));
         assert!(unused_runtimes(&[broken, held(e, &d('e'), None)], P).is_err());
+    }
+
+    /// The runtime named by its index's digest, as the catalog names it: stored for one architecture, found and
+    /// checked offline by the index's digest on a machine of that one only; stored again on the other, held for both.
+    /// One named by its manifest's digest is stored and found as before. A tampered index or manifest is refused.
+    #[test]
+    fn a_runtime_through_its_index() {
+        use crate::standin;
+        let (amd64, arm64) = (Platform { arch: "amd64", variant: None }, Platform { arch: "arm64", variant: None });
+        let mut files = standin::Files::new();
+        let (a, ad) = standin::artifact(&mut files, "o/rt", b"amd64 runtime");
+        let (b, bd) = standin::artifact(&mut files, "o/rt", b"arm64 runtime");
+        let index = standin::index(&mut files, "o/rt", "latest", &[("amd64", &a, &ad), ("arm64", &b, &bd)]);
+        let (_, image) = standin::artifact(&mut files, "o/img", b"image");
+        standin::serve(files);
+        let catalog = |rt: &str| {
+            format!(
+                r#"{{"version":3,"platforms":{{"ps5":{{"method":"bootc","runtime":"reg.test/o/rt@{rt}",
+                  "images":[{{"name":"bazzite","image":"reg.test/o/img:stable","tag":"stable","digest":"{image}"}}]}}}}}}"#
+            )
+            .into_bytes()
+        };
+        let top = std::env::temp_dir().join(format!("psboot-registry-index-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        fs::create_dir_all(&top).unwrap();
+        let store = |c: &[u8], p: &Platform| store_for(&top, P, FileSystem::Ext4, None, c, "reg.test/o/img:stable", p);
+        let rt = top.join(DIR).join(format!("runtime-{}", &index[7..19]));
+        let layer = |dir: &Path, p: &Platform| {
+            fs::read(first_layer(dir, &check_for(dir, &index, p)?)?).map_err(|e| e.to_string())
+        };
+
+        store(&catalog(&index), &amd64).unwrap();
+        let held =
+            |dir: &Path| layouts(&top.join(DIR)).into_iter().find(|l| top.join(DIR).join(&l.name) == dir).unwrap();
+        assert!(held(&rt).holds_for(&index, &amd64) && !held(&rt).holds_for(&index, &arm64));
+        assert_eq!(layer(&rt, &amd64).unwrap(), b"amd64 runtime");
+        assert_eq!(
+            layer(&rt, &arm64).unwrap_err(),
+            format!(
+                "{}: no linux/arm64 manifest of {index}: stored on a machine of another architecture",
+                rt.display()
+            )
+        );
+        let s = Store::open(&top, P).unwrap();
+        assert_eq!(s.holding(&index).is_some(), oci::ARCH == "amd64");
+        assert_eq!(s.image("reg.test/o/img:stable").0.unwrap().1.runtime, Some(format!("reg.test/o/rt@{index}")));
+
+        // Stored again on an arm64 machine: the same layout, now for both.
+        store(&catalog(&index), &arm64).unwrap();
+        assert!(held(&rt).holds_for(&index, &amd64) && held(&rt).holds_for(&index, &arm64));
+        assert_eq!(layer(&rt, &arm64).unwrap(), b"arm64 runtime");
+        assert_eq!(layer(&rt, &amd64).unwrap(), b"amd64 runtime");
+        assert_eq!(layout::manifests(&held(&rt).index).unwrap().len(), 3);
+        assert!(Store::open(&top, P).unwrap().holding(&index).is_some());
+        // Again: there already.
+        store(&catalog(&index), &arm64).unwrap();
+        assert_eq!(layout::manifests(&held(&rt).index).unwrap().len(), 3);
+
+        // A tampered index, then a tampered manifest, is refused.
+        let blob = |d: &str| rt.join(oci::blob_path(d).unwrap());
+        let i = fs::read(blob(&index)).unwrap();
+        fs::write(blob(&index), String::from_utf8(i.clone()).unwrap().replace("arm64", "amd64")).unwrap();
+        assert!(layer(&rt, &arm64).unwrap_err().contains("the data's digest is"));
+        fs::write(blob(&index), &i).unwrap();
+        fs::write(blob(&bd), String::from_utf8(b.clone()).unwrap().replace("zstd", "gzip")).unwrap();
+        assert!(layer(&rt, &arm64).unwrap_err().contains("the data's digest is"));
+        fs::write(blob(&bd), &b).unwrap();
+        assert!(layer(&rt, &arm64).is_ok());
+
+        // A catalog naming the runtime by one of the manifests: that layout holds it already. In a store without
+        // it, it is stored as before, for any machine.
+        store(&catalog(&ad), &arm64).unwrap();
+        assert!(rt.exists() && layouts(&top.join(DIR)).len() == 2);
+        let top2 = top.join("2");
+        fs::create_dir_all(&top2).unwrap();
+        store_for(&top2, P, FileSystem::Ext4, None, &catalog(&ad), "reg.test/o/img:stable", &arm64).unwrap();
+        let old = top2.join(DIR).join(format!("runtime-{}", &ad[7..19]));
+        let index_json = fs::read_to_string(old.join(INDEX_JSON)).unwrap();
+        assert!(layout::holds_for(&index_json, &ad, &arm64) == Ok(true) && !index_json.contains("platform"));
+        let m = check_for(&old, &ad, &arm64).unwrap();
+        assert_eq!(fs::read(first_layer(&old, &m).unwrap()).unwrap(), b"amd64 runtime");
+        fs::remove_dir_all(&top).unwrap();
     }
 }

@@ -2,7 +2,7 @@
 //! Runtimes are artifacts of one zstd layer, boot files one layer per file.
 use crate::blob::BlobReader;
 use crate::reference::Reference;
-use psboot_images::oci::{self, DOCKER_LIST, INDEX};
+use psboot_images::oci::{self, DOCKER_LIST, Descriptor, INDEX, ImagePlatform, Platform};
 use psboot_images::registry::MANIFEST_ACCEPT;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -90,6 +90,22 @@ fn date_at(endpoint: &str) -> Result<String, String> {
     Ok(d.trim().to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The unit tests' registry, for every one on their thread.
+    pub(crate) static STAND_IN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn stand_in() -> Option<String> {
+    STAND_IN.with(|s| s.borrow().clone())
+}
+
+#[cfg(not(test))]
+fn stand_in() -> Option<String> {
+    None
+}
+
 /// One repository's API: https://<registry>, or PSBOOT_REGISTRY for every registry (the tests').
 #[derive(Clone, Debug)]
 pub(crate) struct Repo {
@@ -99,10 +115,11 @@ pub(crate) struct Repo {
 
 impl Repo {
     fn of(r: &Reference) -> Repo {
-        let endpoint = crate::test_hook("PSBOOT_REGISTRY").unwrap_or_else(|| match r.registry.as_str() {
-            "docker.io" => "https://registry-1.docker.io".into(),
-            h => format!("https://{h}"),
-        });
+        let endpoint =
+            crate::test_hook("PSBOOT_REGISTRY").or_else(stand_in).unwrap_or_else(|| match r.registry.as_str() {
+                "docker.io" => "https://registry-1.docker.io".into(),
+                h => format!("https://{h}"),
+            });
         Repo { endpoint: endpoint.trim_end_matches('/').to_string(), name: r.repository.clone() }
     }
 
@@ -234,36 +251,55 @@ fn fetch_manifest(repo: &Repo, reference: &str) -> Result<(bool, Value), String>
     let url = repo.url(&format!("manifests/{reference}"));
     let (body, header) = fetch_raw(repo, reference)?;
     let v: Value = serde_json::from_slice(&body).map_err(|e| format!("{url}: {e}"))?;
-    let kind = v["mediaType"].as_str().unwrap_or(&header);
-    let index = kind == INDEX || kind == DOCKER_LIST || (v["manifests"].is_array() && v["layers"].is_null());
-    Ok((index, v))
+    Ok((is_index(&v, &header), v))
 }
 
-/// The digest of an index's linux/amd64 manifest; in an index without platforms (artifacts), the first.
-pub(crate) fn select(index: &Value) -> Result<String, String> {
+/// Of an index's manifests, attestations passed over, the linux one for `p` (oci::pick); in an index without
+/// platforms (artifacts), the first.
+pub(crate) fn select<'a>(index: &'a Value, p: &Platform) -> Result<&'a Value, String> {
     let entries: Vec<&Value> = (index["manifests"].as_array().into_iter().flatten())
         .filter(|m| m["annotations"]["vnd.docker.reference.type"].is_null() && m["platform"]["os"] != "unknown")
         .collect();
     let pick = if entries.iter().all(|m| m["platform"].is_null()) {
-        entries.first()
+        entries.first().copied()
     } else {
-        entries.iter().find(|m| m["platform"]["os"] == "linux" && m["platform"]["architecture"] == "amd64")
+        let s = |m: &Value, k: &str| m["platform"][k].as_str().map(String::from);
+        let read = |m: &&Value| Descriptor {
+            digest: m["digest"].as_str().unwrap_or_default().into(),
+            platform: m["platform"].is_object().then(|| ImagePlatform {
+                os: s(m, "os"),
+                architecture: s(m, "architecture"),
+                variant: s(m, "variant"),
+            }),
+            ..Descriptor::default()
+        };
+        let descriptors: Vec<Descriptor> = entries.iter().map(read).collect();
+        oci::pick(&descriptors, p).and_then(|d| entries.iter().copied().find(|m| m["digest"] == d.digest.as_str()))
     };
-    let d = pick.ok_or("the index has no linux/amd64 manifest")?["digest"].as_str().unwrap_or("");
+    let pick = pick.ok_or_else(|| format!("the index has no linux/{p} manifest"))?;
+    let d = pick["digest"].as_str().unwrap_or("");
     if oci::sha256(d).is_err() {
         return Err(format!("index entry digest {d:?} is not sha256"));
     }
-    Ok(d.to_string())
+    Ok(pick)
 }
 
-/// The manifest r names, through an index if it names one.
+/// Whether a manifest the registry sent, with its Content-Type, is an index.
+fn is_index(v: &Value, header: &str) -> bool {
+    let kind = v["mediaType"].as_str().unwrap_or(header);
+    kind == INDEX || kind == DOCKER_LIST || (v["manifests"].is_array() && v["layers"].is_null())
+}
+
+/// The manifest r names, through an index if it names one: this machine's (oci::Platform::NATIVE).
 fn manifest(r: &Reference) -> Result<(Repo, Value), String> {
     let repo = Repo::of(r);
     let (index, v) = fetch_manifest(&repo, r.reference())?;
     if !index {
         return Ok((repo, v));
     }
-    let (index, v) = fetch_manifest(&repo, &select(&v).map_err(|e| format!("{r}: {e}"))?)?;
+    let d =
+        select(&v, &Platform::NATIVE).map_err(|e| format!("{r}: {e}"))?["digest"].as_str().unwrap_or("").to_string();
+    let (index, v) = fetch_manifest(&repo, &d)?;
     if index {
         return Err(format!("{r}: an index in an index"));
     }
@@ -275,6 +311,26 @@ pub fn manifest_bytes(image: &str, digest: &str) -> Result<Vec<u8>, String> {
     oci::sha256(digest)?;
     let r = Reference::parse(image)?;
     fetch_raw(&Repo::of(&r), digest).map(|(b, _)| b)
+}
+
+/// What [`manifest_bytes`] gives for `digest`, and when that is an index, also the manifest it names for `p`
+/// (checked against the digest and size the index gives it): (index, manifest).
+pub(crate) fn manifest_through(image: &str, digest: &str, p: &Platform) -> Result<(Option<Vec<u8>>, Vec<u8>), String> {
+    oci::sha256(digest)?;
+    let r = Reference::parse(image)?;
+    let repo = Repo::of(&r);
+    let (body, header) = fetch_raw(&repo, digest)?;
+    let v: Value = serde_json::from_slice(&body).map_err(|e| format!("{r}: {e}"))?;
+    if !is_index(&v, &header) {
+        return Ok((None, body));
+    }
+    let e = select(&v, p).map_err(|e| format!("{r}: {e}"))?;
+    let d = e["digest"].as_str().unwrap_or("");
+    let (m, _) = fetch_raw(&repo, d)?;
+    if let Some(size) = e["size"].as_u64().filter(|&s| s != m.len() as u64) {
+        return Err(format!("{r}: {d} is {} bytes, the index says {size}", m.len()));
+    }
+    Ok((Some(body), m))
 }
 
 /// The blob `digest` of `size` bytes in image's repository.
@@ -442,19 +498,70 @@ mod tests {
     fn index() {
         let d = |c: char| format!("sha256:{}", c.to_string().repeat(64));
         let platform = |os: &str, arch: &str| json!({"os": os, "architecture": arch});
+        let (amd64, arm64) = (Platform { arch: "amd64", variant: None }, Platform { arch: "arm64", variant: None });
+        let digest = |i: &Value, p: &Platform| select(i, p).map(|e| e["digest"].as_str().unwrap().to_string());
         let i = json!({"manifests": [
             {"digest": d('a'), "platform": platform("linux", "arm64")},
             {"digest": d('b'), "platform": platform("unknown", "unknown")},
             {"digest": d('c'), "platform": platform("linux", "amd64")},
         ]});
-        assert_eq!(select(&i).unwrap(), d('c'));
+        assert_eq!((digest(&i, &amd64).unwrap(), digest(&i, &arm64).unwrap()), (d('c'), d('a')));
+        // The other order; a variant on either side.
+        let i = json!({"manifests": [
+            {"digest": d('c'), "platform": platform("linux", "amd64")},
+            {"digest": d('a'), "platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
+        ]});
+        assert_eq!((digest(&i, &amd64).unwrap(), digest(&i, &arm64).unwrap()), (d('c'), d('a')));
+        assert_eq!(digest(&i, &Platform { arch: "arm64", variant: Some("v8") }).unwrap(), d('a'));
+        assert_eq!(digest(&i, &Platform::NATIVE).unwrap(), if oci::ARCH == "arm64" { d('a') } else { d('c') });
+        // Attestations are passed over; in an index without platforms, the first.
         let i = json!({"manifests": [
             {"digest": d('a'), "annotations": {"vnd.docker.reference.type": "attestation-manifest"}},
             {"digest": d('b'), "artifactType": "application/x"},
+            {"digest": d('c')},
         ]});
-        assert_eq!(select(&i).unwrap(), d('b'));
-        assert!(select(&json!({"manifests": [{"digest": d('a'), "platform": platform("linux", "arm64")}]})).is_err());
-        assert!(select(&json!({"manifests": []})).is_err());
-        assert!(select(&json!({"manifests": [{"digest": "sha256:../x"}]})).is_err());
+        assert_eq!((digest(&i, &amd64).unwrap(), digest(&i, &arm64).unwrap()), (d('b'), d('b')));
+        let i = json!({"manifests": [{"digest": d('a'), "platform": platform("linux", "arm64")}]});
+        assert_eq!(digest(&i, &amd64), Err("the index has no linux/amd64 manifest".into()));
+        let i = json!({"manifests": [{"digest": d('a'), "platform": platform("linux", "amd64")}]});
+        assert_eq!(digest(&i, &arm64), Err("the index has no linux/arm64 manifest".into()));
+        assert!(select(&json!({"manifests": []}), &amd64).is_err());
+        assert!(select(&json!({"manifests": [{"digest": "sha256:../x"}]}), &amd64).is_err());
+    }
+
+    /// A runtime named by its index's digest, as the catalog names it: this machine's manifest, and its layer; one
+    /// named by its manifest's digest as before. What does not match its digest is refused.
+    #[test]
+    fn through_an_index() {
+        let mut files = crate::standin::Files::new();
+        let (a, ad) = crate::standin::artifact(&mut files, "o/rt", b"amd64 runtime");
+        let (b, bd) = crate::standin::artifact(&mut files, "o/rt", b"arm64 runtime");
+        let index = crate::standin::index(&mut files, "o/rt", "latest", &[("amd64", &a, &ad), ("arm64", &b, &bd)]);
+        let tampered = files[&format!("o/rt/manifests/{index}")].iter().map(|&c| if c == b'1' { b'2' } else { c });
+        let tampered: Vec<u8> = tampered.collect();
+        let bad = oci::digest(b"other");
+        files.insert(format!("o/rt/manifests/{bad}"), tampered);
+        crate::standin::serve(files);
+        let (mine, layer) =
+            if oci::ARCH == "arm64" { (&bd, &b"arm64 runtime"[..]) } else { (&ad, &b"amd64 runtime"[..]) };
+        for r in [format!("reg.test/o/rt@{index}"), "reg.test/o/rt:latest".into(), format!("reg.test/o/rt@{mine}")] {
+            let l = find_layer(&r).unwrap();
+            assert_eq!((l.digest.as_str(), l.size), (oci::digest(layer).as_str(), layer.len() as u64), "{r}");
+            let mut got = vec![];
+            let mut rd = BlobReader::new(&l);
+            rd.read_to_end(&mut got).unwrap();
+            rd.verify().unwrap();
+            assert_eq!(got, layer);
+        }
+        let (amd64, arm64) = (Platform { arch: "amd64", variant: None }, Platform { arch: "arm64", variant: None });
+        let image = "reg.test/o/rt";
+        assert_eq!(manifest_through(image, &index, &amd64).unwrap().1, a);
+        let (i, m) = manifest_through(image, &index, &arm64).unwrap();
+        assert_eq!((oci::digest(&i.unwrap()), m), (index.clone(), b));
+        assert_eq!(manifest_through(image, &ad, &arm64).unwrap(), (None, a));
+        let named = format!("{image}@{index}");
+        let e = manifest_through(&named, &index, &Platform { arch: "riscv64", variant: None }).unwrap_err();
+        assert_eq!(e, format!("{named}: the index has no linux/riscv64 manifest"));
+        assert!(manifest_through(image, &bad, &amd64).unwrap_err().contains("the manifest's digest is"));
     }
 }

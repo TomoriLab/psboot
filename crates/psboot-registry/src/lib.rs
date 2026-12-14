@@ -5,6 +5,8 @@ mod blob;
 mod layer;
 mod reference;
 mod registry;
+#[cfg(test)]
+mod standin;
 pub mod store;
 pub use layer::{checked, unzstd};
 pub use reference::Reference;
