@@ -135,12 +135,16 @@ impl Logo {
     /// Where it goes on a screen `w` by `h`, and how much bigger: where the firmware drew it when that is the
     /// middle of this screen's width; scaled with its place when the firmware's screen was as wide as twice its
     /// left edge and its width (another mode than the firmware's); else in the middle, made smaller to fit. The
-    /// platform's in the middle.
-    fn place(&self, w: usize, h: usize) -> (usize, usize, f32) {
+    /// platform's in the middle of the panel, with the `notch` rows above this screen.
+    fn place(&self, w: usize, h: usize, notch: usize) -> (usize, usize, f32) {
         let Some((x, y)) = self.at else {
             let f: f32 = if w >= HIDPI { 1.0 } else { 0.5 };
             let f = f.min(w as f32 / self.w as f32).min(h as f32 / self.h as f32);
-            return ((w - size(self.w, f)) / 2, (h - size(self.h, f)) / 2, f);
+            return (
+                (w - size(self.w, f)) / 2,
+                ((h + notch).saturating_sub(size(self.h, f)) / 2).saturating_sub(notch),
+                f,
+            );
         };
         let fits = |x: usize, y: usize, f: f32| x + size(self.w, f) <= w && y + size(self.h, f) <= h;
         let theirs = 2 * x + self.w;
@@ -182,6 +186,15 @@ impl Logo {
         }
         (w, h, px)
     }
+}
+
+/// The rows of the panel above the framebuffer: a Mac's notch, which m1n1 leaves out of the framebuffer it hands on
+/// (though it drew its logo in the middle of the whole panel) and names in the display controller's node.
+fn notch() -> usize {
+    let dt = Path::new("/sys/firmware/devicetree/base");
+    let Ok(node) = fs::read_to_string(dt.join("aliases/dcp")) else { return 0 };
+    let p = dt.join(node.trim_end_matches('\0').trim_start_matches('/')).join("apple,notch-height");
+    fs::read(p).ok().and_then(|b| Some(u32::from_be_bytes(b.get(..4)?.try_into().ok()?) as usize)).unwrap_or(0)
 }
 
 /// `n` pixels `f` times as big, at least one.
@@ -253,7 +266,7 @@ impl Shown {
         let fb = Fb::open(tty)?;
         let mut c = Canvas::new(fb.w, fb.h);
         if let Some(logo) = logo {
-            let (x, y, f) = logo.place(c.w, c.h);
+            let (x, y, f) = logo.place(c.w, c.h, notch());
             let (w, h, px) = logo.scaled(f);
             for (row, to) in px.chunks_exact(w).zip(y..c.h) {
                 let n = w.min(c.w - x);
@@ -469,19 +482,22 @@ mod tests {
     #[test]
     fn places() {
         let logo = |at| Logo { w: 200, h: 100, px: vec![], at: Some(at) };
-        assert_eq!(logo((860, 300)).place(1920, 1080), (860, 300, 1.0));
+        assert_eq!(logo((860, 300)).place(1920, 1080, 0), (860, 300, 1.0));
         // The firmware's screen was 1024 wide: as big on this one.
-        assert_eq!(logo((412, 200)).place(1920, 1080), (772, 375, 1.875));
+        assert_eq!(logo((412, 200)).place(1920, 1080, 0), (772, 375, 1.875));
         // Drawn for 4K on a 1080p screen: half as big.
-        assert_eq!(logo((1820, 1000)).place(1920, 1080), (910, 500, 0.5));
+        assert_eq!(logo((1820, 1000)).place(1920, 1080, 0), (910, 500, 0.5));
         // Not in the middle of any screen it fits, or too low: in the middle, made smaller to fit.
-        assert_eq!(logo((860, 1000)).place(1920, 1080), (860, 490, 1.0));
-        assert_eq!(logo((0, 0)).place(100, 50), (0, 0, 0.5));
+        assert_eq!(logo((860, 1000)).place(1920, 1080, 0), (860, 490, 1.0));
+        assert_eq!(logo((0, 0)).place(100, 50, 0), (0, 0, 0.5));
         // The platform's: in the middle, as big as it is on a HiDPI screen, else half.
         let picture = Logo { w: 256, h: 256, px: vec![], at: None };
-        assert_eq!(picture.place(2560, 1600), (1152, 672, 1.0));
-        assert_eq!(picture.place(1920, 1080), (896, 476, 0.5));
-        assert_eq!(picture.place(200, 100), (50, 0, 100.0 / 256.0));
+        assert_eq!(picture.place(2560, 1600, 0), (1152, 672, 1.0));
+        assert_eq!(picture.place(1920, 1080, 0), (896, 476, 0.5));
+        assert_eq!(picture.place(200, 100, 0), (50, 0, 100.0 / 256.0));
+        // Below a Mac's notch: where m1n1 drew it on the whole panel.
+        assert_eq!(picture.place(3024, 1890, 74), (1384, 780, 1.0));
+        assert_eq!(picture.place(2560, 1600, 64), (1152, 640, 1.0));
     }
 
     #[test]
