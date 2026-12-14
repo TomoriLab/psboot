@@ -384,10 +384,8 @@ fn answer(m: FromPlugin) -> ToPlugin {
             log!("{t}");
             ToPlugin::Ok
         }
-        FromPlugin::Panic(t) => {
-            log!("a plugin panicked: {t}");
-            std::process::exit(1);
-        }
+        // On the console, as psboot's own panic is.
+        FromPlugin::Panic(t) => crate::fail(format!("a plugin panicked: {t}")),
         FromPlugin::Choose { head, items, default } => choose(&head, &items, default),
         FromPlugin::Ask { label, note, text, secret } => ask(&label, &note, &text, secret),
         FromPlugin::Busy { text, note } => busy(&text, &note),
