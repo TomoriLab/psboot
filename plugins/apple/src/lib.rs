@@ -130,18 +130,24 @@ fn look() -> Vec<Found> {
     found
 }
 
-/// The disk the partition `partuuid` is on ("/dev/nvme0n1"), and its logical block size.
+/// The disk whose GPT has the partition `partuuid` ("/dev/nvme0n1"), and its logical block size. From the tables
+/// themselves: the kernel has no PARTUUID= for a partition it was told of by BLKPG, as Install Linux… and Remove
+/// Linux… tell it of those they move.
 fn disk_of(partuuid: &str) -> Option<(String, u64)> {
-    let has = |p: &String| {
-        host::read_file(&format!("/sys/class/block/{p}/uevent"), usize::MAX).is_ok_and(|u| {
-            String::from_utf8_lossy(&u)
-                .lines()
-                .any(|l| l.strip_prefix("PARTUUID=").is_some_and(|v| v.eq_ignore_ascii_case(partuuid)))
-        })
-    };
-    let part = psboot_efiboot::list("/sys/class/block").into_iter().find(has)?;
-    let (disk, sector, _) = psboot_efiboot::disk(&part)?;
-    Some((disk, sector))
+    disk_in("/sys/class/block", "/dev", partuuid)
+}
+
+/// [`disk_of`] with the block devices in sysfs directory `sys`, their nodes in `dev`.
+fn disk_in(sys: &str, dev: &str, partuuid: &str) -> Option<(String, u64)> {
+    let whole = |n: &String| rustix::fs::stat(format!("{sys}/{n}/partition").as_str()).is_err();
+    psboot_efiboot::list(sys).into_iter().filter(whole).find_map(|n| {
+        let size = host::read_file(&format!("{sys}/{n}/queue/logical_block_size"), 64).ok()?;
+        let sector = String::from_utf8_lossy(&size).trim().parse::<u64>().ok().filter(|&s| s >= 512).unwrap_or(512);
+        let disk = format!("{dev}/{n}");
+        let fd = rustix::fs::open(&disk, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+        let parts = apfs::gpt(&|at, b| read_at(&fd, at, b), sector);
+        parts.iter().any(|p| guid(&p.id, true) == partuuid).then_some((disk, sector))
+    })
 }
 
 /// Partition `n` of `disk`, named as Linux does: "p" between where the disk's name ends in a digit.
@@ -295,5 +301,45 @@ mod tests {
         assert_eq!(stub(&far, &far[1], 4096), None);
         let first = [part(1, esp, 100, GB / 2), part(2, apfs::APFS, 100 + GB / 2, 200 * GB)];
         assert_eq!(stub(&first, &first[0], 4096), None);
+    }
+
+    /// A disk of 4096-byte sectors whose GPT has `ids` for partitions 1, 2...
+    fn gpt_disk(ids: &[[u8; 16]]) -> Vec<u8> {
+        let mut d = vec![0u8; 4096 * 4];
+        d[4096..4104].copy_from_slice(b"EFI PART");
+        d[4096 + 72..4096 + 80].copy_from_slice(&2u64.to_le_bytes());
+        d[4096 + 80..4096 + 84].copy_from_slice(&(ids.len() as u32).to_le_bytes());
+        d[4096 + 84..4096 + 88].copy_from_slice(&128u32.to_le_bytes());
+        for (i, id) in ids.iter().enumerate() {
+            let e = 2 * 4096 + i * 128;
+            d[e..e + 16].copy_from_slice(&apfs::APFS);
+            d[e + 16..e + 32].copy_from_slice(id);
+        }
+        d
+    }
+
+    #[test]
+    fn the_disk_of_an_esp_the_kernel_was_told_of() {
+        extern crate std;
+        use std::fs;
+        let at = std::env::temp_dir().join(format!("psboot-apple-{}", std::process::id()));
+        let (sys, dev) = (at.join("sys"), at.join("dev"));
+        let esp = [0x28; 16];
+        for (disk, ids) in [("nvme0n1", &[[2; 16], [3; 16], esp][..]), ("sda", &[[9; 16]][..])] {
+            fs::create_dir_all(sys.join(disk).join("queue")).unwrap();
+            fs::write(sys.join(disk).join("queue/logical_block_size"), "4096\n").unwrap();
+            fs::create_dir_all(&dev).unwrap();
+            fs::write(dev.join(disk), gpt_disk(ids)).unwrap();
+        }
+        // Partition 3 as BLKPG adds one, after Install Linux… or Remove Linux… moved it: no PARTUUID.
+        fs::create_dir_all(sys.join("nvme0n1p3")).unwrap();
+        fs::write(sys.join("nvme0n1p3/partition"), "1\n").unwrap();
+        fs::write(sys.join("nvme0n1p3/uevent"), "MAJOR=259\nMINOR=3\nDEVNAME=nvme0n1p3\nDEVTYPE=partition\nPARTN=3\n")
+            .unwrap();
+        let (sys, dev) = (sys.to_str().unwrap(), dev.to_str().unwrap());
+        let disk = std::format!("{dev}/nvme0n1");
+        assert_eq!(disk_in(sys, dev, &guid(&esp, true)), Some((disk, 4096)));
+        assert_eq!(disk_in(sys, dev, &guid(&[7; 16], true)), None);
+        fs::remove_dir_all(&at).unwrap();
     }
 }
