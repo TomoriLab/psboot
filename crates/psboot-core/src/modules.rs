@@ -5,7 +5,25 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
+
+/// When a device last came or went or a driver was last loaded, and the modprobes that run.
+static STIRRED: Mutex<Option<Instant>> = Mutex::new(None);
+static LOADING: AtomicUsize = AtomicUsize::new(0);
+
+fn stir() {
+    *STIRRED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+/// No device came or went and no driver loaded for `quiet`, as udev's settle waits for: the devices there are now
+/// have their drivers, and those found the disks behind them.
+pub fn settled(quiet: Duration) -> bool {
+    let at = *STIRRED.lock().unwrap_or_else(|e| e.into_inner());
+    LOADING.load(Ordering::Relaxed) == 0 && at.is_none_or(|t| t.elapsed() >= quiet)
+}
 
 /// Loads the drivers of the devices there are, then keeps loading them
 /// for new ones. Nothing without modules.alias.
@@ -26,7 +44,10 @@ pub fn autoload() {
             loop {
                 let n = unsafe { libc::recv(fd, b.as_mut_ptr().cast(), b.len(), flags) };
                 match (n, io::Error::last_os_error().raw_os_error()) {
-                    (1.., _) => aliases.extend(added(&b[..n as usize]).map(String::from)),
+                    (1.., _) => {
+                        stir();
+                        aliases.extend(added(&b[..n as usize]).map(String::from));
+                    }
                     (0, _) => {}
                     (_, Some(libc::EAGAIN)) if flags != 0 => break,
                     (_, Some(libc::EINTR)) => continue,
@@ -85,14 +106,26 @@ fn walk(dir: &Path, out: &mut Vec<String>) {
 /// Quietly: most aliases have no driver.
 pub fn modprobe(names: &[impl AsRef<str>]) {
     if !names.is_empty() {
+        LOADING.fetch_add(1, Ordering::Relaxed);
         let names = names.iter().map(AsRef::as_ref);
         Command::new("modprobe").args(["-q", "-a"]).args(names).stderr(Stdio::null()).status().ok();
+        stir();
+        LOADING.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settles() {
+        stir();
+        assert!(!settled(Duration::from_secs(3600)) && settled(Duration::ZERO));
+        LOADING.fetch_add(1, Ordering::Relaxed);
+        assert!(!settled(Duration::ZERO));
+        LOADING.fetch_sub(1, Ordering::Relaxed);
+    }
 
     #[test]
     fn uevent() {

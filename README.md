@@ -112,7 +112,7 @@ Windows, macOS, the firmware's setup, Restart and Shut down have systemd-boot's 
 | `psboot.dir=` | its directory: `<file system>` for `psboot/` at its top, `<file system>:<directory>` for that directory; else the EFI variables name the partition; psboot-stub, as the boot loader, adds `psboot.dir=PARTUUID=<its partition>` for a Linux that cannot read those; kernel command line only |
 | `psboot.entry=` | the entry to boot, by its file name, not its place in the menu; or `auto-windows` |
 | `psboot.menu=` | seconds the menu waits; 0 for no menu, whatever is held |
-| `psboot.wait=` | seconds to wait for the root (30); with a menu to show, it comes after 5 and the root is looked for behind it: one that comes before anything is pressed there is the one to boot, as if found in time |
+| `psboot.wait=` | seconds to wait for the root (30); with a menu to show, it comes once the devices settled (no device came or went and no driver loaded for a second, 3 s at most) and the root is looked for behind it: one that comes before anything is pressed there is the one to boot, as if found in time. A root without entries does once the devices settled, else after 5 s |
 | `psboot.shell` | a shell on the console; not under Secure Boot |
 | `psboot.theme=` | `themes/<name>/theme.toml` in its directory (this repository's `themes/` has two; the release has none) |
 | `psboot.ui=` | `text`, `kms` or `fb` (KMS comes first where fb0 is simpledrm's or another firmware framebuffer's) |
