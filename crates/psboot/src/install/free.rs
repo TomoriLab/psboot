@@ -8,7 +8,7 @@ use psboot_blk::drives::{Partition, Table};
 use psboot_blk::free::{self as room, MARK};
 use psboot_blk::gpt::Entry;
 use psboot_core::bls;
-use psboot_images::installer::{CANCEL, COMMAND, CONF, FREE, LIST};
+use psboot_images::installer::{self, CANCEL, COMMAND, CONF, FREE, LIST};
 use psboot_images::settings::{self, Backend, get};
 use std::fs;
 use std::io::Write;
@@ -26,6 +26,8 @@ const SETTINGS: &str = "/run/psboot-install.conf";
 
 pub(crate) struct Free {
     pub list: &'static str,
+    /// Its config's update= ([`psboot_images::installer::update`]): where psboot-install update reads psboot's files.
+    pub update: Option<&'static str>,
 }
 
 fn command() -> PathBuf {
@@ -37,7 +39,9 @@ pub(crate) fn installer() -> Option<&'static dyn Installer> {
     static FOUND: OnceLock<Option<Free>> = OnceLock::new();
     let found = FOUND.get_or_init(|| {
         let conf = fs::read_to_string(Path::new("/").join(CONF)).ok().filter(|_| command().exists())?;
-        Some(Free { list: Box::leak(get(&conf, LIST)?.into()) })
+        let update = installer::update(&conf).map_err(|e| log!("install: {CONF}: {e}")).ok().flatten();
+        let leak = |s: &str| -> &'static str { Box::leak(s.into()) };
+        Some(Free { list: leak(get(&conf, LIST)?), update: update.map(leak) })
     });
     found.as_ref().map(|f| f as &dyn Installer)
 }
@@ -220,6 +224,23 @@ impl Installer for Free {
 
     fn remove(&self, drive: &str, n: u32, name: &str) -> Result<Child, String> {
         spawn(&["remove", drive, &n.to_string(), "--name", name, "-y"])
+    }
+
+    /// update='s host.
+    fn updates_from(&self) -> Option<&str> {
+        let rest = self.update?.strip_prefix("https://")?;
+        rest.split('/').next()
+    }
+
+    fn update(&self, esp: &str, check: bool, net: Option<&str>) -> Result<Child, String> {
+        let mut args = vec!["update", "--esp", esp];
+        if check {
+            args.push("--check");
+        }
+        if let Some(n) = net {
+            args.extend(["--net", n]);
+        }
+        spawn(&args)
     }
 }
 

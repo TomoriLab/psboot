@@ -106,6 +106,10 @@ pub(crate) struct StandIn {
     /// psboot-install's targets in free space, and its remove: what was removed (drive, partition, its name).
     pub free: bool,
     pub removed: Mutex<Vec<(String, u32, String)>>,
+    /// psboot-install's update: its host, the check's script, and the updates started (ESP, check, network).
+    pub updates_from: Option<&'static str>,
+    pub check: String,
+    pub updates: Mutex<Vec<(String, bool, Option<String>)>>,
 }
 
 impl StandIn {
@@ -178,6 +182,17 @@ impl Installer for StandIn {
     fn remove(&self, drive: &str, n: u32, name: &str) -> Result<Child, String> {
         self.removed.lock().unwrap().push((drive.into(), n, name.into()));
         self.child()
+    }
+
+    fn updates_from(&self) -> Option<&str> {
+        self.updates_from
+    }
+
+    fn update(&self, esp: &str, check: bool, net: Option<&str>) -> Result<Child, String> {
+        self.updates.lock().unwrap().push((esp.into(), check, net.map(String::from)));
+        let script = if check { &self.check } else { &self.script };
+        let c = Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        c.map_err(|e| e.to_string())
     }
 }
 
@@ -874,4 +889,87 @@ fn removed_from_the_menu() {
     free::remove_flow(&mut k, &i, &look(free_drives()), &system);
     assert_eq!(k.seen[1], "tell Nothing to remove: No partition here was made by Install Linux… in free space.");
     assert_eq!(i.removed.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn the_menus_items_of_an_installer() {
+    let mut i = StandIn::default();
+    assert_eq!(shown(&i), [Item::Install]);
+    i.updates_from = Some("asahi.psboot.dev");
+    assert_eq!(shown(&i), [Item::Install, Item::Update]);
+    i.free = true;
+    assert_eq!(shown(&i), [Item::Install, Item::Remove, Item::Update]);
+}
+
+#[test]
+fn psboot_updated_from_the_menu() {
+    let check = "echo psboot-install: network on eth0; echo now 0.1.0+old EFI/BOOT/BOOTAA64.EFI; \
+                 echo changed 41000000 EFI/BOOT/BOOTAA64.EFI; echo new ? m1n1/boot.bin; echo download 41000000";
+    let i = StandIn {
+        updates_from: Some("asahi.psboot.dev"),
+        check: check.into(),
+        script: "echo psboot-install: replaced EFI/BOOT/BOOTAA64.EFI; \
+                 echo version 0.1.0+old 0.1.0+new EFI/BOOT/BOOTAA64.EFI"
+            .into(),
+        ..Default::default()
+    };
+    let esp = Some("/dev/nvme0n1p4");
+    // Back on the confirmation: checked only.
+    let mut k = Keys::new(&[Some(0)]);
+    assert_eq!(update::flow(&mut k, &i, esp, Some("eth0")), Outcome::Nothing);
+    assert_eq!(*i.updates.lock().unwrap(), [("/dev/nvme0n1p4".to_string(), true, Some("eth0".to_string()))]);
+    // Agreed to, then Restart.
+    let mut k = Keys::new(&[Some(1), Some(0)]);
+    assert_eq!(update::flow(&mut k, &i, esp, None), Outcome::Restart);
+    assert_eq!(
+        i.updates.lock().unwrap()[1..],
+        [("/dev/nvme0n1p4".into(), true, None), ("/dev/nvme0n1p4".into(), false, None)]
+    );
+    k.saw(&[
+        "watch Looking for an update from asahi.psboot.dev: new ? m1n1/boot.bin / download 41000000",
+        "Update psboot? [0]: Back | ; Update psboot from asahi.psboot.dev | Changed: EFI/BOOT/BOOTAA64.EFI. New: \
+         m1n1/boot.bin. 41 MB or more to download. Written on /dev/nvme0n1p4; nothing else on it changes. Now psboot \
+         0.1.0+old.",
+        "watch Updating psboot on /dev/nvme0n1p4: ",
+        "psboot was updated: restart to use it [0]: Restart | To start psboot 0.1.0+new; this is 0.1.0+old; Later",
+    ]);
+    // Later.
+    let mut k = Keys::new(&[Some(1), Some(1)]);
+    assert_eq!(update::flow(&mut k, &i, esp, None), Outcome::Nothing);
+    // Up to date; a failed check; no partition known.
+    let same =
+        StandIn { updates_from: Some("h"), check: "echo now 0.1.0 EFI/BOOT/BOOTAA64.EFI".into(), ..Default::default() };
+    let mut k = Keys::default();
+    assert_eq!(update::flow(&mut k, &same, esp, None), Outcome::Nothing);
+    k.saw(&["tell psboot is up to date: Its files on /dev/nvme0n1p4 are those h has. It is psboot 0.1.0."]);
+    let failed = StandIn {
+        updates_from: Some("h"),
+        check: "echo psboot-install: no network; exit 1".into(),
+        ..Default::default()
+    };
+    let mut k = Keys::default();
+    assert_eq!(update::flow(&mut k, &failed, esp, None), Outcome::Nothing);
+    k.saw(&["show The check failed: psboot-install: no network\nthe installer ended: exit status: 1"]);
+    let mut k = Keys::default();
+    assert_eq!(update::flow(&mut k, &failed, None, None), Outcome::Nothing);
+    assert_eq!(
+        k.seen,
+        ["tell Cannot update psboot: psboot does not know the partition it was started from: no stub or loader said."]
+    );
+    assert!(failed.updates.lock().unwrap().len() == 1);
+}
+
+#[test]
+fn what_the_update_says() {
+    let lines: Vec<String> =
+        ["psboot-install: x", "now 1 a", "now 2 b", "changed 5 EFI/a b", "new ? c", "download 5", "same x"]
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+    let f = update::found(&lines);
+    assert_eq!(f.now.as_deref(), Some("1"));
+    assert_eq!(f.files, [("changed".into(), Some(5), "EFI/a b".into()), ("new".into(), None, "c".into())]);
+    assert_eq!(f.download, 5);
+    assert_eq!(update::versions(&["version - 2 x".to_string()]), Some(("-".into(), "2".into())));
+    assert_eq!(update::versions(&lines), None);
 }

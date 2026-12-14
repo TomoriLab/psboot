@@ -4,7 +4,8 @@
 //! installer installs it in the psboot that is running, erasing the drive, or in a new partition of the size chosen
 //! in its free space. With the installer's store command, an image from the network may be saved instead, in the
 //! image store on a USB drive's partition picked here, as "Try Linux…" saves the images it boots. "Remove Linux…"
-//! deletes a partition psboot-install made. psboot reads image stores read-only and the catalog into memory; what
+//! deletes a partition psboot-install made, and "Update psboot…" has it put psboot's new boot files on the partition
+//! psboot was started from ([`update`]). psboot reads image stores read-only and the catalog into memory; what
 //! writes is the installer, started once the drive's erasing, the new partition, what is saved where or what is
 //! deleted is agreed to.
 #![cfg_attr(not(feature = "install"), allow(dead_code, unused_imports))]
@@ -75,6 +76,18 @@ pub trait Installer: Sync {
         let _ = (drive, n, name);
         Err("the installer removes nothing".into())
     }
+    /// The host it updates psboot's own boot files from ([`Installer::update`]); None, the default, for one that
+    /// does not.
+    fn updates_from(&self) -> Option<&str> {
+        None
+    }
+    /// Starts updating psboot's boot files on `esp`, the partition psboot was started from, on psboot's network; with
+    /// `check`, only saying what would change: its log as [`Installer::start`]'s, its lines as psboot-install update
+    /// prints them.
+    fn update(&self, esp: &str, check: bool, net: Option<&str>) -> Result<Child, String> {
+        let _ = (esp, check, net);
+        Err("the installer updates nothing".into())
+    }
 }
 
 /// A drive an [`Installer`] installs to.
@@ -92,6 +105,7 @@ pub struct Target {
 
 const ITEM: &str = "Install Linux…";
 const REMOVE_ITEM: &str = "Remove Linux…";
+const UPDATE_ITEM: &str = "Update psboot…";
 /// The most the catalog may have.
 #[cfg(feature = "net")]
 const JSON_MAX: u64 = 4 << 20;
@@ -115,33 +129,56 @@ pub(crate) fn installer() -> Option<&'static dyn Installer> {
     None
 }
 
+/// The Advanced menu's items of an installer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Item {
+    Install,
+    Remove,
+    Update,
+}
+
+/// The items `i` has, in the menu's order.
+fn shown(i: &dyn Installer) -> Vec<Item> {
+    let mut v = vec![Item::Install];
+    if i.removes() {
+        v.push(Item::Remove);
+    }
+    if i.updates_from().is_some() {
+        v.push(Item::Update);
+    }
+    v
+}
+
 impl Plugin for Install {
     fn name(&self) -> &'static str {
         "install"
     }
 
-    /// Not when locked down: what it boots is not signed.
+    /// Not when locked down: what it boots is not signed, and an update is not either.
     fn items(&self, place: Place) -> Vec<ui::Item> {
-        if !offered(place, installer().is_some(), policy().typed_boot) {
-            return vec![];
-        }
-        let item = |title: &str, root: &str| {
-            let look = ui::Look::system("disk", title, ui::accent::SYSTEM);
-            ui::Item { title: title.into(), root: root.into(), look, ..Default::default() }
+        let Some(i) = installer().filter(|_| offered(place, true, policy().typed_boot)) else { return vec![] };
+        let item = |icon: &str, title: &str, root: String| {
+            let look = ui::Look::system(icon, title, ui::accent::SYSTEM);
+            ui::Item { title: title.into(), root, look, ..Default::default() }
         };
-        let mut v = vec![item(ITEM, "On a drive of this machine")];
-        if installer().is_some_and(|i| i.removes()) {
-            v.push(item(REMOVE_ITEM, "A system Install Linux… put in free space"));
-        }
-        v
+        let item = |kind| match kind {
+            Item::Install => item("disk", ITEM, "On a drive of this machine".into()),
+            Item::Remove => item("disk", REMOVE_ITEM, "A system Install Linux… put in free space".into()),
+            Item::Update => {
+                item("network", UPDATE_ITEM, format!("Its new files from {}", i.updates_from().unwrap_or_default()))
+            }
+        };
+        shown(i).into_iter().map(item).collect()
     }
 
     fn picked(&self, _place: Place, n: usize) -> Picked {
         let Some(i) = installer() else { return Picked::Nothing };
-        log!("{}", if n == 1 { REMOVE_ITEM } else { ITEM });
-        let outcome = match n {
-            1 => remove_flow(&mut Ui(None), i, &found, &free::system),
-            _ => flow(&mut Ui(None), i, &found, net().as_deref()),
+        let Some(&kind) = shown(i).get(n) else { return Picked::Nothing };
+        log!("{}", [ITEM, REMOVE_ITEM, UPDATE_ITEM][kind as usize]);
+        let outcome = match kind {
+            Item::Remove => remove_flow(&mut Ui(None), i, &found, &free::system),
+            Item::Install => flow(&mut Ui(None), i, &found, net().as_deref()),
+            Item::Update => update::flow(&mut Ui(None), i, update::esp().as_deref(), net().as_deref()),
         };
         match outcome {
             Outcome::Nothing => Picked::Nothing,
@@ -741,6 +778,9 @@ pub(crate) enum Doing {
     Install,
     Store,
     Remove,
+    /// Looking for an update, and the update.
+    Check,
+    Update,
 }
 
 impl Doing {
@@ -749,6 +789,8 @@ impl Doing {
             Doing::Install => "install",
             Doing::Store => "download",
             Doing::Remove => "removal",
+            Doing::Check => "check",
+            Doing::Update => "update",
         }
     }
 }
@@ -756,12 +798,25 @@ impl Doing {
 /// Shows `child`'s log under `head` until it ends, Cancel stopping it once agreed to; whether it succeeded. A failure
 /// shows the log's last lines.
 pub(crate) fn run_child(s: &mut dyn Screens, i: &dyn Installer, child: Child, head: &str, doing: Doing) -> bool {
+    watched(s, i, child, head, doing).is_some()
+}
+
+/// [`run_child`], with the child's whole log once it succeeded.
+pub(crate) fn watched(
+    s: &mut dyn Screens,
+    i: &dyn Installer,
+    child: Child,
+    head: &str,
+    doing: Doing,
+) -> Option<Vec<String>> {
     let noun = doing.noun();
     let log = Arc::new(Log::default());
     let ok = follow(child, log.clone(), noun);
     let note = match doing {
         Doing::Install | Doing::Remove => "It stops after the step it is in.",
         Doing::Store => "It stops before it reads on; what it saved so far is not offered.",
+        Doing::Check => "It stops before it reads on.",
+        Doing::Update => "It stops before it writes; once it writes, it writes every file.",
     };
     loop {
         match s.watch(head, &format!("Stop the {noun}"), &log) {
@@ -771,10 +826,10 @@ pub(crate) fn run_child(s: &mut dyn Screens, i: &dyn Installer, child: Child, he
         }
     }
     if ok.lock().unwrap().unwrap_or(false) {
-        return true;
+        return Some(log.lines.lock().unwrap().clone());
     }
     s.show(&format!("The {noun} failed"), &log.last(FAILED_LINES).join("\n"));
-    false
+    None
 }
 
 /// The child's output into `log`, a line at a time, and once it ends whether it succeeded.
@@ -918,6 +973,7 @@ impl Screens for Ui {
 }
 
 mod free;
+mod update;
 use free::remove_flow;
 
 #[cfg(test)]

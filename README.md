@@ -231,7 +231,10 @@ is "Try Linux…" there: an image in an image store with the live files `store -
 from the drive by the live /init (the bootc set's, or the live set's alone). With an installer that has a store
 command, both save images in `psboot/images/` on a USB drive's FAT or exFAT partition picked in the menu, after a
 screen that says so: "Install Linux…" an image from the network, "Try Linux…" a stored image's live files or an image
-from the network with them, then boots it. That is all psboot's menu has written besides `psboot/config`.
+from the network with them, then boots it. psboot-install's config (`etc/psboot/install.conf`: `list=`, the catalog's
+list) may name `update=`, an https:// directory with psboot's ESP files and their `SHA256SUMS`: then "Update psboot…"
+there downloads and checks the files that differ and, after a screen that lists them, puts them on the partition psboot
+was started from, nothing else on it changed. That is all psboot's menu has written besides `psboot/config`.
 
 ## Test
 
