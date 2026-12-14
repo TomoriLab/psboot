@@ -812,13 +812,22 @@ fn picked_on(dev: &Path, wants: &[Want]) -> (Vec<(PathBuf, bls::Entry)>, usize) 
     (list, at)
 }
 
+/// The screen psboot keeps from its start: the kernel's lines and its own off the console unless psboot.quiet=0,
+/// the log over the boot logo unless psboot.logo_log=0. Before what takes a while, as loading the drivers does.
+pub fn screen() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        psboot_core::hush_by_default();
+        ui::hush();
+        ui::logo_log();
+    });
+}
+
 /// First, before the options are read: the plugins are known, and the root of a boot that failed, when the init
 /// starts psboot again, is unmounted.
 fn setup(title: &'static str, plugins: Vec<&'static dyn Plugin>) {
     let _ = SETUP.set((title, plugins));
-    psboot_core::hush_by_default();
-    ui::hush();
-    ui::logo_log();
+    screen();
     self::plugins().iter().filter_map(|p| p.layout()).for_each(bls::add_layout);
     psboot_blk::gpt::elsewhere(|disk| self::plugins().iter().find_map(|p| p.gpt_at(disk)));
     psboot_blk::root::rank(|name| {
