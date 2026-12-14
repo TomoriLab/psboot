@@ -4,6 +4,7 @@ use crate::Item;
 use crate::bind::{self, Shown};
 use crate::gfx::{Area, Canvas, Fonts, Rect};
 use crate::icons::{self, Sprite};
+use crate::menu::BarAt;
 use crate::osk::{self, Osk};
 use crate::pad::Profile;
 use crate::theme::{Selection, Theme};
@@ -275,6 +276,7 @@ pub fn frame(
     sel: usize,
     left: Option<f32>,
     notes: &[String],
+    bar: Option<&BarAt>,
     back: bool,
 ) -> Layout {
     let s = c.scale();
@@ -295,7 +297,11 @@ pub fn frame(
         let nw = f.width(false, 22.0 * s, &n);
         f.text(c, false, 22.0 * s, w - 48.0 * s - nw, below + (52.0 + 32.0 * i as f32) * s, t.dim, &n);
     }
-    top = top.max(below + (70.0 + 32.0 * notes.len() as f32) * s);
+    // Under a bar, the entries' place is the bar's alone: they stay where they are however it changes.
+    match bar {
+        Some(b) => top = self::bar(c, f, t, (!t.title).then_some(title), b, top, s) + 40.0 * s,
+        None => top = top.max(below + (70.0 + 32.0 * notes.len() as f32) * s),
+    }
 
     let foot = foot(c);
     let edit = items.get(sel).is_some_and(|i| i.edit);
@@ -390,6 +396,45 @@ pub fn frame(
         }
     }
     l
+}
+
+/// How wide a bar is, of the screen's width; how much of it one that moves fills; how many steps it moves in.
+const BAR_WIDTH: f32 = 0.5;
+const MOVING: f32 = 0.25;
+const MOVES: u64 = 12;
+
+/// `b` from `top` down, under `title` when the theme draws none: its step, the bar, what it says under it. Where it
+/// ends, the same whatever it says.
+fn bar(c: &mut Canvas, f: &mut Fonts, t: &Theme, title: Option<&str>, b: &BarAt, top: f32, s: f32) -> f32 {
+    let (w, mid) = (c.w as f32 * BAR_WIDTH, c.w as f32 / 2.0);
+    let top = match title {
+        Some(title) => {
+            centre(c, f, true, 28.0 * s, mid, top + 30.0 * s, t.text, title, c.w as f32 * 0.8);
+            top + 50.0 * s
+        }
+        None => top,
+    };
+    let (x, step_at, y, h) = (mid - w / 2.0, top + 30.0 * s, top + 54.0 * s, 14.0 * s);
+    centre(c, f, false, TEXT * s, mid, step_at, t.dim, &b.bar.step, c.w as f32 * 0.8);
+    c.rounded(x, y, w, h, h / 2.0, t.dim, 0.3);
+    let (from, to) = match b.bar.part {
+        Some(p) => (0.0, p.clamp(0.0, 1.0)),
+        // Across and back again.
+        None => {
+            let n = b.tick % (2 * MOVES);
+            let at = if n < MOVES { n } else { 2 * MOVES - n } as f32 / MOVES as f32 * (1.0 - MOVING);
+            (at, at + MOVING)
+        }
+    };
+    if to > from {
+        c.rounded(x + from * w, y, ((to - from) * w).max(h), h, h / 2.0, t.text, 0.85);
+    }
+    let detail = match b.bar.part {
+        Some(p) if b.bar.detail.is_empty() => format!("{}%", (p * 100.0).round()),
+        _ => b.bar.detail.clone(),
+    };
+    centre(c, f, false, 20.0 * s, mid, y + h + 30.0 * s, t.dim, &detail, w);
+    y + h + 30.0 * s
 }
 
 /// The round button that starts the picked entry, a ring round it with `left` of the countdown.
@@ -859,6 +904,39 @@ mod tests {
         keep(&c, ".entry");
     }
 
+    /// Cancel and Log are where they are whatever the bar says, however much of it there is, and with notes.
+    #[test]
+    fn a_bar_keeps_the_entries_in_place() {
+        let (mut c, mut f, mut cache, t) = (Canvas::new(1920, 1080), Fonts::new(), Cache::default(), theme());
+        let items: Vec<Item> = [("Cancel", "Stop the install", "warning"), ("Log", "What it said so far", "file")]
+            .map(|(title, root, icon)| Item {
+                title: title.into(),
+                root: root.into(),
+                look: Look::system(icon, title, crate::accent::DEVICE),
+                ..Default::default()
+            })
+            .into();
+        let bar = |step: &str, part, detail: &str, tick| BarAt {
+            bar: crate::Bar { step: step.into(), part, detail: detail.into() },
+            tick,
+        };
+        let notes: Vec<String> = (0..12).map(|i| format!("psboot-install: line {i}")).collect();
+        let (head, mut cells) = ("Installing Fedora on SSD", vec![]);
+        for (b, notes) in [
+            (bar("Getting ready", None, "", 0), &[][..]),
+            (bar("Downloading the image", Some(0.41), "548 of 1330 MiB, 11.9 MiB/s", 0), &[][..]),
+            (bar("Installing the image", None, "", 5), &notes[..]),
+            (bar("Writing the boot files", Some(1.0), "", 0), &notes[..3]),
+        ] {
+            let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, notes, Some(&b), true);
+            cells.push(l.cells);
+            keep(&c, &format!(".bar{}", cells.len()));
+        }
+        assert!(cells.iter().all(|c| *c == cells[0]));
+        let without = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, true);
+        assert!(without.cells[0].is_some() && cells[0][0].is_some());
+    }
+
     #[test]
     fn picture() {
         let mut c = Canvas::new(1920, 1080);
@@ -899,7 +977,7 @@ mod tests {
         .collect();
         let notes = ["Bluetooth: connected to Wireless Controller".to_string(), "Network: eth0: 192.168.7.20".into()];
         let (t, mut cache) = (theme(), Cache::default());
-        let l = frame(&mut c, &mut f, &mut cache, &t, "fedora-bootc", &items, 1, Some(5.0 / 8.0), &notes, false);
+        let l = frame(&mut c, &mut f, &mut cache, &t, "fedora-bootc", &items, 1, Some(5.0 / 8.0), &notes, None, false);
         // The ring drawn again alone is the frame's own; with less of it left, nothing outside its box changes.
         let (was, ring) = (c.px.clone(), l.ring.as_ref().unwrap());
         let a = self::ring(&mut c, &t, ring, 5.0 / 8.0);

@@ -1,7 +1,7 @@
 //! Where the menu goes: a picture on the framebuffer or through KMS, else text on a terminal.
 use crate::bind::{self, Act, Shown};
 use crate::input::Key;
-use crate::menu::Item;
+use crate::menu::{BarAt, Item};
 use crate::osk::Osk;
 use crate::pointer::Cursor;
 use crate::turn::Turn;
@@ -49,22 +49,51 @@ pub(crate) fn or(pad: Option<&pad::Profile>, key: &str, on: &[u16]) -> String {
     }
 }
 
-fn draw(
-    tty: &mut File,
+/// The rows a bar takes in text: its step, the bar with what it says beside it, a blank one.
+const BAR_ROWS: usize = 3;
+
+/// A bar in text, `w` columns wide at most: `[#####.....]  41%  548 of 1330 MiB`, or one that moves.
+fn text_bar(b: &BarAt, w: usize) -> String {
+    let n = w.saturating_sub(2).clamp(10, 40);
+    let cells: String = match b.bar.part {
+        Some(p) => {
+            let full = ((p.clamp(0.0, 1.0) * n as f32).round() as usize).min(n);
+            "#".repeat(full) + &".".repeat(n - full)
+        }
+        None => {
+            let (len, moves) = (n / 4, (n - n / 4) as u64);
+            let k = b.tick % (2 * moves.max(1));
+            let at = if k < moves { k } else { 2 * moves - k } as usize;
+            " ".repeat(at) + &"=".repeat(len) + &" ".repeat(n - len - at)
+        }
+    };
+    let pct = b.bar.part.map_or(String::new(), |p| format!("  {}%", (p.clamp(0.0, 1.0) * 100.0).round()));
+    let detail = if b.bar.detail.is_empty() { String::new() } else { format!("  {}", b.bar.detail) };
+    format!("[{cells}]{pct}{detail}")
+}
+
+/// The menu in text for a terminal `rows` by `cols`: with a bar, the entries' rows are the same whatever it says.
+fn text(
+    (rows, cols): (usize, usize),
     pad: Option<&pad::Profile>,
     title: &str,
     items: &[Item],
     sel: usize,
     left: Option<u64>,
     notes: &[String],
+    bar: Option<&BarAt>,
     back: bool,
-) {
-    let (rows, cols) = size(tty);
+) -> String {
     let w = cols.saturating_sub(4).max(20);
-    let room = rows.saturating_sub(10 + notes.len()).max(1);
+    let above = if bar.is_some() { BAR_ROWS } else { 0 };
+    let room = rows.saturating_sub(10 + notes.len() + above).max(1);
     let top = sel.saturating_sub(room - 1).min(items.len().saturating_sub(room));
     let fit = |s: &str, n: usize| safe(s).chars().filter(|&c| c != '\n').take(n).collect::<String>();
     let mut s = format!("\x1b[H\x1b[?25l\n  {}\x1b[K\n\x1b[K\n", fit(title, cols));
+    if let Some(b) = bar {
+        s += &format!("  {}\x1b[K\n", fit(&b.bar.step, w));
+        s += &format!("  {}\x1b[K\n\x1b[K\n", fit(&text_bar(b, w), w));
+    }
     let rw = items.iter().map(|i| i.root.chars().count()).max().unwrap_or(0).min(w / 3);
     for (i, it) in items.iter().enumerate().skip(top).take(room) {
         let title = if it.warn { format!("! {}", it.title) } else { it.title.clone() };
@@ -91,14 +120,17 @@ fn draw(
         s += &format!("  {}\x1b[K\n", fit(n, cols.saturating_sub(4)));
     }
     s += "\x1b[J";
-    let _ = tty.write_all(s.as_bytes());
+    s
 }
 
 /// A picture's way to the screen.
 pub(crate) enum Pixels {
     Fb(fb::Fb),
     /// The KMS buffer goes first: the console's own is on the screen again before it draws.
-    Kms { kms: kms::Kms, _on: fb::Graphics },
+    Kms {
+        kms: kms::Kms,
+        _on: fb::Graphics,
+    },
 }
 
 impl Pixels {
@@ -271,16 +303,21 @@ impl Out {
         sel: usize,
         left: Option<(u64, f32)>,
         notes: &[String],
+        bar: Option<&BarAt>,
         back: bool,
         cur: &Cursor,
     ) {
         match &mut self.pic {
             Some(p) => {
                 let (c, f, cache, t) = (&mut p.c, &mut p.f, &mut p.cache, &p.theme);
-                p.layout = look::frame(c, f, cache, t, title, items, sel, left.map(|l| l.1), notes, back);
+                p.layout = look::frame(c, f, cache, t, title, items, sel, left.map(|l| l.1), notes, bar, back);
                 self.fresh(cur);
             }
-            None => draw(&mut self.tty, self.pad.as_ref(), title, items, sel, left.map(|l| l.0), notes, back),
+            None => {
+                let s =
+                    text(size(&self.tty), self.pad.as_ref(), title, items, sel, left.map(|l| l.0), notes, bar, back);
+                let _ = self.tty.write_all(s.as_bytes());
+            }
         }
     }
 
@@ -580,5 +617,48 @@ mod tests {
     fn terminal_text() {
         assert_eq!(safe("a\x1b[2Jb\tc\u{9b}d\n"), "a?[2Jb c?d\n");
         assert_eq!(caret("x\x1by", 1, 80), "x\x1b[7m?\x1b[0my");
+    }
+
+    fn at(step: &str, part: Option<f32>, detail: &str, tick: u64) -> BarAt {
+        BarAt { bar: crate::Bar { step: step.into(), part, detail: detail.into() }, tick }
+    }
+
+    #[test]
+    fn text_bars() {
+        assert_eq!(text_bar(&at("", Some(0.0), "", 0), 12), "[..........]  0%");
+        assert_eq!(
+            text_bar(&at("", Some(0.41), "548 of 1330 MiB", 0), 22),
+            "[########............]  41%  548 of 1330 MiB"
+        );
+        assert_eq!(text_bar(&at("", Some(1.5), "", 0), 12), "[##########]  100%");
+        // One that moves: across and back, as wide each time.
+        let moving: Vec<String> = (0..16).map(|t| text_bar(&at("", None, "5 MiB", t), 22)).collect();
+        assert_eq!(moving[0], "[=====               ]  5 MiB");
+        assert_eq!(moving[15], "[               =====]  5 MiB");
+        assert!(moving.iter().all(|m| m.len() == moving[0].len()));
+    }
+
+    /// The row Cancel is on, whatever the bar says and however much of it there is.
+    #[test]
+    fn cancel_stays_in_its_row() {
+        let items = [
+            Item { title: "Cancel".into(), root: "Stop the install".into(), ..Default::default() },
+            Item { title: "Log".into(), ..Default::default() },
+        ];
+        let row = |b: &BarAt| {
+            let s = text((25, 80), None, "Installing Fedora on SSD", &items, 0, None, &[], Some(b), true);
+            s.split('\n').position(|l| l.contains("Cancel")).unwrap()
+        };
+        let long = "a step that says a lot more than the screen has room for, ".repeat(4);
+        let bars = [
+            at("Getting ready", None, "", 0),
+            at("Downloading the image", Some(0.41), "548 of 1330 MiB, 11.9 MiB/s", 0),
+            at(&long, Some(1.0), &long, 0),
+            at("Installing the image", None, "2730 MiB", 7),
+            at("", None, "", 3),
+        ];
+        let rows: Vec<usize> = bars.iter().map(row).collect();
+        assert!(rows.iter().all(|&r| r == rows[0]), "{rows:?}");
+        assert_eq!(rows[0], 6);
     }
 }

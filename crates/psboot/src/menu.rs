@@ -356,6 +356,7 @@ fn menu(roots: &[Root], dev: Option<&Path>, wants: &[Want], r: Resume, held: Opt
         back: false,
         news: &news,
         hot: &hot,
+        ..Default::default()
     });
     in_menu(choice, roots, &at, &more, late.into_inner())
 }

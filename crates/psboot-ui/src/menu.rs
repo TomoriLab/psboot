@@ -44,6 +44,23 @@ pub enum Choice {
     Hot(Hot, usize),
 }
 
+/// What is being done, under the menu's title, and how much of it (of 1), when that is known: a bar of that much,
+/// else one that moves.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bar {
+    pub step: String,
+    pub part: Option<f32>,
+    /// Beside the bar: "548 of 1330 MiB".
+    pub detail: String,
+}
+
+/// A [`Bar`] as drawn: with how far one that moves has moved, a step each second.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BarAt {
+    pub bar: Bar,
+    pub tick: u64,
+}
+
 /// What a typed key did ([`Menu::hot`]).
 pub enum Typed {
     Nothing,
@@ -67,6 +84,8 @@ pub struct Menu<'a> {
     pub secs: Option<u64>,
     /// Lines under the corner's icons, asked again each second.
     pub notes: &'a dyn Fn() -> Vec<String>,
+    /// Asked again each second: a bar under the title, the entries below it where they are with any bar.
+    pub bar: &'a dyn Fn() -> Option<Bar>,
     /// Esc returns [`Choice::Back`].
     pub back: bool,
     /// Asked each second: true ends the menu with [`Choice::News`], for one with other entries.
@@ -84,6 +103,7 @@ impl Default for Menu<'_> {
             default: 0,
             secs: None,
             notes: &Vec::new,
+            bar: &|| None,
             back: false,
             news: &|| false,
             hot: &|_, _| Typed::Nothing,
@@ -93,7 +113,7 @@ impl Default for Menu<'_> {
 
 /// Shows the entries until one is picked, or the menu's seconds go by without input.
 pub fn choose(menu: Menu) -> Choice {
-    let Menu { title, entries, tools, default, secs, notes, back, news, hot: typed } = menu;
+    let Menu { title, entries, tools, default, secs, notes, bar, back, news, hot: typed } = menu;
     let n = entries.len();
     let mut items = entries.to_vec();
     let pick = |i: usize| if i < n { Choice::Boot(i) } else { Choice::Tool(i - n) };
@@ -129,10 +149,11 @@ pub fn choose(menu: Menu) -> Choice {
             items.extend(tools().into_iter().map(|t| Item { tool: true, ..t }));
             sel = sel.min(items.len().saturating_sub(1));
             let notes: Vec<String> = notes().into_iter().chain(note.clone()).collect();
-            let has = Some((sel, left, items.clone(), notes.clone()));
+            let bar = bar().map(|b| BarAt { tick: if b.part.is_none() { now.2 } else { 0 }, bar: b });
+            let has = Some((sel, left, items.clone(), notes.clone(), bar.clone()));
             if shown.is_none() || drawn != has {
                 let t = Instant::now();
-                out.draw(title, &items, sel, left.zip(part), &notes, back, &cur);
+                out.draw(title, &items, sel, left.zip(part), &notes, bar.as_ref(), back, &cur);
                 debug!("menu drawn in {} ms", t.elapsed().as_millis());
                 drawn = has;
             }
