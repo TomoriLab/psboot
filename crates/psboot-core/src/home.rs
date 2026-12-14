@@ -113,6 +113,19 @@ fn image_in(vars: &Path) -> Option<(String, PathBuf)> {
     (!file.as_os_str().is_empty()).then(|| (format!("PARTUUID={part}"), file))
 }
 
+/// The partition the running psboot was started from, as psboot.root= names one: the stub's (as [`image`] has it),
+/// else the loader's LoaderDevicePartUUID; never psboot.dir='s, which may be another. psboot-install's update writes
+/// psboot's new files there.
+pub fn started_on() -> Option<String> {
+    crate::efivarfs();
+    started_on_in(Path::new(crate::text(crate::EFIVARS)))
+}
+
+fn started_on_in(vars: &Path) -> Option<String> {
+    let loader = || text(vars, &format!("LoaderDevicePartUUID-{}", efivar::LOADER)).map(|p| format!("PARTUUID={p}"));
+    image_in(vars).map(|(spec, _)| spec).or_else(loader)
+}
+
 /// A path for below a mount point: no `/` first, no `..`.
 fn clean(path: &Path) -> PathBuf {
     path.components().filter(|c| matches!(c, Component::Normal(_))).collect()
@@ -183,6 +196,19 @@ mod tests {
         assert_eq!(image_in(&d), at("PARTUUID=6b6f6f74-0000-4000-8000-000000000002", "EFI/Linux/psboot.efi"));
         var(&d, "StubImageIdentifier", "\\");
         assert_eq!(image_in(&d), None);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn started_on_the_stubs_partition_else_the_loaders() {
+        let d = std::env::temp_dir().join(format!("psboot-home-started-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(started_on_in(&d), None);
+        var(&d, "LoaderDevicePartUUID", "6B6F6F74-0000-4000-8000-000000000001");
+        assert_eq!(started_on_in(&d).as_deref(), Some("PARTUUID=6B6F6F74-0000-4000-8000-000000000001"));
+        var(&d, "StubDevicePartUUID", "6b6f6f74-0000-4000-8000-000000000002");
+        var(&d, "StubImageIdentifier", "\\EFI\\BOOT\\BOOTAA64.EFI");
+        assert_eq!(started_on_in(&d).as_deref(), Some("PARTUUID=6b6f6f74-0000-4000-8000-000000000002"));
         fs::remove_dir_all(d).unwrap();
     }
 
