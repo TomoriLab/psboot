@@ -940,6 +940,33 @@ fn composefs_beside_psboot() {
     assert!(started[0].0.ends_with("label=bluefin\nesp=/dev/nvme0n1p4\n"), "{}", started[0].0);
 }
 
+/// psboot-install itself, as a Mac's psboot has it: the backend is asked for whatever the file system, composefs
+/// grey with why where psboot's ESP cannot take it (none of these ESPs is read).
+#[test]
+fn a_macs_installer_asks_for_the_backend() {
+    let i = free::Free { list: "ps5", update: Some("https://asahi.psboot.dev/esp") };
+    let mut not_fat = free_drives();
+    not_fat[0].parts[3].fs = "apfs".into();
+    for (esp, drives, why) in [
+        (None, free_drives(), "psboot does not know the partition it was started from"),
+        (Some("/dev/nvme0n1p4"), not_fat, "psboot's ESP is not FAT"),
+        (Some("/dev/sda1"), free_drives(), "psboot's ESP is on another drive"),
+    ] {
+        for (n, fs) in FILESYSTEMS.iter().enumerate() {
+            let catalog = Some(Ok(catalog_json('b').into_bytes()));
+            let f = Found { drives: drives.clone(), catalog, esp: esp.map(String::from), ..Found::default() };
+            // bluefin, installed; the Mac's SSD; all of it; the file system; Esc back to the images, Esc.
+            let mut k = Keys::new(&[Some(1), Some(0), Some(0), Some(0), Some(n), None, None, None, None]);
+            assert_eq!(flow(&mut k, &i, &looks(vec![f]), Some("eth0")), Outcome::Nothing);
+            k.saw(&[
+                "File system [0]: ext4 | Default; btrfs | ; xfs | ",
+                &format!("bootc backend [0]: ostree | Default; composefs | {why} (grey)"),
+            ]);
+            assert!(k.seen.iter().any(|l| l.starts_with("bootc backend")), "{}: {:?}", fs.name, k.seen);
+        }
+    }
+}
+
 #[test]
 fn removed_from_the_menu() {
     let i = StandIn { script: "echo psboot-install: deleted".into(), free: true, ..Default::default() };
