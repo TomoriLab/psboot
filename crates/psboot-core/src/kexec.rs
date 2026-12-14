@@ -54,12 +54,11 @@ impl Loader {
                 }
             }
             Loader::StandIn(k) => {
-                let st = Command::new(k)
+                let st = run(Command::new(k)
                     .arg("-l")
                     .arg(kernel)
                     .arg(format!("--initrd={}", initrd.display()))
-                    .arg(format!("--command-line={cmdline}"))
-                    .status()?;
+                    .arg(format!("--command-line={cmdline}")))?;
                 if st.success() { Ok(()) } else { Err(io::Error::other("kexec -l failed")) }
             }
         }
@@ -68,7 +67,7 @@ impl Loader {
     /// Forgets the kernel loaded.
     pub fn unload(&self) {
         if let Loader::StandIn(k) = self {
-            let _ = Command::new(k).arg("-u").status();
+            let _ = run(Command::new(k).arg("-u"));
             return;
         }
         // KEXEC_FILE_UNLOAD, which forgets one kexec_load loaded too.
@@ -78,7 +77,7 @@ impl Loader {
     /// Starts the kernel loaded: returns only why it did not.
     pub fn start(&self) -> io::Error {
         if let Loader::StandIn(k) = self {
-            return match Command::new(k).arg("-e").status() {
+            return match run(Command::new(k).arg("-e")) {
                 Ok(_) => io::Error::other("kexec -e returned"),
                 Err(e) => e,
             };
@@ -86,6 +85,16 @@ impl Loader {
         unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_KEXEC) };
         io::Error::last_os_error()
     }
+}
+
+/// A stand-in's run: what it prints in psboot's log, which is not on the console while psboot is quiet.
+fn run(c: &mut Command) -> io::Result<std::process::ExitStatus> {
+    if !crate::hushed() {
+        return c.status();
+    }
+    let o = c.output()?;
+    String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).lines().for_each(|l| crate::log!("{l}"));
+    Ok(o.status)
 }
 
 fn file_load(kernel: &Path, initrd: &Path, cmdline: &str) -> io::Result<()> {
