@@ -32,7 +32,7 @@ pub(crate) fn agent() -> &'static ureq::Agent {
 }
 
 pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
-    read_url(url, false)
+    read_url(url, false, CATALOG_MAX)
 }
 
 /// As [`get_bytes`], refusing a URL or a redirect that is not https.
@@ -40,18 +40,41 @@ pub fn get_https(url: &str) -> Result<Vec<u8>, String> {
     if !url.starts_with("https://") {
         return Err(format!("{url}: not https"));
     }
-    read_url(url, true)
+    read_url(url, true, CATALOG_MAX)
 }
 
-fn read_url(url: &str, https_only: bool) -> Result<Vec<u8>, String> {
+/// What [`get_bytes`] and [`get_https`] read at most.
+const CATALOG_MAX: u64 = 64 << 20;
+
+/// `url`'s body, up to `limit` bytes: from an https:// URL, no redirect that is not https.
+pub fn get_up_to(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    read_url(url, url.starts_with("https://"), limit)
+}
+
+fn read_url(url: &str, https_only: bool, limit: u64) -> Result<Vec<u8>, String> {
     agent()
         .get(url)
         .config()
         .https_only(https_only)
         .build()
         .call()
-        .and_then(|mut r| r.body_mut().with_config().limit(64 << 20).read_to_vec())
+        .and_then(|mut r| r.body_mut().with_config().limit(limit).read_to_vec())
         .map_err(|e| format!("{url}: {e}"))
+}
+
+/// What a HEAD request for a file says of it: its Date header, its length.
+#[derive(Debug, Default, PartialEq)]
+pub struct Head {
+    pub date: Option<String>,
+    pub length: Option<u64>,
+}
+
+/// HEAD `url`, as [`get_up_to`] would GET it.
+pub fn head(url: &str) -> Result<Head, String> {
+    let r = agent().head(url).config().https_only(url.starts_with("https://")).build().call();
+    let r = r.map_err(|e| format!("{url}: {e}"))?;
+    let h = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string());
+    Ok(Head { date: h("date"), length: h("content-length").and_then(|l| l.parse().ok()) })
 }
 
 /// The Date header of the answer image's registry gives to GET /v2/, whatever its status: its time, for a machine
@@ -367,13 +390,18 @@ mod tests {
         // ureq checks each redirect's URL the same way, before it connects.
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/catalog.json", server.local_addr().unwrap());
-        assert!(read_url(&url, true).unwrap_err().contains("https only"));
+        assert!(read_url(&url, true, CATALOG_MAX).unwrap_err().contains("https only"));
         server.set_nonblocking(true).unwrap();
         assert!(server.accept().is_err(), "connected over http");
     }
 
     /// A stand-in registry that answers each connection with `head` and no body.
     fn answering(head: &'static str) -> String {
+        answering_with(head, b"")
+    }
+
+    /// One that answers with `body` after `head`.
+    fn answering_with(head: &'static str, body: &'static [u8]) -> String {
         use std::io::{BufRead, BufReader, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", server.local_addr().unwrap());
@@ -381,7 +409,9 @@ mod tests {
             for mut s in server.incoming().flatten() {
                 let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
                 while lines.next().and_then(Result::ok).is_some_and(|l| !l.is_empty()) {}
-                let _ = s.write_all(format!("{head}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+                let n = body.len();
+                let _ = s.write_all(format!("{head}Content-Length: {n}\r\nConnection: close\r\n\r\n").as_bytes());
+                let _ = s.write_all(body);
             }
         });
         endpoint
@@ -393,6 +423,19 @@ mod tests {
         assert_eq!(date_at(&e).unwrap(), "Sun, 13 Dec 2026 23:30:00 GMT");
         let e = answering("HTTP/1.1 200 OK\r\n");
         assert!(date_at(&e).unwrap_err().ends_with("/v2/: no Date"));
+    }
+
+    #[test]
+    fn head_and_a_body_up_to_a_limit() {
+        let e = answering("HTTP/1.1 200 OK\r\nDate: Sun, 13 Dec 2026 23:30:00 GMT\r\n");
+        let date = Some("Sun, 13 Dec 2026 23:30:00 GMT".to_string());
+        assert_eq!(head(&format!("{e}/SHA256SUMS")), Ok(Head { date, length: Some(0) }));
+        assert_eq!(get_up_to(&format!("{e}/x"), 1), Ok(vec![]));
+        let e = answering("HTTP/1.1 404 Not Found\r\n");
+        assert!(head(&format!("{e}/x")).unwrap_err().contains("404"));
+        let e = answering_with("HTTP/1.1 200 OK\r\n", b"0123456789");
+        assert_eq!(get_up_to(&format!("{e}/x"), 10).unwrap(), b"0123456789");
+        assert!(get_up_to(&format!("{e}/x"), 9).is_err());
     }
 
     #[test]
