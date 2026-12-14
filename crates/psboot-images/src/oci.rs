@@ -106,10 +106,37 @@ impl ImagePlatform {
     }
 }
 
+/// The OCI architecture of the machine this is built for, as Go's GOARCH names it.
+pub const ARCH: &str = if cfg!(target_arch = "x86_64") {
+    "amd64"
+} else if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else if cfg!(target_arch = "x86") {
+    "386"
+} else if cfg!(target_arch = "arm") {
+    "arm"
+} else if cfg!(target_arch = "riscv64") {
+    "riscv64"
+} else if cfg!(target_arch = "loongarch64") {
+    "loong64"
+} else if cfg!(all(target_arch = "powerpc64", target_endian = "little")) {
+    "ppc64le"
+} else if cfg!(target_arch = "s390x") {
+    "s390x"
+} else {
+    "unknown"
+};
+
 /// An OCI platform's architecture and variant: amd64, arm64/v8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Platform<'a> {
     pub arch: &'a str,
     pub variant: Option<&'a str>,
+}
+
+impl Platform<'static> {
+    /// The machine's: [`ARCH`], any variant.
+    pub const NATIVE: Platform<'static> = Platform { arch: ARCH, variant: None };
 }
 
 impl Platform<'_> {
@@ -301,5 +328,7 @@ mod tests {
         assert_eq!(ImagePlatform::of_config("x"), None);
         assert_eq!(format!("{arm}"), "arm64/v8");
         assert_eq!(ImagePlatform::of_config(r#"{"architecture":"arm","variant":"v7"}"#).unwrap().to_string(), "arm/v7");
+        let native = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+        assert_eq!(Platform::NATIVE, Platform { arch: native, variant: None });
     }
 }

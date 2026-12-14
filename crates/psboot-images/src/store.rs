@@ -2,10 +2,13 @@
 //! directories of any name, OCI image layouts as `skopeo copy --preserve-digests docker://<image>@<digest> oci:<dir>`
 //! writes them. A layout holds an image when its index.json names that image's manifest digest. Beside its
 //! index.json a layout has the catalog as it was when its image was stored: what names the image by that digest, and
-//! the runtime that installs it. Images stored on different days are each found by their own.
-use crate::oci::{self, CONFIG, Descriptor, MANIFEST, Manifest, REF_NAME};
+//! the runtime that installs it. Images stored on different days are each found by their own. A runtime named by an
+//! image index's digest is kept with its index: index.json names the index, then the index's manifest for each
+//! architecture stored there, with its platform ([`Plan::through`]).
+use crate::oci::{self, CONFIG, Descriptor, INDEX, ImagePlatform, MANIFEST, Manifest, Platform, REF_NAME};
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use psboot_json::{Json, quote};
 
@@ -39,6 +42,22 @@ pub fn manifests(index_json: &str) -> Result<Vec<Descriptor>, String> {
 /// Whether the layout whose index.json is this holds the manifest `digest`.
 pub fn holds(index_json: &str, digest: &str) -> Result<bool, String> {
     Ok(manifests(index_json)?.iter().any(|m| m.digest == digest))
+}
+
+/// Whether it holds the manifest `digest` for `p`: as [`holds`] when that is an image's manifest; when it is an
+/// index ([`Plan::through`]), only with the index's manifest for `p` beside it in index.json (or, in an index without
+/// platforms, any manifest).
+pub fn holds_for(index_json: &str, digest: &str, p: &Platform) -> Result<bool, String> {
+    let m = manifests(index_json)?;
+    let Some(e) = m.iter().find(|m| m.digest == digest) else { return Ok(false) };
+    if e.media_type != INDEX {
+        return Ok(true);
+    }
+    let beside: Vec<Descriptor> = m.iter().filter(|m| m.media_type != INDEX).cloned().collect();
+    if beside.iter().all(|m| m.platform.is_none()) {
+        return Ok(!beside.is_empty());
+    }
+    Ok(oci::pick(&beside, p).is_some())
 }
 
 /// Of the layouts `(directory, its index.json)`, the first that holds `digest`; one that cannot be read is passed.
@@ -100,6 +119,27 @@ pub struct Plan {
     pub digest: String,
     pub blobs: Vec<Blob>,
     pub index_json: String,
+    /// The index it is reached through ([`Plan::through`]), its blob one of `blobs`.
+    pub index: Option<String>,
+}
+
+/// A descriptor as index.json has it.
+fn entry(media_type: &str, digest: &str, size: u64, platform: Option<&ImagePlatform>, name: Option<&str>) -> String {
+    let mut e = format!(r#"{{"mediaType":{},"digest":{},"size":{size}"#, quote(media_type), quote(digest));
+    if let Some(p) = platform {
+        let field = |k: &str, v: &Option<String>| v.as_deref().map(|v| format!(",{}:{}", quote(k), quote(v)));
+        let fields = [("architecture", &p.architecture), ("os", &p.os), ("variant", &p.variant)];
+        let fields: String = fields.iter().filter_map(|(k, v)| field(k, v)).collect();
+        e += &format!(r#","platform":{{{}}}"#, fields.trim_start_matches(','));
+    }
+    if let Some(n) = name {
+        e += &format!(r#","annotations":{{{}:{}}}"#, quote(REF_NAME), quote(n));
+    }
+    e + "}"
+}
+
+fn index_json(entries: &[String]) -> String {
+    format!(r#"{{"schemaVersion":2,"manifests":[{}]}}"#, entries.join(","))
 }
 
 impl Plan {
@@ -137,13 +177,43 @@ impl Plan {
             }
         }
         blobs.push(Blob { digest: digest.into(), size: manifest.len() as u64, path: oci::blob_path(digest)? });
-        let annotations = name.map(|n| format!(r#","annotations":{{{}:{}}}"#, quote(REF_NAME), quote(n)));
-        let index_json = format!(
-            r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"{MANIFEST}","digest":"{digest}","size":{}{}}}]}}"#,
-            manifest.len(),
-            annotations.unwrap_or_default()
-        );
-        Ok(Plan { digest: digest.into(), blobs, index_json })
+        let index_json = index_json(&[entry(MANIFEST, digest, manifest.len() as u64, None, name)]);
+        Ok(Plan { digest: digest.into(), blobs, index_json, index: None })
+    }
+
+    /// The same manifest, reached through the image index `index`, which the registry sent for `index_digest` and
+    /// which names it: the index goes into the layout too, and index.json names the index, then the manifest with
+    /// its platform, then `also`'s manifests for other platforms (those a layout of this index has already), so
+    /// that the layout is found by the index's digest and says which platforms it has ([`holds_for`]).
+    pub fn through(mut self, index: &[u8], index_digest: &str, also: &[Descriptor]) -> Result<Plan, String> {
+        oci::sha256(index_digest)?;
+        if oci::digest(index) != index_digest {
+            return Err(format!("{index_digest}: the index is not what it names"));
+        }
+        let text = core::str::from_utf8(index).map_err(|_| format!("{index_digest}: the index is not text"))?;
+        let Some(Manifest::Index(m)) = Manifest::parse(text) else {
+            return Err(format!("{index_digest}: not an index"));
+        };
+        let d = m.iter().find(|m| m.digest == self.digest);
+        let d = d.ok_or_else(|| format!("{index_digest}: the index does not name {}", self.digest))?;
+        let size = self.blobs.last().map_or(0, |b| b.size);
+        let mut entries = vec![
+            entry(INDEX, index_digest, index.len() as u64, None, None),
+            entry(MANIFEST, &self.digest, size, d.platform.as_ref(), None),
+        ];
+        for o in also.iter().filter(|o| o.media_type != INDEX && o.digest != self.digest && o.platform.is_some()) {
+            if let (Ok(_), Some(size)) = (oci::sha256(&o.digest), o.size) {
+                entries.push(entry(MANIFEST, &o.digest, size, o.platform.as_ref(), None));
+            }
+        }
+        self.blobs.push(Blob {
+            digest: index_digest.into(),
+            size: index.len() as u64,
+            path: oci::blob_path(index_digest)?,
+        });
+        self.index_json = index_json(&entries);
+        self.index = Some(index_digest.into());
+        Ok(self)
     }
 
     /// The bytes it writes.
@@ -283,5 +353,66 @@ mod tests {
         assert_eq!(layout_name("bazzite", "stable"), "bazzite-stable");
         assert_eq!(layout_name("Fedora/Kinoite", "4:3"), "fedora-kinoite-4-3");
         assert_eq!(layout_name("..x", "y"), "x-y");
+    }
+
+    /// A runtime's manifest reached through its index: index.json names the index, the manifest with its platform,
+    /// and the other platforms' a layout had already; it holds the index's digest for those platforms only.
+    #[test]
+    fn through_an_index() {
+        let m = manifest(1);
+        let md = oci::digest(m.as_bytes());
+        let entry = |d: &str, arch: &str| {
+            format!(
+                r#"{{"mediaType":"{MANIFEST}","digest":"{d}","size":{},"platform":{{"architecture":"{arch}","os":"linux"}}}}"#,
+                m.len()
+            )
+        };
+        let index = format!(
+            r#"{{"schemaVersion":2,"mediaType":"{INDEX}","manifests":[{},{}]}}"#,
+            entry(&d('9'), "amd64"),
+            entry(&md, "arm64")
+        );
+        let id = oci::digest(index.as_bytes());
+        let plan =
+            |also: &[Descriptor]| Plan::new(m.as_bytes(), &md, None).unwrap().through(index.as_bytes(), &id, also);
+        let p = plan(&[]).unwrap();
+        assert_eq!((p.digest.as_str(), p.index.as_deref()), (md.as_str(), Some(id.as_str())));
+        assert_eq!(p.blobs.last().map(|b| (b.digest.as_str(), b.size)), Some((id.as_str(), index.len() as u64)));
+        assert_eq!(
+            p.index_json,
+            format!(
+                r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"{INDEX}","digest":"{id}","size":{}}},{}]}}"#,
+                index.len(),
+                entry(&md, "arm64")
+            )
+        );
+        let (amd64, arm64) = (Platform { arch: "amd64", variant: None }, Platform { arch: "arm64", variant: None });
+        assert_eq!(
+            (holds_for(&p.index_json, &id, &arm64), holds_for(&p.index_json, &id, &amd64)),
+            (Ok(true), Ok(false))
+        );
+        assert_eq!(holds_for(&p.index_json, &d('1'), &arm64), Ok(false));
+        assert!(holds(&p.index_json, &id).unwrap());
+        // The other platform's, which the layout had: kept; the index and this manifest are not named twice.
+        let had = manifests(&p.index_json).unwrap();
+        let amd = Descriptor {
+            size: Some(7),
+            ..Descriptor::read(&psboot_json::Json::parse(&entry(&d('9'), "amd64")).unwrap())
+        };
+        let both = plan(&[had, vec![amd]].concat()).unwrap();
+        assert_eq!(manifests(&both.index_json).unwrap().len(), 3);
+        assert_eq!(
+            (holds_for(&both.index_json, &id, &arm64), holds_for(&both.index_json, &id, &amd64)),
+            (Ok(true), Ok(true))
+        );
+        // A plain manifest's layout holds it for any platform.
+        let plain = Plan::new(m.as_bytes(), &md, None).unwrap();
+        assert_eq!(holds_for(&plain.index_json, &md, &amd64), Ok(true));
+        // An index that is not what it names, or does not name the manifest.
+        assert!(Plan::new(m.as_bytes(), &md, None).unwrap().through(index.as_bytes(), &d('1'), &[]).is_err());
+        let other = index.replace(&md, &d('8'));
+        let e =
+            Plan::new(m.as_bytes(), &md, None).unwrap().through(other.as_bytes(), &oci::digest(other.as_bytes()), &[]);
+        assert!(e.unwrap_err().ends_with(&format!("the index does not name {md}")));
     }
 }
