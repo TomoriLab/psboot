@@ -32,12 +32,12 @@ fn main() -> ExitCode {
             Ok(())
         }
         #[cfg(feature = "live")]
-        ["live-store", top, image, digest, ref split @ ..] if split.len() < 2 => {
-            live::store(top, image, digest, split.first().copied())
+        ["live-store", top, image, digest, runtime, ref split @ ..] if split.len() < 2 => {
+            live::store(top, image, digest, runtime, split.first().copied())
         }
         _ => Err("usage: psboot-test cpio < list | said <serial log> | qemu-shots <qmp socket> <serial log> <out> \
                   [<key>,...] | qemu-logo <qmp socket> <serial log> <out> | serial-keys <socket> <keys> \
-                  [<text> <keys>]... | live-modules | live-store <dir> <image> <digest> [<most bytes a squashfs \
+                  [<text> <keys>]... | live-modules | live-store <dir> <image> <digest> <its index's digest> [<most bytes a squashfs \
                   file has>] (the live feature)"
             .into()),
     };

@@ -214,7 +214,9 @@ INIT
     d="$(blob "$W/manifest" "$m" ", \"platform\": {\"architecture\": \"$a\", \"os\": \"linux\"}")"
     mv "$r/blobs/$(echo "$d" | grep -o "sha256:[0-9a-f]*")" "$r/manifests/"
     echo "{\"schemaVersion\": 2, \"mediaType\": \"application/vnd.oci.image.index.v1+json\", \"manifests\": [$d]}" \
-        > "$r/manifests/latest"
+        > "$W/index"
+    cp "$W/index" "$r/manifests/latest"
+    cp "$W/index" "$r/manifests/sha256:$(sha256sum "$W/index" | cut -d" " -f1)"
     # plain: the same with no kernel and no index.
     r="$1/v2/plain"
     mkdir -p "$r/manifests" "$r/blobs"
@@ -226,12 +228,14 @@ INIT
 }
 
 # The test image from registry's files served at <registry>, stored as psboot-install's store --live stores it, on
-# a drive's FAT partition; with <bytes>, its squashfs split into files of at most that.
+# a drive's FAT partition, with itself by its index's digest as the runtime; with <bytes>, its squashfs split into
+# files of at most that.
 live_disk() { # <disk> <registry> [<bytes>]
     local d="$W/livefs"
     rm -rf "$d" && mkdir "$d"
     PSBOOT_REGISTRY="$2" tl live-store "$d" registry.test/test:latest "sha256:$(sha256sum "$W/manifest" | cut -d" " -f1)" \
-        ${3:+"$3"} > "$W/live-store.log" || { echo "live: not stored"; tail -20 "$W/live-store.log"; exit 1; }
+        "sha256:$(sha256sum "$W/index" | cut -d" " -f1)" ${3:+"$3"} > "$W/live-store.log" ||
+        { echo "live: not stored"; tail -20 "$W/live-store.log"; exit 1; }
     grep -a "modules for the live /init\|squashfs: [0-9]* MiB" "$W/live-store.log"
     fat_disk "$1" 160 LIVE "$MS_DATA_TYPE"
     mcopy -s -i "$1@@1M" "$d/psboot" ::/

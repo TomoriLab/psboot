@@ -8,12 +8,13 @@ const PLATFORM: &str = "test";
 const RESERVE: u64 = 1 << 20;
 
 /// `image` (`<registry>/<name>:<tag>`) at `digest` into the store at `top`, with live files; split into squashfs
-/// files of at most `split` bytes, when given.
-pub fn store(top: &str, image: &str, digest: &str, split: Option<&str>) -> crate::Result {
+/// files of at most `split` bytes, when given. `runtime` is the digest of the image's index.
+pub fn store(top: &str, image: &str, digest: &str, runtime: &str, split: Option<&str>) -> crate::Result {
     let (repo, tag) = image.rsplit_once(':').ok_or_else(|| format!("{image}: no tag"))?;
-    // The runtime the catalog must name: the image itself, which the store keeps a second time.
+    // The runtime the catalog must name: the image itself by its index, as images names the installer's runtime,
+    // which the store keeps a second time, the index's manifest for this machine with it.
     let catalog = format!(
-        r#"{{"version":3,"platforms":{{"{PLATFORM}":{{"method":"bootc","runtime":"{repo}@{digest}",
+        r#"{{"version":3,"platforms":{{"{PLATFORM}":{{"method":"bootc","runtime":"{repo}@{runtime}",
            "images":[{{"name":"Test","image":"{image}","tag":"{tag}","digest":"{digest}"}}]}}}}}}"#
     );
     let fs = FileSystem::Fat;
