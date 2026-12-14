@@ -52,24 +52,26 @@ pub(crate) fn or(pad: Option<&pad::Profile>, key: &str, on: &[u16]) -> String {
 /// The rows a bar takes in text: its step, the bar with what it says beside it, a blank one.
 const BAR_ROWS: usize = 3;
 
-/// A bar in text, `w` columns wide at most: `[#####.....]  41%  548 of 1330 MiB`, or one that moves.
+/// A bar in text, `w` columns wide at most: `[#####.....]  41% · 1.2 of 2.9 GB`, or one that moves.
 fn text_bar(b: &BarAt, w: usize) -> String {
     let n = w.saturating_sub(2).clamp(10, 40);
     let cells: String = match b.bar.part {
-        Some(p) => {
-            let full = ((p.clamp(0.0, 1.0) * n as f32).round() as usize).min(n);
+        Some(_) => {
+            let full = ((b.at.clamp(0.0, 1.0) * n as f32).round() as usize).min(n);
             "#".repeat(full) + &".".repeat(n - full)
         }
+        // A step each second.
         None => {
             let (len, moves) = (n / 4, (n - n / 4) as u64);
-            let k = b.tick % (2 * moves.max(1));
+            let k = b.at as u64 % (2 * moves.max(1));
             let at = if k < moves { k } else { 2 * moves - k } as usize;
             " ".repeat(at) + &"=".repeat(len) + &" ".repeat(n - len - at)
         }
     };
-    let pct = b.bar.part.map_or(String::new(), |p| format!("  {}%", (p.clamp(0.0, 1.0) * 100.0).round()));
-    let detail = if b.bar.detail.is_empty() { String::new() } else { format!("  {}", b.bar.detail) };
-    format!("[{cells}]{pct}{detail}")
+    match b.bar.says() {
+        s if s.is_empty() => format!("[{cells}]"),
+        s => format!("[{cells}]  {s}"),
+    }
 }
 
 /// The menu in text for a terminal `rows` by `cols`: with a bar, the entries' rows are the same whatever it says.
@@ -323,14 +325,26 @@ impl Out {
 
     /// The countdown's ring alone with `left` of it, between the seconds; false: no picture has one.
     pub(crate) fn ring(&mut self, left: f32, cur: &Cursor) -> bool {
+        self.part(cur, |p| p.layout.ring.as_ref().map(|ring| look::ring(&mut p.c, &p.theme, ring, left)))
+    }
+
+    /// The bar alone, between the seconds; false: no picture has one.
+    pub(crate) fn bar(&mut self, b: &BarAt, cur: &Cursor) -> bool {
+        self.part(cur, |p| p.layout.bar.as_ref().map(|at| look::bar_again(&mut p.c, &mut p.f, &p.theme, at, b)))
+    }
+
+    /// A part of the picture drawn again by `draw`, which says where, to the screen, the cursor over it; false: `draw`
+    /// had nothing to draw.
+    fn part(&mut self, cur: &Cursor, draw: impl FnOnce(&mut Pic) -> Option<gfx::Area>) -> bool {
         let Some(p) = &mut self.pic else { return false };
-        let Some(ring) = &p.layout.ring else { return false };
         let was = p.under.take().map(|(a, px)| {
             p.c.restore(a, &px);
             a
         });
-        let a = look::ring(&mut p.c, &p.theme, ring, left);
+        let a = draw(p);
         p.under = cur.shown.then(|| p.c.arrow(cur.x, cur.y, ARROW * p.c.scale()));
+        // Nothing drawn: the picture is as it was.
+        let Some(a) = a else { return false };
         let areas: Vec<_> = was.into_iter().chain([a]).chain(p.under.as_ref().map(|u| u.0)).collect();
         p.px.show(&p.c, p.turn, &areas);
         true
@@ -619,22 +633,23 @@ mod tests {
         assert_eq!(caret("x\x1by", 1, 80), "x\x1b[7m?\x1b[0my");
     }
 
-    fn at(step: &str, part: Option<f32>, detail: &str, tick: u64) -> BarAt {
-        BarAt { bar: crate::Bar { step: step.into(), part, detail: detail.into() }, tick }
+    fn at(step: &str, part: Option<f32>, detail: &str, at: f32) -> BarAt {
+        BarAt { bar: crate::Bar { step: step.into(), part, detail: detail.into() }, at }
     }
 
     #[test]
     fn text_bars() {
-        assert_eq!(text_bar(&at("", Some(0.0), "", 0), 12), "[..........]  0%");
+        assert_eq!(text_bar(&at("", Some(0.0), "", 0.0), 12), "[..........]  0%");
         assert_eq!(
-            text_bar(&at("", Some(0.41), "548 of 1330 MiB", 0), 22),
-            "[########............]  41%  548 of 1330 MiB"
+            text_bar(&at("", Some(0.413), "1.2 of 2.9 GB", 0.41), 22),
+            "[########............]  41% · 1.2 of 2.9 GB"
         );
-        assert_eq!(text_bar(&at("", Some(1.5), "", 0), 12), "[##########]  100%");
+        assert_eq!(text_bar(&at("", Some(1.5), "", 1.0), 12), "[##########]  100%");
+        assert_eq!(text_bar(&at("", Some(0.999), "", 1.0), 12), "[##########]  99%");
         // One that moves: across and back, as wide each time.
-        let moving: Vec<String> = (0..16).map(|t| text_bar(&at("", None, "5 MiB", t), 22)).collect();
-        assert_eq!(moving[0], "[=====               ]  5 MiB");
-        assert_eq!(moving[15], "[               =====]  5 MiB");
+        let moving: Vec<String> = (0..16).map(|t| text_bar(&at("", None, "5 MB", t as f32), 22)).collect();
+        assert_eq!(moving[0], "[=====               ]  5 MB");
+        assert_eq!(moving[15], "[               =====]  5 MB");
         assert!(moving.iter().all(|m| m.len() == moving[0].len()));
     }
 
@@ -651,11 +666,11 @@ mod tests {
         };
         let long = "a step that says a lot more than the screen has room for, ".repeat(4);
         let bars = [
-            at("Getting ready", None, "", 0),
-            at("Downloading the image", Some(0.41), "548 of 1330 MiB, 11.9 MiB/s", 0),
-            at(&long, Some(1.0), &long, 0),
-            at("Installing the image", None, "2730 MiB", 7),
-            at("", None, "", 3),
+            at("Getting ready", None, "", 0.0),
+            at("Downloading the image", Some(0.41), "1.2 of 2.9 GB · 31 MB/s", 0.4),
+            at(&long, Some(1.0), &long, 1.0),
+            at("Installing the image", None, "2.7 GB", 7.0),
+            at("", None, "", 3.0),
         ];
         let rows: Vec<usize> = bars.iter().map(row).collect();
         assert!(rows.iter().all(|&r| r == rows[0]), "{rows:?}");

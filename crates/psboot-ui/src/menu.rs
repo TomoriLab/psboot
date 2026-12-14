@@ -50,15 +50,42 @@ pub enum Choice {
 pub struct Bar {
     pub step: String,
     pub part: Option<f32>,
-    /// Beside the bar: "548 of 1330 MiB".
+    /// Under the bar, after how much of it: "1.2 of 2.9 GB · 31 MB/s".
     pub detail: String,
 }
 
-/// A [`Bar`] as drawn: with how far one that moves has moved, a step each second.
+impl Bar {
+    /// What it says under it: "41% · 1.2 of 2.9 GB · 31 MB/s". 99.9% is not 100%.
+    pub(crate) fn says(&self) -> String {
+        let Some(p) = self.part else { return self.detail.clone() };
+        let pct = ((p.clamp(0.0, 1.0) * 1000.0).round() / 10.0).floor();
+        match self.detail.as_str() {
+            "" => format!("{pct}%"),
+            d => format!("{pct}% · {d}"),
+        }
+    }
+}
+
+/// A [`Bar`] as drawn: how much of it is full, eased toward its part, or how far one that moves has moved, in seconds.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BarAt {
     pub bar: Bar,
-    pub tick: u64,
+    pub at: f32,
+}
+
+/// How long a bar takes to come most of the way to what it says.
+const EASE: f32 = 0.25;
+
+/// `b` drawn `dt` seconds after `was`: eased toward its part, never back in the same step, a new one from the start.
+fn ease(was: Option<&BarAt>, b: Bar, dt: f32) -> BarAt {
+    let same = was.filter(|w| w.bar.step == b.step && w.bar.part.is_some() == b.part.is_some());
+    let at = match (same, b.part) {
+        (Some(w), Some(p)) if p <= w.at + 0.0005 => w.at.max(p),
+        (Some(w), Some(p)) => w.at + (p - w.at) * (1.0 - (-dt / EASE).exp()),
+        (Some(w), None) => w.at + dt,
+        (None, _) => 0.0,
+    };
+    BarAt { bar: b, at }
 }
 
 /// What a typed key did ([`Menu::hot`]).
@@ -131,6 +158,8 @@ pub fn choose(menu: Menu) -> Choice {
     let mut drawn = None;
     // What a typed key said, until the next key.
     let (mut note, mut shift) = (None::<String>, false);
+    // The bar as drawn last, and when.
+    let (mut eased, mut eased_at) = (None::<BarAt>, Instant::now());
     let choice = loop {
         let counting = secs.is_some() && !touched;
         let left = counting.then(|| secs.unwrap_or(0).saturating_sub(start.elapsed().as_secs()));
@@ -149,18 +178,31 @@ pub fn choose(menu: Menu) -> Choice {
             items.extend(tools().into_iter().map(|t| Item { tool: true, ..t }));
             sel = sel.min(items.len().saturating_sub(1));
             let notes: Vec<String> = notes().into_iter().chain(note.clone()).collect();
-            let bar = bar().map(|b| BarAt { tick: if b.part.is_none() { now.2 } else { 0 }, bar: b });
-            let has = Some((sel, left, items.clone(), notes.clone(), bar.clone()));
+            let said = bar();
+            let has = Some((sel, left, items.clone(), notes.clone(), said.clone()));
             if shown.is_none() || drawn != has {
+                let dt = eased_at.elapsed().as_secs_f32();
+                (eased, eased_at) = (said.map(|b| ease(eased.as_ref(), b, dt)), Instant::now());
                 let t = Instant::now();
-                out.draw(title, &items, sel, left.zip(part), &notes, bar.as_ref(), back, &cur);
+                out.draw(title, &items, sel, left.zip(part), &notes, eased.as_ref(), back, &cur);
                 debug!("menu drawn in {} ms", t.elapsed().as_millis());
                 drawn = has;
             }
             shown = Some(now);
         }
-        // Between the seconds the ring alone, so that it turns evenly.
-        let even = part.is_some_and(|p| out.ring(p, &cur));
+        // Between the seconds the ring alone, so that it turns evenly; and the bar alone, asked again, eased toward
+        // what it says while it moves.
+        let mut even = part.is_some_and(|p| out.ring(p, &cur));
+        if let Some(said) = eased.as_ref().and_then(|_| bar()) {
+            let b = ease(eased.as_ref(), said.clone(), eased_at.elapsed().as_secs_f32());
+            if eased.as_ref() != Some(&b) && out.bar(&b, &cur) {
+                if let Some(d) = &mut drawn {
+                    d.4 = Some(said);
+                }
+                even |= b.bar.part.is_none_or(|p| b.at < p);
+            }
+            (eased, eased_at) = (Some(b), Instant::now());
+        }
         // systemd-boot's beeps, as many as the picked entry's place: each second of the countdown, and at a key.
         if beeped != Some((sel, left)) {
             beep::beep(sel + 1);
@@ -259,4 +301,24 @@ pub fn let_go() {
 pub fn again() -> Vec<Item> {
     let look = Look::system("refresh", "Search again", crate::accent::SYSTEM);
     vec![Item { title: "Search again".into(), look, ..Default::default() }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Toward what it says, never back in its step; a new step from the start.
+    #[test]
+    fn a_bar_eased() {
+        let bar = |step: &str, part| Bar { step: step.into(), part, ..Default::default() };
+        let b = ease(None, bar("Downloading", Some(0.5)), 1.0);
+        assert_eq!(b.at, 0.0);
+        let b = ease(Some(&b), bar("Downloading", Some(0.5)), 0.1);
+        assert!(b.at > 0.0 && b.at < 0.5);
+        let b = ease(Some(&b), bar("Downloading", Some(0.5)), 10.0);
+        assert_eq!(b.at, 0.5);
+        assert_eq!(ease(Some(&b), bar("Downloading", Some(0.3)), 1.0).at, 0.5);
+        assert_eq!(ease(Some(&b), bar("Installing", Some(0.9)), 1.0).at, 0.0);
+        assert_eq!(ease(Some(&b), bar("Downloading", None), 1.0).at, 0.0);
+    }
 }

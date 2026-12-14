@@ -32,6 +32,15 @@ pub struct Layout {
     icon: usize,
     /// The countdown, to draw again alone ([`ring`]).
     pub ring: Option<Ring>,
+    /// The bar, to draw again alone ([`bar_again`]).
+    pub bar: Option<BarPlace>,
+}
+
+/// A bar's place: its top, and the picture under it.
+pub struct BarPlace {
+    top: f32,
+    area: Area,
+    under: Vec<u32>,
 }
 
 /// The countdown's ring: its middle, radius and line, and the picture under it.
@@ -298,8 +307,9 @@ pub fn frame(
         f.text(c, false, 22.0 * s, w - 48.0 * s - nw, below + (52.0 + 32.0 * i as f32) * s, t.dim, &n);
     }
     // Under a bar, the entries' place is the bar's alone: they stay where they are however it changes.
-    match bar {
-        Some(b) => top = self::bar(c, f, t, (!t.title).then_some(title), b, top, s) + 40.0 * s,
+    let bar = bar.map(|b| self::bar(c, f, t, (!t.title).then_some(title), b, top));
+    match &bar {
+        Some(b) => top = b.top + BAR_HIGH * s + 40.0 * s,
         None => top = top.max(below + (70.0 + 32.0 * notes.len() as f32) * s),
     }
 
@@ -331,7 +341,7 @@ pub fn frame(
         let x = w - 36.0 * s - tw * (tools.len() - k) as f32;
         cells[i] = Some(Rect { x, y: 24.0 * s, w: tw, h: th });
     }
-    let mut l = Layout { cells, icon: entries.icon, ring: None };
+    let mut l = Layout { cells, icon: entries.icon, ring: None, bar };
     let icon = l.icon as f32;
     for (i, (it, cell)) in items.iter().zip(&l.cells).enumerate() {
         let Some(Rect { x: cx, y: cy, w: cw, h: ch }) = *cell else { continue };
@@ -398,43 +408,59 @@ pub fn frame(
     l
 }
 
-/// How wide a bar is, of the screen's width; how much of it one that moves fills; how many steps it moves in.
+/// How wide a bar is, of the screen's width; how much of it one that moves fills; how long it takes across.
 const BAR_WIDTH: f32 = 0.5;
 const MOVING: f32 = 0.25;
-const MOVES: u64 = 12;
+const ACROSS: f32 = 2.0;
+/// How high a bar is with its step over it and what it says under it, to that line's baseline.
+const BAR_HIGH: f32 = 98.0;
 
-/// `b` from `top` down, under `title` when the theme draws none: its step, the bar, what it says under it. Where it
-/// ends, the same whatever it says.
-fn bar(c: &mut Canvas, f: &mut Fonts, t: &Theme, title: Option<&str>, b: &BarAt, top: f32, s: f32) -> f32 {
-    let (w, mid) = (c.w as f32 * BAR_WIDTH, c.w as f32 / 2.0);
+/// `b` from `top` down, under `title` when the theme draws none: its step, the bar, what it says under it, the same
+/// height whatever it says.
+fn bar(c: &mut Canvas, f: &mut Fonts, t: &Theme, title: Option<&str>, b: &BarAt, top: f32) -> BarPlace {
+    let (s, w) = (c.scale(), c.w as f32);
     let top = match title {
         Some(title) => {
-            centre(c, f, true, 28.0 * s, mid, top + 30.0 * s, t.text, title, c.w as f32 * 0.8);
+            centre(c, f, true, 28.0 * s, w / 2.0, top + 30.0 * s, t.text, title, w * 0.8);
             top + 50.0 * s
         }
         None => top,
     };
-    let (x, step_at, y, h) = (mid - w / 2.0, top + 30.0 * s, top + 54.0 * s, 14.0 * s);
-    centre(c, f, false, TEXT * s, mid, step_at, t.dim, &b.bar.step, c.w as f32 * 0.8);
+    // As wide as its step may be, down to under what it says.
+    let (x0, y0) = ((w * 0.1) as usize, top as usize);
+    let area =
+        Area { x: x0, y: y0, w: c.w - 2 * x0, h: (((BAR_HIGH + 12.0) * s) as usize).min(c.h.saturating_sub(y0)) };
+    let place = BarPlace { top, area, under: c.grab(area) };
+    bar_parts(c, f, t, b, top);
+    place
+}
+
+/// The bar alone again, over what was under it ([`Layout::bar`]); where that is.
+pub fn bar_again(c: &mut Canvas, f: &mut Fonts, t: &Theme, place: &BarPlace, b: &BarAt) -> Area {
+    c.restore(place.area, &place.under);
+    bar_parts(c, f, t, b, place.top);
+    place.area
+}
+
+fn bar_parts(c: &mut Canvas, f: &mut Fonts, t: &Theme, b: &BarAt, top: f32) {
+    let s = c.scale();
+    let (w, mid) = (c.w as f32 * BAR_WIDTH, c.w as f32 / 2.0);
+    let (x, y, h) = (mid - w / 2.0, top + 54.0 * s, 14.0 * s);
+    centre(c, f, false, TEXT * s, mid, top + 30.0 * s, t.dim, &b.bar.step, c.w as f32 * 0.8);
     c.rounded(x, y, w, h, h / 2.0, t.dim, 0.3);
     let (from, to) = match b.bar.part {
-        Some(p) => (0.0, p.clamp(0.0, 1.0)),
+        Some(_) => (0.0, b.at.clamp(0.0, 1.0)),
         // Across and back again.
         None => {
-            let n = b.tick % (2 * MOVES);
-            let at = if n < MOVES { n } else { 2 * MOVES - n } as f32 / MOVES as f32 * (1.0 - MOVING);
+            let n = (b.at / ACROSS) % 2.0;
+            let at = if n < 1.0 { n } else { 2.0 - n } * (1.0 - MOVING);
             (at, at + MOVING)
         }
     };
     if to > from {
         c.rounded(x + from * w, y, ((to - from) * w).max(h), h, h / 2.0, t.text, 0.85);
     }
-    let detail = match b.bar.part {
-        Some(p) if b.bar.detail.is_empty() => format!("{}%", (p * 100.0).round()),
-        _ => b.bar.detail.clone(),
-    };
-    centre(c, f, false, 20.0 * s, mid, y + h + 30.0 * s, t.dim, &detail, w);
-    y + h + 30.0 * s
+    centre(c, f, false, 20.0 * s, mid, top + BAR_HIGH * s, t.dim, &b.bar.says(), w);
 }
 
 /// The round button that starts the picked entry, a ring round it with `left` of the countdown.
@@ -494,7 +520,7 @@ fn layout(width: f32, icon: f32, n: usize, top: f32, bottom: f32, sel: usize) ->
             Some(Rect { x: x0 + col as f32 * cw + gap, y: y0 + (r - first) as f32 * ch, w: cw - 2.0 * gap, h: ch })
         })
         .collect();
-    Layout { cells, icon: (icon * k).round() as usize, ring: None }
+    Layout { cells, icon: (icon * k).round() as usize, ..Default::default() }
 }
 
 fn wrap(f: &mut Fonts, size: f32, text: &str, max: f32) -> Vec<String> {
@@ -904,10 +930,10 @@ mod tests {
         keep(&c, ".entry");
     }
 
-    /// Cancel and Log are where they are whatever the bar says, however much of it there is, and with notes.
+    /// Cancel and Log are where they are whatever the bar says, however much of it there is, and with notes; the bar
+    /// drawn again alone changes nothing outside its place.
     #[test]
     fn a_bar_keeps_the_entries_in_place() {
-        let (mut c, mut f, mut cache, t) = (Canvas::new(1920, 1080), Fonts::new(), Cache::default(), theme());
         let items: Vec<Item> = [("Cancel", "Stop the install", "warning"), ("Log", "What it said so far", "file")]
             .map(|(title, root, icon)| Item {
                 title: title.into(),
@@ -916,25 +942,39 @@ mod tests {
                 ..Default::default()
             })
             .into();
-        let bar = |step: &str, part, detail: &str, tick| BarAt {
+        let bar = |step: &str, part, detail: &str, at| BarAt {
             bar: crate::Bar { step: step.into(), part, detail: detail.into() },
-            tick,
+            at,
         };
         let notes: Vec<String> = (0..12).map(|i| format!("psboot-install: line {i}")).collect();
-        let (head, mut cells) = ("Installing Fedora on SSD", vec![]);
-        for (b, notes) in [
-            (bar("Getting ready", None, "", 0), &[][..]),
-            (bar("Downloading the image", Some(0.41), "548 of 1330 MiB, 11.9 MiB/s", 0), &[][..]),
-            (bar("Installing the image", None, "", 5), &notes[..]),
-            (bar("Writing the boot files", Some(1.0), "", 0), &notes[..3]),
-        ] {
-            let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, notes, Some(&b), true);
-            cells.push(l.cells);
-            keep(&c, &format!(".bar{}", cells.len()));
+        let head = "Installing Fedora on SSD";
+        let download = bar("Downloading the image", Some(0.413), "1.2 of 2.9 GB · 31 MB/s", 0.4);
+        // A 14-inch MacBook Pro's screen too.
+        for (w, h, name) in [(1920, 1080, ""), (3024, 1964, ".mac")] {
+            let (mut c, mut f, mut cache, t) = (Canvas::new(w, h), Fonts::new(), Cache::default(), theme());
+            let mut cells = vec![];
+            for (b, notes) in [
+                (bar("Getting ready", None, "", 0.0), &[][..]),
+                (download.clone(), &[][..]),
+                (bar("Installing the image", None, "3.1 GB · 140 MB/s", 1.3), &notes[..]),
+                (bar("Writing the boot files", Some(1.0), "", 1.0), &notes[..3]),
+            ] {
+                let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, notes, Some(&b), true);
+                cells.push(l.cells);
+                keep(&c, &format!(".bar{}{name}", cells.len()));
+            }
+            assert!(cells.iter().all(|c| *c == cells[0]));
+            let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], Some(&download), true);
+            let was = c.px.clone();
+            let a = bar_again(&mut c, &mut f, &t, l.bar.as_ref().unwrap(), &download);
+            assert!(c.px == was);
+            bar_again(&mut c, &mut f, &t, l.bar.as_ref().unwrap(), &bar("Downloading the image", Some(0.6), "", 0.6));
+            let changed: Vec<usize> = (0..was.len()).filter(|&i| c.px[i] != was[i]).collect();
+            let inside = |i: &usize| (a.x..a.x + a.w).contains(&(i % c.w)) && (a.y..a.y + a.h).contains(&(i / c.w));
+            assert!(!changed.is_empty() && changed.iter().all(inside));
+            let without = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, true);
+            assert!(without.cells[0].is_some() && cells[0][0].is_some());
         }
-        assert!(cells.iter().all(|c| *c == cells[0]));
-        let without = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, true);
-        assert!(without.cells[0].is_some() && cells[0][0].is_some());
     }
 
     #[test]
