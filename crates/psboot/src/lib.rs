@@ -716,7 +716,7 @@ pub(crate) struct Behind {
 }
 
 impl Behind {
-    /// The menu's note while it looks.
+    /// Why nothing boots yet while it looks: in the log, not on the menu.
     pub(crate) fn note(&self) -> String {
         format!("{} found yet: looking until {}s", self.what, self.wait.as_secs())
     }

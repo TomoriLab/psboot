@@ -248,8 +248,9 @@ fn looked() -> bool {
 
 fn notes() -> Vec<String> {
     let locked = policy().locked.then(|| "Secure Boot: only signed kernels boot".to_string());
-    let looking = BEHIND.lock().unwrap().as_ref().map(Behind::note);
-    looking.or_else(|| NO_ROOT.lock().unwrap().clone()).into_iter().chain(locked).collect()
+    // While the root is looked for behind the menu nothing says so: only, at the end, that none came.
+    let none = if looking() { None } else { NO_ROOT.lock().unwrap().clone() };
+    none.into_iter().chain(locked).collect()
 }
 
 /// Asks before an entry that is not to be trusted boots; says why one that cannot start does not.
