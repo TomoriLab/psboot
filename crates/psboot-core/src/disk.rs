@@ -43,13 +43,55 @@ pub fn bootable(dev: &Path) -> bool {
 }
 
 /// The root spec names; when its entries are not on it, the XBOOTLDR or ESP
-/// on its disk that has them, where the Boot Loader Specification puts them.
+/// on its disk that has them, where the Boot Loader Specification puts them. Of
+/// several, one whose entries name it by root=, else one whose entries name no
+/// root: not one whose entries are another root's, as on a disk with several
+/// systems, each with an ESP of its own.
 pub fn find(spec: &str) -> Option<PathBuf> {
     let dev = Sysfs.find(spec, &bootable)?;
     if bootable(&dev) {
         return Some(dev);
     }
-    Sysfs.colocated(&dev, &bootable).or(Some(dev))
+    boot_partition(&Sysfs, &dev, &roots_named, &|r| node(r).as_deref() == Some(dev.as_path())).or(Some(dev))
+}
+
+/// The XBOOTLDR or ESP on the disk of the root `dev` for it ([`for_root`]), the
+/// root= of each entry on a partition as `roots` reads them, `is` saying whether
+/// a root= names `dev`.
+pub fn boot_partition(
+    disks: &dyn Disks,
+    dev: &Path,
+    roots: &dyn Fn(&Path) -> Vec<Option<String>>,
+    is: &dyn Fn(&str) -> bool,
+) -> Option<PathBuf> {
+    let fits = |want: bool| move |b: &Path| for_root(&roots(b), is) == Some(want);
+    disks.colocated(dev, &fits(true)).or_else(|| disks.colocated(dev, &fits(false)))
+}
+
+/// Whether entries whose root= are `roots` go with a root: Some(true) when one
+/// names it (`is`), Some(false) when none names any root, None when there are
+/// none or they name others.
+pub fn for_root(roots: &[Option<String>], is: &dyn Fn(&str) -> bool) -> Option<bool> {
+    if roots.iter().flatten().any(|r| is(r)) {
+        return Some(true);
+    }
+    (!roots.is_empty() && roots.iter().all(Option::is_none)).then_some(false)
+}
+
+/// The root= of each entry on `dev`; none where it has no entries.
+fn roots_named(dev: &Path) -> Vec<Option<String>> {
+    fs::create_dir_all(MNT).ok();
+    if peek(dev).is_err() {
+        return vec![];
+    }
+    let roots = bls::mounted()
+        .entries()
+        .iter()
+        .filter(|(_, e)| !e.missing)
+        .map(|(_, e)| bls::options(e).iter().find_map(|a| a.strip_prefix("root=").map(String::from)))
+        .collect();
+    umount(MNT_C);
+    roots
 }
 
 /// The first root by its partition type: /boot on its own, ESP, root, Linux data.
@@ -610,6 +652,64 @@ pub fn scan(each: &mut dyn FnMut(&Path, &Path)) -> Vec<Root> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A disk image whose partitions are /fake/p<n>.
+    struct Image(PathBuf);
+
+    impl Disks for Image {
+        fn disks(&self) -> Vec<(PathBuf, u64)> {
+            vec![(self.0.clone(), 512)]
+        }
+        fn partition(&self, _: &Path, n: u32) -> Option<PathBuf> {
+            Some(PathBuf::from(format!("/fake/p{n}")))
+        }
+        fn devices(&self) -> Vec<PathBuf> {
+            vec![]
+        }
+    }
+
+    /// A Mac's disk with psboot's ESP and two systems, each a root with an ESP of its own: each root's entries are
+    /// on its own ESP, found by their root=; an ESP whose entries name no root goes with any; another's never.
+    #[test]
+    fn each_root_its_own_esp() {
+        use std::io::Write;
+        let img = std::env::temp_dir().join(format!("psboot-core-esps-{}.img", std::process::id()));
+        fs::File::create(&img).unwrap().set_len(16 << 20).unwrap();
+        let mut c = std::process::Command::new("sfdisk")
+            .arg("--quiet")
+            .arg(&img)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let script = format!(
+            "label: gpt\nstart=2048, size=2048, type=uefi\nsize=2048, type=uefi\nsize=2048, type={r}\nsize=2048, \
+             type=uefi\nsize=2048, type={r}\nsize=2048, type={r}\n",
+            r = gpt::ROOT_AARCH64
+        );
+        c.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        assert!(c.wait().unwrap().success());
+        let d = Image(img.clone());
+        let p = |n: u32| PathBuf::from(format!("/fake/p{n}"));
+        let entries = |b: &Path| match b.to_str().unwrap() {
+            "/fake/p2" => vec![Some("UUID=a".to_string())],
+            "/fake/p4" => vec![Some("UUID=b".to_string()), Some("UUID=b".to_string())],
+            _ => vec![],
+        };
+        let found = |root: u32, uuid: &'static str, roots: &dyn Fn(&Path) -> Vec<Option<String>>| {
+            boot_partition(&d, &p(root), roots, &|r: &str| r == format!("UUID={uuid}"))
+        };
+        assert_eq!(found(3, "a", &entries), Some(p(2)));
+        assert_eq!(found(5, "b", &entries), Some(p(4)));
+        // A third root, whose entries are nowhere: not another's ESP.
+        assert_eq!(found(6, "c", &entries), None);
+        // Entries without root=, as before images named the root: the first such ESP, for any root.
+        let unnamed = |b: &Path| if b == p(4) { vec![None] } else { entries(b) };
+        assert_eq!(found(6, "c", &unnamed), Some(p(4)));
+        assert_eq!(found(3, "a", &unnamed), Some(p(2)));
+        assert_eq!(for_root(&[], &|_| true), None);
+        assert_eq!(for_root(&[None, Some("UUID=x".into())], &|_| false), None);
+        let _ = fs::remove_file(&img);
+    }
 
     #[test]
     fn the_subvolume_mounted() {
