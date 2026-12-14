@@ -1,6 +1,7 @@
 //! bootc's systems. ostree: an entry's tree is the deployment its ostree= links to, whose name stays after
-//! updates. composefs: composefs= names the image, which is the id; the tree is the image itself.
-use psboot_core::bls::Layout;
+//! updates. composefs: composefs= or composefs.digest= names the image, which is the id; the tree is the image
+//! itself.
+use psboot_core::bls::{Deployment, Layout};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +12,14 @@ pub const NOT_PASSED: &[&str] = &["ostree", "composefs", "composefs.digest"];
 
 fn arg<'a>(args: &[&'a str], key: &str) -> Option<&'a str> {
     args.iter().find_map(|a| a.strip_prefix(key))
+}
+
+/// The digest of a composefs entry's image.
+fn image(args: &[&str]) -> Option<String> {
+    match Deployment::of(&args.join(" "))? {
+        Deployment::Composefs(d) => Some(d).filter(|d| !d.is_empty()),
+        Deployment::Ostree(_) => None,
+    }
 }
 
 /// An entry of the composefs backend.
@@ -35,7 +44,7 @@ impl Layout for Bootc {
         let deployment = arg(args, "ostree=")
             .and_then(|p| fs::read_link(root.join(p.trim_start_matches('/'))).ok())
             .and_then(|l| Some(l.file_name()?.to_string_lossy().into_owned()));
-        deployment.or_else(|| arg(args, "composefs=").map(String::from))
+        deployment.or_else(|| image(args))
     }
 
     fn tree(&self, args: &[&str]) -> Option<String> {
@@ -65,6 +74,8 @@ mod tests {
             (Bootc.id(&d, &["composefs=fed", "quiet"]), Bootc.tree(&["composefs=fed"])),
             (Some("fed".into()), None)
         );
+        let v1 = ["root=UUID=2a52", "rw", "composefs.digest=?v1-sha512-12:fed"];
+        assert_eq!(Bootc.id(&d, &v1), Some("fed".into()));
         assert_eq!(Bootc.id(&d, &["root=/dev/sda2"]), None);
         fs::create_dir_all(d.join("ostree/deploy/fedora/deploy/abc.0")).unwrap();
         assert_eq!(Bootc.trees(&d), [d.join("ostree/deploy/fedora/deploy/abc.0")]);
