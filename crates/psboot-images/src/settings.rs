@@ -25,6 +25,9 @@ pub const SIZE_GIB: &str = "size_gib";
 pub const LABEL: &str = "label";
 pub const FILESYSTEM: &str = "filesystem";
 pub const BACKEND: &str = "backend";
+/// With `target=free` and a backend that keeps its boot files on an ESP: that ESP, the partition psboot was started
+/// from (`/dev/nvme0n1p4`), which keeps psboot's files beside the system's and is never formatted ([`SharedEsp`]).
+pub const ESP: &str = "esp";
 /// The installer runtime, `<repository>@sha256:<hex>`: the catalog's for the platform's list.
 pub const RUNTIME: &str = "runtime";
 /// Anything but 0: only look the drive, image stores, the network and the registries up.
@@ -106,6 +109,9 @@ pub fn check(key: &str, v: &str) -> Result<(), String> {
             Err(format!("data partition {v}: a whole number of GiB"))
         }
         SIZE_GIB => size_gib(&format!("{SIZE_GIB}={v}")).map(drop),
+        ESP if !v.starts_with("/dev/") || v.contains("..") || v.contains(char::is_whitespace) => {
+            Err(format!("esp {v}: a partition's device, as /dev/nvme0n1p4"))
+        }
         _ => Ok(()),
     }
 }
@@ -188,6 +194,84 @@ impl Backend {
     }
 }
 
+/// The least room free on the ESP a composefs system shares with psboot: a kernel and its initrd are about 80 MB, and
+/// an upgrade keeps up to three sets. The images' bootc method checks the same (its `shared::ROOM`).
+pub const ESP_ROOM: u64 = 256 << 20;
+
+/// What an installer, or psboot's menu, found of the ESP psboot was started from, which a composefs system in free
+/// space shares with psboot: bootc puts its kernels in `EFI/Linux` there and owns `loader/entries`, which an upgrade
+/// replaces with `loader/entries.staged`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SharedEsp {
+    /// Its GPT type is the ESP's.
+    pub esp: bool,
+    /// It has a FAT file system.
+    pub fat: bool,
+    /// It is on the drive the free space is on, where bootc looks for it.
+    pub same_drive: bool,
+    /// Where something has it mounted.
+    pub mounted: Option<String>,
+    /// `loader/entries` has an entry (`.conf`), or `loader/entries.staged` is there: another system's.
+    pub entries: bool,
+    /// `loader/loader.conf` is there, which bootc writes over with an image's when the image ships one.
+    pub loader_conf: bool,
+    /// Bytes free on it.
+    pub free: u64,
+}
+
+impl Default for SharedEsp {
+    /// One that takes a system.
+    fn default() -> SharedEsp {
+        SharedEsp {
+            esp: true,
+            fat: true,
+            same_drive: true,
+            mounted: None,
+            entries: false,
+            loader_conf: false,
+            free: ESP_ROOM,
+        }
+    }
+}
+
+impl SharedEsp {
+    /// Why a composefs system of file system `fs`, where memory pages are `page` bytes, is not put beside psboot on
+    /// this ESP.
+    pub fn refused(&self, fs: &Filesystem, page: u64) -> Result<(), String> {
+        if !self.same_drive {
+            return Err("psboot's ESP is on another drive".into());
+        }
+        if !self.esp {
+            return Err("psboot's partition is not an ESP".into());
+        }
+        if !self.fat {
+            return Err("psboot's ESP is not FAT".into());
+        }
+        if let Some(m) = &self.mounted {
+            return Err(format!("psboot's ESP is mounted on {m}"));
+        }
+        if self.entries {
+            return Err("psboot's ESP has another system's boot entries: one composefs system per ESP".into());
+        }
+        if self.loader_conf {
+            return Err("psboot's ESP has loader/loader.conf, which an image's would replace".into());
+        }
+        if self.free < ESP_ROOM {
+            return Err(format!(
+                "psboot's ESP has {} MiB free, and composefs needs {} MiB there",
+                self.free >> 20,
+                ESP_ROOM >> 20
+            ));
+        }
+        // btrfs' 4 KiB blocks are then smaller than a page, and whether fs-verity, which bootc wants, works so is not
+        // known.
+        if fs.name == BTRFS.name && page > 4096 {
+            return Err("composefs on btrfs where memory pages are larger than 4 KiB is not known to work".into());
+        }
+        Ok(())
+    }
+}
+
 impl FromStr for Backend {
     type Err = String;
 
@@ -254,6 +338,39 @@ mod tests {
         assert_eq!(check(USB_DATA_GIB, "64"), Ok(()));
         assert_eq!(check(IMAGE, "a\nb"), Err("image has a line break".into()));
         assert_eq!(check(FILESYSTEM, ""), Ok(()));
+        assert_eq!(check(ESP, "/dev/nvme0n1p4"), Ok(()));
+        for bad in ["nvme0n1p4", "/dev/../sda", "/dev/a b"] {
+            assert_eq!(check(ESP, bad), Err(format!("esp {bad}: a partition's device, as /dev/nvme0n1p4")));
+        }
+    }
+
+    #[test]
+    fn shared_esps() {
+        let ok = SharedEsp::default();
+        assert_eq!(ok.refused(&EXT4, 16384), Ok(()));
+        assert_eq!(ok.refused(&XFS, 16384), Ok(()));
+        assert_eq!(ok.refused(&BTRFS, 4096), Ok(()));
+        let e = |s: SharedEsp, fs: &Filesystem| s.refused(fs, 16384).unwrap_err();
+        assert!(e(ok.clone(), &BTRFS).starts_with("composefs on btrfs where memory pages are larger than 4 KiB"));
+        assert_eq!(e(SharedEsp { esp: false, ..ok.clone() }, &EXT4), "psboot's partition is not an ESP");
+        assert_eq!(e(SharedEsp { fat: false, ..ok.clone() }, &EXT4), "psboot's ESP is not FAT");
+        assert_eq!(e(SharedEsp { same_drive: false, ..ok.clone() }, &EXT4), "psboot's ESP is on another drive");
+        assert_eq!(
+            e(SharedEsp { mounted: Some("/boot".into()), ..ok.clone() }, &EXT4),
+            "psboot's ESP is mounted on /boot"
+        );
+        assert_eq!(
+            e(SharedEsp { entries: true, ..ok.clone() }, &EXT4),
+            "psboot's ESP has another system's boot entries: one composefs system per ESP"
+        );
+        assert_eq!(
+            e(SharedEsp { loader_conf: true, ..ok.clone() }, &EXT4),
+            "psboot's ESP has loader/loader.conf, which an image's would replace"
+        );
+        assert_eq!(
+            e(SharedEsp { free: ESP_ROOM - 1, ..ok.clone() }, &EXT4),
+            "psboot's ESP has 255 MiB free, and composefs needs 256 MiB there"
+        );
     }
 
     #[test]
