@@ -248,4 +248,6 @@ over the boot logo [Terminus Font](https://terminus-font.sourceforge.net/) (`cra
 OFL-1.1). The release's files and the images on ghcr.io also carry Linux (GPL-2.0-only: kernel.org's release in
 `kernel/version`, unmodified, with `kernel/<arch>.config`) and BusyBox (GPL-2.0, Ubuntu's source package).
 unkernel's SDK is MIT and its kernel GPL-2.0. The logo's Tux is Larry Ewing's, drawn in vector by Garrett LeSage
-([garrett/Tux](https://github.com/garrett/Tux), CC0) and flattened.
+([garrett/Tux](https://github.com/garrett/Tux), CC0) and flattened. The Apple and Windows logos on macOS' and
+Windows' icons (`crates/psboot-ui/icons`) are [Simple Icons](https://simpleicons.org)' paths (CC0; Windows' from
+12.0.0, the last that has it); they are Apple's and Microsoft's trademarks, there only to name what an entry starts.

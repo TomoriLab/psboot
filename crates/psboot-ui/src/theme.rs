@@ -163,6 +163,7 @@ type Gradient = (&'static str, &'static str);
 
 const BLUE: Gradient = ("#5ab0f0", "#2463b5");
 const GREY: Gradient = ("#8b929c", "#4b5058");
+const GRAPHITE: Gradient = ("#6a7079", "#25282d");
 
 /// psboot's own icons, white on a soft disc like a Mac's: their ids, the disc's gradient and the picture on it.
 const BUILTIN: &[(&[&str], Option<Gradient>, &str)] = &[
@@ -179,6 +180,8 @@ const BUILTIN: &[(&[&str], Option<Gradient>, &str)] = &[
     (&["terminal", "efi-shell"], Some(GREY), include_str!("../icons/terminal.svg")),
     (&["file"], Some(GREY), include_str!("../icons/file.svg")),
     (&["disk"], Some(GREY), include_str!("../icons/disk.svg")),
+    (&["macos"], Some(GRAPHITE), include_str!("../icons/macos.svg")),
+    (&["windows"], Some(("#2b9af3", "#0060b0")), include_str!("../icons/windows.svg")),
     (&["warning"], None, include_str!("../icons/warning.svg")),
 ];
 
