@@ -13,6 +13,7 @@ svg = ["dep:resvg"]
 
 [dependencies]
 psboot-core.workspace = true
+psboot-logo.workspace = true
 libc.workspace = true
 drm = "0.15"
 fontdue = "0.9"

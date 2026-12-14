@@ -569,6 +569,8 @@ const MENU_AFTER: Duration = Duration::from_secs(3);
 /// No device came or went and no driver loaded for this long: a root that is not there yet is no disk's that is
 /// being found, and one without entries will do ([`Search::settle`]).
 const SETTLED: Duration = Duration::from_secs(1);
+/// How long a kexec waits at most for the devices to have [`SETTLED`].
+const KEXEC_SETTLE: Duration = Duration::from_secs(3);
 
 /// Where [`find_root`] is in its wait: a look when it is time, by the loop that waits for the root or by the
 /// menu each second.
@@ -958,7 +960,7 @@ pub fn run(title: &'static str, plugins: Vec<&'static dyn Plugin>) -> ! {
                 fail("psboot.shell is set; root is mounted on /mnt".to_string());
             }
             let (list, at) = picked_on(&dev, &menu::wanted(&o));
-            menu::Chosen { dev, list, at, edited: None }
+            menu::Chosen { dev, list, at, edited: None, look: None }
         }
     };
     if o.shell {
@@ -986,6 +988,19 @@ fn late_key() {
     fail(format!("cannot start psboot again: {e}"))
 }
 
+/// Waits until the devices have [`SETTLED`], [`KEXEC_SETTLE`] at most: a kexec in the middle of a device's start
+/// (a USB-C port's and the adapter behind it, the built-in keyboard's) leaves it half set up to the next kernel,
+/// which may not bring it up then.
+fn settle() {
+    let end = Instant::now() + KEXEC_SETTLE;
+    if !modules::settled(SETTLED) {
+        log!("devices are still coming: the kexec waits for them, {} s at most", KEXEC_SETTLE.as_secs());
+    }
+    while !modules::settled(SETTLED) && Instant::now() < end {
+        sleep(Duration::from_millis(50));
+    }
+}
+
 /// Boots the entry chosen, on its root on /mnt.
 fn boot_entry(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> ! {
     let (conf, e) = &c.list[c.at];
@@ -998,6 +1013,9 @@ fn boot_entry(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> ! {
         };
         let (title, file) = (bls::title(conf, e), file.to_string_lossy());
         failed_boot(program::start(&title, &dev, Path::new(MNT), &file, &e.options.join(" ")));
+    }
+    if let Some(look) = &c.look {
+        ui::logo_entry(look);
     }
     // Locked down, a UKI is verified whole below; a Type #1 entry's initrd and arguments are not.
     let from_disk = disk::Kind::of(&dev) == disk::Kind::Disk && e.uki_url.is_none();
@@ -1118,6 +1136,7 @@ pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -
     let measured = || b.stub.loaded(&loaded, &initrd, cmdline);
     let before = || {
         late_key();
+        settle();
         stop();
         if own {
             bli::exec_time();

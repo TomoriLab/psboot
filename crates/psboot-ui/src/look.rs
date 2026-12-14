@@ -101,10 +101,7 @@ impl Cache {
             self.got.resize_with(i + 1, || None);
         }
         if self.got[i].as_ref().is_none_or(|g| (&g.name[..], g.size, g.off) != (&it.look.name[..], size, it.off)) {
-            let own = it.look.icon.as_deref().filter(|_| it.look.own);
-            let themed = if own.is_none() { t.icon(&it.look.ids) } else { None };
-            let b = own.or(themed.as_deref()).or(it.look.icon.as_deref());
-            let mut icon = b.and_then(|b| icons::decode(b, size));
+            let mut icon = t.entry_icon(&it.look, t.text).and_then(|b| icons::decode(&b, size));
             if let Some(sp) = icon.as_mut().filter(|_| it.off) {
                 grey(sp);
             }

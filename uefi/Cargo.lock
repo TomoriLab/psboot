@@ -3,8 +3,15 @@
 version = 4
 
 [[package]]
+name = "psboot-logo"
+version = "0.1.0"
+
+[[package]]
 name = "uboot-shim"
 version = "0.1.0"
+dependencies = [
+ "psboot-logo",
+]
 
 [[package]]
 name = "uboot-shim-pc"

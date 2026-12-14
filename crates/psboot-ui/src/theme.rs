@@ -1,6 +1,8 @@
 //! Themes: `psboot.theme=` or /etc/psboot/theme names /usr/share/psboot/themes/<name>/theme.toml, over the
 //! built-in one. Icons come from the theme's `icons/`, the packs in /usr/share/psboot/icons, then icons/ here.
+use psboot_core::icon::Look;
 use psboot_core::{SHARE, log, option};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -142,19 +144,32 @@ impl Theme {
         t
     }
 
-    /// The first icon for one of `ids`, an SVG before a PNG.
+    /// The first icon for one of `ids`, an SVG before a PNG; psboot's own that are a mark alone in its text colour.
     pub fn icon(&self, ids: &[String]) -> Option<Vec<u8>> {
+        self.icon_in(ids, self.text)
+    }
+
+    /// The same, psboot's own marks in `ink`.
+    pub fn icon_in(&self, ids: &[String], ink: u32) -> Option<Vec<u8>> {
         for id in ids.iter().filter(|i| !i.contains('/')) {
             for d in &self.icons {
                 if let Some(b) = ["svg", "png"].iter().find_map(|e| fs::read(d.join(format!("{id}.{e}"))).ok()) {
                     return Some(b);
                 }
             }
-            if let Some(b) = builtin(id) {
+            if let Some(b) = builtin(id, ink) {
                 return Some(b);
             }
         }
         None
+    }
+
+    /// An entry's icon as the menu draws it: its file system's own, else this theme's for one of its ids, else
+    /// its system's; psboot's own marks in `ink`.
+    pub fn entry_icon<'a>(&self, look: &'a Look, ink: u32) -> Option<Cow<'a, [u8]>> {
+        let own = look.icon.as_deref().filter(|_| look.own);
+        let themed = if own.is_none() { self.icon_in(&look.ids, ink) } else { None };
+        own.map(Cow::Borrowed).or(themed.map(Cow::Owned)).or(look.icon.as_deref().map(Cow::Borrowed))
     }
 }
 
@@ -163,31 +178,44 @@ type Gradient = (&'static str, &'static str);
 
 const BLUE: Gradient = ("#5ab0f0", "#2463b5");
 const GREY: Gradient = ("#8b929c", "#4b5058");
-const GRAPHITE: Gradient = ("#6a7079", "#25282d");
 
-/// psboot's own icons, white on a soft disc like a Mac's: their ids, the disc's gradient and the picture on it.
-const BUILTIN: &[(&[&str], Option<Gradient>, &str)] = &[
-    (&["network"], Some(("#4aa3df", "#1f5f9e")), include_str!("../icons/network.svg")),
-    (&["wifi"], Some(BLUE), include_str!("../icons/wifi.svg")),
-    (&["bluetooth"], Some(BLUE), include_str!("../icons/bluetooth.svg")),
-    (&["wired"], Some(BLUE), include_str!("../icons/wired.svg")),
-    (&["folder"], Some(BLUE), include_str!("../icons/folder.svg")),
-    (&["kernel"], Some(BLUE), include_str!("../icons/kernel.svg")),
-    (&["power"], Some(GREY), include_str!("../icons/power.svg")),
-    (&["refresh", "restart"], Some(GREY), include_str!("../icons/refresh.svg")),
-    (&["locked"], Some(GREY), include_str!("../icons/locked.svg")),
-    (&["advanced"], Some(GREY), include_str!("../icons/advanced.svg")),
-    (&["terminal", "efi-shell"], Some(GREY), include_str!("../icons/terminal.svg")),
-    (&["file"], Some(GREY), include_str!("../icons/file.svg")),
-    (&["disk"], Some(GREY), include_str!("../icons/disk.svg")),
-    (&["macos"], Some(GRAPHITE), include_str!("../icons/macos.svg")),
-    (&["windows"], Some(("#2b9af3", "#0060b0")), include_str!("../icons/windows.svg")),
-    (&["warning"], None, include_str!("../icons/warning.svg")),
+/// What is under an icon's picture.
+enum Under {
+    /// A soft disc like a Mac's, the picture white on it.
+    Disc(Gradient),
+    /// Nothing: a mark alone, in the colour asked for (the theme's text).
+    Ink,
+    /// Nothing, its colours its own.
+    Own,
+}
+
+/// psboot's own icons: their ids, what is under the picture, and the picture.
+const BUILTIN: &[(&[&str], Under, &str)] = &[
+    (&["network"], Under::Disc(("#4aa3df", "#1f5f9e")), include_str!("../icons/network.svg")),
+    (&["wifi"], Under::Disc(BLUE), include_str!("../icons/wifi.svg")),
+    (&["bluetooth"], Under::Disc(BLUE), include_str!("../icons/bluetooth.svg")),
+    (&["wired"], Under::Disc(BLUE), include_str!("../icons/wired.svg")),
+    (&["folder"], Under::Disc(BLUE), include_str!("../icons/folder.svg")),
+    (&["kernel"], Under::Disc(BLUE), include_str!("../icons/kernel.svg")),
+    (&["power"], Under::Disc(GREY), include_str!("../icons/power.svg")),
+    (&["refresh", "restart"], Under::Disc(GREY), include_str!("../icons/refresh.svg")),
+    (&["locked"], Under::Disc(GREY), include_str!("../icons/locked.svg")),
+    (&["advanced"], Under::Disc(GREY), include_str!("../icons/advanced.svg")),
+    (&["terminal", "efi-shell"], Under::Disc(GREY), include_str!("../icons/terminal.svg")),
+    (&["file"], Under::Disc(GREY), include_str!("../icons/file.svg")),
+    (&["disk"], Under::Disc(GREY), include_str!("../icons/disk.svg")),
+    (&["macos"], Under::Ink, include_str!("../icons/macos.svg")),
+    (&["windows"], Under::Ink, include_str!("../icons/windows.svg")),
+    (&["warning"], Under::Own, include_str!("../icons/warning.svg")),
 ];
 
-fn builtin(id: &str) -> Option<Vec<u8>> {
-    let &(_, disc, svg) = BUILTIN.iter().find(|b| b.0.contains(&id))?;
-    let Some((top, bottom)) = disc else { return Some(svg.as_bytes().to_vec()) };
+fn builtin(id: &str, ink: u32) -> Option<Vec<u8>> {
+    let (_, under, svg) = BUILTIN.iter().find(|b| b.0.contains(&id))?;
+    let (top, bottom) = match under {
+        Under::Disc(g) => g,
+        Under::Ink => return Some(svg.replace(r##"fill="#fff""##, &format!(r##"fill="#{ink:06x}""##)).into_bytes()),
+        Under::Own => return Some(svg.as_bytes().to_vec()),
+    };
     // The disc goes under the picture: first after the <svg> tag.
     let at = svg.find('>')? + 1;
     let disc = format!(
@@ -226,6 +254,17 @@ mod tests {
         assert_eq!(t.icon(&ids(&["bazzite", "fedora"])).unwrap(), b"png");
         assert!(t.icon(&ids(&["network"])).unwrap().starts_with(b"<svg"));
         assert!(t.icon(&ids(&["arch"])).is_none());
+        // A mark alone in the text's colour, or the one asked for.
+        let mac = String::from_utf8(t.icon(&ids(&["macos"])).unwrap()).unwrap();
+        assert!(mac.contains(r##"fill="#f5f6f8""##) && !mac.contains("<circle"));
+        assert!(String::from_utf8(t.icon_in(&ids(&["windows"]), 0xffffff).unwrap()).unwrap().contains("#ffffff"));
+        // The file system's own icon, the theme's, the system's.
+        let look =
+            |own, icon: &[u8], id: &str| Look { own, icon: Some(icon.into()), ids: ids(&[id]), ..Default::default() };
+        assert_eq!(&*t.entry_icon(&look(true, b"own", "fedora"), 0).unwrap(), b"own");
+        assert_eq!(&*t.entry_icon(&look(false, b"logo", "fedora"), 0).unwrap(), b"png");
+        assert_eq!(&*t.entry_icon(&look(false, b"logo", "arch"), 0).unwrap(), b"logo");
+        assert!(t.entry_icon(&Look { ids: ids(&["arch"]), ..Default::default() }, 0).is_none());
         fs::remove_dir_all(dir).unwrap();
     }
 }

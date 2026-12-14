@@ -105,6 +105,9 @@ mod lb {
 }
 
 pub mod bda;
+pub mod bgrt;
+/// psboot's logo and the word psboot, as a platform draws them on its screen.
+pub use psboot_logo as logo;
 
 // Each of the 16-byte slots in bda on its own (HOOK and ENV share one, 8 bytes each).
 const _: () = {

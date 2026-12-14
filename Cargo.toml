@@ -25,6 +25,7 @@ psboot-images = { path = "crates/psboot-images" }
 psboot-net = { path = "crates/psboot-net" }
 psboot-ui = { path = "crates/psboot-ui", default-features = false }
 psboot-json = { path = "crates/psboot-json" }
+psboot-logo = { path = "crates/psboot-logo" }
 psboot-bootcfg = { path = "crates/psboot-bootcfg" }
 psboot-plugin = { path = "crates/psboot-plugin" }
 psboot-registry = { path = "crates/psboot-registry" }

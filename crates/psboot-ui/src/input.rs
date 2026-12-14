@@ -195,9 +195,10 @@ impl Inputs {
         self.devs.iter().rev().find_map(|d| d.pad).map(|i| &self.profiles[i])
     }
 
-    /// Opens event devices it does not have yet; true when there were new ones.
+    /// Opens event devices it does not have yet; true when a pad was one of them. A keyboard or touchpad that
+    /// comes late (a Mac's, after its firmware) is no input.
     pub(crate) fn scan(&mut self) -> bool {
-        let mut new = false;
+        let mut pads = false;
         for e in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
             let p = e.path();
             if !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("event"))
@@ -210,10 +211,10 @@ impl Inputs {
                 let (kind, pad) = (pointer::kind(&f), pad::find(&self.profiles, &f));
                 let stick = pad.and_then(|_| pad::Stick::of(&f));
                 self.devs.push(Dev { path: p, kind, file: f, track: Default::default(), pad, stick });
-                new = true;
+                pads |= pad.is_some();
             }
         }
-        new
+        pads
     }
 
     /// Keys typed on the serial console.

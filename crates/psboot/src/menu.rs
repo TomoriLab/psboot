@@ -21,6 +21,7 @@ struct At {
     why: Option<String>,
     /// Why it cannot start: it is grey.
     off: Option<&'static str>,
+    look: ui::Look,
 }
 
 enum Pick {
@@ -52,6 +53,8 @@ pub(crate) struct Chosen {
     pub list: Vec<(PathBuf, bls::Entry)>,
     pub at: usize,
     pub edited: Option<Files>,
+    /// How it looked in the menu it was picked in: its icon is the picture to the kexec.
+    pub look: Option<ui::Look>,
 }
 
 /// A plugin's item in a part of the menu, and its number there.
@@ -177,7 +180,7 @@ fn listed<'a>(roots: impl Iterator<Item = &'a Root>) -> (Vec<ui::Item>, Vec<At>)
                 ..Default::default()
             });
             let (dev, name, id, title) = (r.dev.clone(), e.name.clone(), e.id.clone(), e.title.clone());
-            at.push(At { dev, name, id, title, why, off });
+            at.push(At { dev, name, id, title, why, off, look: e.look.clone() });
         }
     }
     (shown, at)
@@ -526,7 +529,7 @@ fn item_picked(roots: &mut Vec<Root>, what: Picked) {
 /// The entry `a` names, on its root now on /mnt; None, and a note, when it is no longer there.
 fn found(a: &At, edited: Option<Files>) -> Option<Chosen> {
     match crate::entry_on(&a.dev, &a.name, &a.id) {
-        Ok((list, at)) => Some(Chosen { dev: a.dev.clone(), list, at, edited }),
+        Ok((list, at)) => Some(Chosen { dev: a.dev.clone(), list, at, edited, look: Some(a.look.clone()) }),
         Err(e) => {
             log!("{e}");
             ui::tell(title(), &format!("Cannot boot {}", a.title), &e);
