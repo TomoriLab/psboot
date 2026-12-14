@@ -1,8 +1,8 @@
 //! Unless psboot.logo_log=0, from psboot's start: the firmware's boot logo (ACPI's BGRT) stays on the screen as its
-//! background, scaled to it, else the platform's ([`PICTURE`]) is drawn, else black; the kernel's log and psboot's
-//! over it in the console's font, until the menu, a dialog, a shell or a failure takes the screen, or the kernel
-//! that boots does. Once the menu or a dialog is done, the log has the screen again: a picture to the kexec, never
-//! the console between.
+//! background, scaled to it, else the platform's ([`PICTURE`]) is drawn, else black; with psboot.quiet=0 the
+//! kernel's log and psboot's over it in the console's font (with psboot.logo_log=errors the kernel's errors even
+//! when quiet), until the menu, a dialog, a shell or a failure takes the screen, or the kernel that boots does. Once
+//! the menu or a dialog is done, the log has the screen again: a picture to the kexec, never the console between.
 use crate::fb::Fb;
 use crate::gfx::{Area, Canvas};
 use crate::out::Pixels;
@@ -199,16 +199,24 @@ fn record(b: &[u8]) -> Option<(u32, String)> {
     (priority < 7).then(|| (priority, text.lines().next().unwrap_or_default().to_string()))
 }
 
-/// Reads what the kernel logged since; whether there was any to show: with psboot.quiet only errors, as the
-/// kernel's `quiet` has them on the console.
+/// The kernel's lines drawn, up to which level: with psboot.quiet none, but errors with psboot.logo_log=errors.
+fn most(hushed: bool, logo_log: Option<&str>) -> Option<u32> {
+    match (hushed, logo_log) {
+        (false, _) => Some(6),
+        (true, Some("errors")) => Some(3),
+        (true, _) => None,
+    }
+}
+
+/// Reads what the kernel logged since; whether there was any to show ([`most`]).
 fn read(kmsg: &mut File) -> bool {
     let mut buf = [0u8; 8192];
     let mut any = false;
-    let most = if psboot_core::hushed() { 3 } else { 6 };
+    let most = most(psboot_core::hushed(), psboot_core::kernel_option("logo_log").as_deref());
     for _ in 0..BURST {
         match kmsg.read(&mut buf) {
             Ok(n) => {
-                if let Some((level, text)) = record(&buf[..n]).filter(|r| r.0 <= most) {
+                if let Some((level, text)) = record(&buf[..n]).filter(|r| most.is_some_and(|m| r.0 <= m)) {
                     push(if level <= 3 { ERROR } else { KERNEL }, text);
                     any = true;
                 }
@@ -329,7 +337,8 @@ fn run(tty: File, parked: bool) {
     *KMSG.lock().unwrap_or_else(|e| e.into_inner()) = kmsg;
 }
 
-/// Starts it, unless psboot.logo_log=0 is on the kernel's command line: the screen is the log's from now on.
+/// Starts it, unless psboot.logo_log=0 is on the kernel's command line: the screen is the log's from now on, the
+/// logo alone while psboot is quiet.
 pub fn start() {
     let asked = psboot_core::kernel_option("logo_log").as_deref().map(psboot_core::boolean);
     if asked == Some(Some(false)) {
@@ -499,6 +508,15 @@ mod tests {
         // Terminus's A: its bar on row 9 of 18; what it has not is a '?'.
         assert_eq!(glyph('A').nth(9), Some(0x7f80));
         assert!(glyph('é').eq(glyph('?')));
+    }
+
+    #[test]
+    fn quiet_draws_no_lines_unless_errors_are_asked_for() {
+        assert_eq!(most(true, None), None);
+        assert_eq!(most(true, Some("1")), None);
+        assert_eq!(most(true, Some("errors")), Some(3));
+        assert_eq!(most(false, None), Some(6));
+        assert_eq!(most(false, Some("errors")), Some(6));
     }
 
     #[test]
