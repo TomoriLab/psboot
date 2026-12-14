@@ -161,11 +161,6 @@ pub(crate) fn settings(text: String, label: &str, gib: Option<u64>, esp: Option<
     Ok(text)
 }
 
-/// The bytes of a page of this kernel's memory.
-fn page_size() -> u64 {
-    u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
-}
-
 /// What `esp`, the partition psboot was started from, is to a composefs root in free space on `d`
 /// ([`SharedEsp`]): its type and file system as `d` lists them, and, where they are an ESP's of FAT, what `read`
 /// finds on it (where it is mounted, entries, loader.conf, room).
@@ -185,16 +180,14 @@ pub(crate) fn shared_esp(
     }
 }
 
-/// The backends for a root of `fs` in free space on `d`: ostree, and composefs where its boot files can go on `esp`,
-/// psboot's ESP, with pages of `page` bytes; else why not.
+/// The backends for a root in free space on `d`: ostree, and composefs where its boot files can go on `esp`,
+/// psboot's ESP; else why not.
 pub(crate) fn backends_on(
-    fs: &Filesystem,
     d: &Drive,
     esp: Option<&str>,
-    page: u64,
     read: &dyn Fn(&str) -> Result<SharedEsp, String>,
 ) -> Vec<(Backend, Option<String>)> {
-    let composefs = shared_esp(d, esp, read).and_then(|s| s.refused(fs, page));
+    let composefs = shared_esp(d, esp, read).and_then(|s| s.refused());
     vec![(Backend::Ostree, None), (Backend::Composefs, composefs.err())]
 }
 
@@ -257,8 +250,8 @@ impl Installer for Free {
     }
 
     /// ostree, and composefs where psboot-install would put its boot files on psboot's ESP ([`backends_on`]).
-    fn backends(&self, fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
-        backends_on(fs, drive, esp, page_size(), &read_esp)
+    fn backends(&self, _fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
+        backends_on(drive, esp, &read_esp)
     }
 
     fn start(&self, conf: &str, net: Option<&str>) -> Result<Child, String> {

@@ -55,11 +55,6 @@ fn has_entries(top: &Path) -> bool {
     fs::read_dir(top.join(ENTRIES)).into_iter().flatten().flatten().any(conf) || top.join(STAGED).exists()
 }
 
-/// The bytes of a page of this kernel's memory.
-pub fn page_size() -> u64 {
-    u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
-}
-
 /// The file system UUID of the root on `part`, which its entries name; none where it has no root's file system.
 pub fn root_uuid(part: &str) -> Option<String> {
     let f = probe(Path::new(part))?;

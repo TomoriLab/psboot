@@ -172,12 +172,12 @@ impl Installer for StandIn {
         drives.iter().filter_map(target).collect()
     }
 
-    fn backends(&self, fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
+    fn backends(&self, _fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
         if !self.free {
             return vec![(Backend::Ostree, None)];
         }
         let read = |_: &str| self.shared.clone().ok_or_else(|| "it cannot be read".to_string());
-        super::free::backends_on(fs, drive, esp, 4096, &read)
+        super::free::backends_on(drive, esp, &read)
     }
 
     fn start(&self, settings: &str, net: Option<&str>) -> Result<Child, String> {
@@ -900,25 +900,16 @@ fn composefs_beside_psboot() {
     let esp = Some("/dev/nvme0n1p4");
     let mut drives = free_drives();
     drives[0].parts[3].fs = "vfat".into();
-    let ext4 = Filesystem::named("ext4").unwrap();
-    let why = |d: &Drive, esp: Option<&str>, fs: &Filesystem, page: u64, s: SharedEsp| {
-        free::backends_on(fs, d, esp, page, &|_| Ok(s.clone())).remove(1).1
-    };
+    let why = |d: &Drive, esp: Option<&str>, s: SharedEsp| free::backends_on(d, esp, &|_| Ok(s.clone())).remove(1).1;
     let ok = SharedEsp::default();
-    assert_eq!(why(&drives[0], esp, ext4, 4096, ok.clone()), None);
-    assert_eq!(why(&drives[1], esp, ext4, 4096, ok.clone()).unwrap(), "psboot's ESP is on another drive");
-    assert_eq!(
-        why(&drives[0], Some("/dev/nvme0n1p3"), ext4, 4096, ok.clone()).unwrap(),
-        "psboot's partition is not an ESP"
-    );
+    assert_eq!(why(&drives[0], esp, ok.clone()), None);
+    assert_eq!(why(&drives[1], esp, ok.clone()).unwrap(), "psboot's ESP is on another drive");
+    assert_eq!(why(&drives[0], Some("/dev/nvme0n1p3"), ok.clone()).unwrap(), "psboot's partition is not an ESP");
     let full = SharedEsp { entries: true, ..ok.clone() };
-    assert!(why(&drives[0], esp, ext4, 4096, full).unwrap().ends_with("one composefs system per ESP"));
-    let btrfs = Filesystem::named("btrfs").unwrap();
-    assert_eq!(why(&drives[0], esp, btrfs, 4096, ok.clone()), None);
-    assert!(why(&drives[0], esp, btrfs, 16384, ok.clone()).unwrap().contains("btrfs"));
+    assert!(why(&drives[0], esp, full).unwrap().ends_with("one composefs system per ESP"));
     let mut fat_less = free_drives();
     fat_less[0].parts[3].fs = "apfs".into();
-    assert_eq!(why(&fat_less[0], esp, ext4, 4096, ok.clone()).unwrap(), "psboot's ESP is not FAT");
+    assert_eq!(why(&fat_less[0], esp, ok.clone()).unwrap(), "psboot's ESP is not FAT");
 
     let i = StandIn { script: "echo psboot-install: done".into(), free: true, shared: Some(ok), ..Default::default() };
     let catalog = Some(Ok(catalog_json('b').into_bytes()));

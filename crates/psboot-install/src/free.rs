@@ -343,7 +343,7 @@ impl Target for Free {
             }
             (true, Some(esp)) => {
                 let s = esp::found(esp, &disk, &was).map_err(|e| format!("{e}; not changing {disk}"))?;
-                s.refused(root.fs, esp::page_size()).map_err(|e| format!("{esp}: {e}; not changing {disk}"))?;
+                s.refused().map_err(|e| format!("{esp}: {e}; not changing {disk}"))?;
                 log(&format!(
                     "{esp}: {} on its ESP beside psboot's files, which stay as they are; {} MiB free there",
                     root.backend.name(),

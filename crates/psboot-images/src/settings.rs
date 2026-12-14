@@ -235,9 +235,8 @@ impl Default for SharedEsp {
 }
 
 impl SharedEsp {
-    /// Why a composefs system of file system `fs`, where memory pages are `page` bytes, is not put beside psboot on
-    /// this ESP.
-    pub fn refused(&self, fs: &Filesystem, page: u64) -> Result<(), String> {
+    /// Why a composefs system is not put beside psboot on this ESP.
+    pub fn refused(&self) -> Result<(), String> {
         if !self.same_drive {
             return Err("psboot's ESP is on another drive".into());
         }
@@ -262,11 +261,6 @@ impl SharedEsp {
                 self.free >> 20,
                 ESP_ROOM >> 20
             ));
-        }
-        // btrfs' 4 KiB blocks are then smaller than a page, and whether fs-verity, which bootc wants, works so is not
-        // known.
-        if fs.name == BTRFS.name && page > 4096 {
-            return Err("composefs on btrfs where memory pages are larger than 4 KiB is not known to work".into());
         }
         Ok(())
     }
@@ -347,28 +341,22 @@ mod tests {
     #[test]
     fn shared_esps() {
         let ok = SharedEsp::default();
-        assert_eq!(ok.refused(&EXT4, 16384), Ok(()));
-        assert_eq!(ok.refused(&XFS, 16384), Ok(()));
-        assert_eq!(ok.refused(&BTRFS, 4096), Ok(()));
-        let e = |s: SharedEsp, fs: &Filesystem| s.refused(fs, 16384).unwrap_err();
-        assert!(e(ok.clone(), &BTRFS).starts_with("composefs on btrfs where memory pages are larger than 4 KiB"));
-        assert_eq!(e(SharedEsp { esp: false, ..ok.clone() }, &EXT4), "psboot's partition is not an ESP");
-        assert_eq!(e(SharedEsp { fat: false, ..ok.clone() }, &EXT4), "psboot's ESP is not FAT");
-        assert_eq!(e(SharedEsp { same_drive: false, ..ok.clone() }, &EXT4), "psboot's ESP is on another drive");
+        assert_eq!(ok.refused(), Ok(()));
+        let e = |s: SharedEsp| s.refused().unwrap_err();
+        assert_eq!(e(SharedEsp { esp: false, ..ok.clone() }), "psboot's partition is not an ESP");
+        assert_eq!(e(SharedEsp { fat: false, ..ok.clone() }), "psboot's ESP is not FAT");
+        assert_eq!(e(SharedEsp { same_drive: false, ..ok.clone() }), "psboot's ESP is on another drive");
+        assert_eq!(e(SharedEsp { mounted: Some("/boot".into()), ..ok.clone() }), "psboot's ESP is mounted on /boot");
         assert_eq!(
-            e(SharedEsp { mounted: Some("/boot".into()), ..ok.clone() }, &EXT4),
-            "psboot's ESP is mounted on /boot"
-        );
-        assert_eq!(
-            e(SharedEsp { entries: true, ..ok.clone() }, &EXT4),
+            e(SharedEsp { entries: true, ..ok.clone() }),
             "psboot's ESP has another system's boot entries: one composefs system per ESP"
         );
         assert_eq!(
-            e(SharedEsp { loader_conf: true, ..ok.clone() }, &EXT4),
+            e(SharedEsp { loader_conf: true, ..ok.clone() }),
             "psboot's ESP has loader/loader.conf, which an image's would replace"
         );
         assert_eq!(
-            e(SharedEsp { free: ESP_ROOM - 1, ..ok.clone() }, &EXT4),
+            e(SharedEsp { free: ESP_ROOM - 1, ..ok.clone() }),
             "psboot's ESP has 255 MiB free, and composefs needs 256 MiB there"
         );
     }
