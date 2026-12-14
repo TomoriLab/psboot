@@ -447,6 +447,32 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
+    /// psboot's own ESP with a composefs system's entry beside psboot's files: the entry is its one, its kernel and
+    /// initrd where bootc puts them, under EFI/Linux; psboot's files are no entries.
+    #[test]
+    fn an_esp_beside_psboot() {
+        let entry = "title Fedora\nlinux /EFI/Linux/bootc_composefs-ab/vmlinuz\ninitrd \
+                     /EFI/Linux/bootc_composefs-ab/initrd\noptions root=UUID=2a52 rw composefs=ab\n";
+        let d = root(
+            "psboot-esp",
+            &[
+                ("EFI/BOOT/BOOTAA64.EFI", "psboot"),
+                ("m1n1/boot.bin", "m1n1"),
+                ("psboot/config", "x"),
+                ("loader/entries/bootc_composefs-ab.conf", entry),
+                ("EFI/Linux/bootc_composefs-ab/vmlinuz", "K"),
+                ("EFI/Linux/bootc_composefs-ab/initrd", "I"),
+            ],
+        );
+        assert!(Root(&d).found());
+        let list = Root(&d).entries();
+        assert_eq!(list.iter().map(|(c, e)| loader_id(c, e)).collect::<Vec<_>>(), ["bootc_composefs-ab.conf"]);
+        let (conf, e) = &list[0];
+        let (k, i) = files(&d, conf, e).unwrap();
+        assert_eq!((fs::read(k).unwrap(), fs::read(i).unwrap()), (b"K".to_vec(), b"I".to_vec()));
+        fs::remove_dir_all(d).unwrap();
+    }
+
     /// What the root `d` boots an entry with, written inside it.
     fn files(d: &Path, conf: &Path, e: &Entry) -> Result<(PathBuf, PathBuf), String> {
         Root(d).boot_files(conf, e, &d.join("scratch"))
