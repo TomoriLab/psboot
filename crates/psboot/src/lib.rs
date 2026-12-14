@@ -914,10 +914,7 @@ pub fn run(title: &'static str, plugins: Vec<&'static dyn Plugin>) -> ! {
             Ok(d) => each(|p| p.found(d)),
             Err(e) if no_menu(&o) => fail(e),
             Err(_) if menu::looking() => {}
-            Err(e) => {
-                log!("{e}: nothing boots by itself");
-                menu::no_root(e);
-            }
+            Err(e) => log!("{e}: nothing boots by itself"),
         }
         fs::create_dir_all(MNT).ok();
         let mut roots = scan();

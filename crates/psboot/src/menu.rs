@@ -198,16 +198,9 @@ fn picked(a: Option<&At>) -> Pick {
     a.map_or(Pick::Again, |a| Pick::Entry(a.clone()))
 }
 
-/// Why no root is the one to boot ([`no_root`]).
-static NO_ROOT: Mutex<Option<String>> = Mutex::new(None);
 /// The root looked for behind the menu ([`behind`]), and the one that came there.
 static BEHIND: Mutex<Option<Behind>> = Mutex::new(None);
 static CAME: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-/// The menu has no root to boot, for `why`: it says so, and has no countdown.
-pub(crate) fn no_root(why: &str) {
-    *NO_ROOT.lock().unwrap() = Some(why.into());
-}
 
 /// The menu has no root to boot yet: `b` looks for one each second while a menu with news is up. Before anything
 /// was pressed in the menu, one that comes ends it ([`Ended::Came`]); after, its entries are in it.
@@ -225,7 +218,7 @@ pub(crate) fn take_behind() -> Option<Behind> {
     BEHIND.lock().unwrap().take()
 }
 
-/// A look for the root behind the menu: whether it came. At the end of the wait the menu says there is none.
+/// A look for the root behind the menu: whether it came. At the end of the wait the log says there is none.
 fn looked() -> bool {
     let mut behind = BEHIND.lock().unwrap();
     let Some(b) = behind.as_mut() else { return false };
@@ -238,7 +231,6 @@ fn looked() -> bool {
         Step::Over => {
             let why = b.over();
             log!("{why}: nothing boots by itself");
-            no_root(&why);
             *behind = None;
             false
         }
@@ -248,9 +240,8 @@ fn looked() -> bool {
 
 fn notes() -> Vec<String> {
     let locked = policy().locked.then(|| "Secure Boot: only signed kernels boot".to_string());
-    // While the root is looked for behind the menu nothing says so: only, at the end, that none came.
-    let none = if looking() { None } else { NO_ROOT.lock().unwrap().clone() };
-    none.into_iter().chain(locked).collect()
+    // That no root is there, or is still looked for behind the menu, is in the log alone.
+    locked.into_iter().collect()
 }
 
 /// Asks before an entry that is not to be trusted boots; says why one that cannot start does not.
