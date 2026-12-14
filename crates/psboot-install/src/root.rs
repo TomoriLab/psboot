@@ -1,8 +1,9 @@
 //! The root file system, which the image list's runtime makes with its method.
 use crate::auto::Step;
 use crate::config::config;
+use crate::runtime::{self, Esp};
 use crate::store::{self, Found};
-use crate::{Dev, Res, confirm, log, runtime};
+use crate::{Dev, Res, confirm, log};
 use psboot_bootc_layout::Bootc;
 use psboot_core::bls::Layout;
 use psboot_images::settings::{Backend, EXT4, Filesystem};
@@ -74,21 +75,24 @@ pub fn find_runtime(r: &Root) -> Res {
     Ok(())
 }
 
-/// image's root on part as root says, through the runtime, which formats esp first when given. then runs with the
-/// installed tree mounted (see [`image_root`]).
+/// image's root on part as root says, through the runtime, which formats esp first when it is one to format. then
+/// runs with the installed tree mounted (see [`image_root`]).
 pub fn write_root(
     image: &str,
     part: &str,
     p: Dev,
     root: &Root,
-    esp: Option<&str>,
+    esp: Option<&Esp>,
     yes: bool,
     then: impl FnOnce(&Path) -> Res,
 ) -> Res {
     let _step = Step::start("writing the image")?;
     let (fs, backend) = (root.fs.name, root.backend.name());
     log(&format!("installs {image} as {fs} on {backend} to {part} ({} MiB)", p.size >> 20));
-    let what = esp.map_or(part.to_string(), |e| format!("{part} and {e}"));
+    let what = match esp {
+        Some(Esp::Format(e)) => format!("{part} and {e}"),
+        _ => part.to_string(),
+    };
     confirm(yes, &format!("This erases {what}."))?;
     drop(p);
     runtime::install(image, part, esp, root, then)

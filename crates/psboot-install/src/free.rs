@@ -1,15 +1,17 @@
 //! `target=free`: the root in one new partition in the free space of the drive the settings name, nothing else on
 //! that drive changed (psboot_blk::free says where it may go), and no boot files: psboot finds the root's own, in
-//! ostree's /boot, when it scans the partitions. `remove` deletes such a partition again, and a failed install
-//! its own.
+//! ostree's /boot, when it scans the partitions. On composefs, which keeps its boot files on an ESP, they go on the
+//! ESP psboot was started from, which the settings name (`esp=`) and which keeps psboot's files ([`crate::esp`]): the
+//! method is kept to it (the runtime's udev database shows no other, [`devices`]), and every other partition of the
+//! drive is read-only while it runs ([`Target::keep`]). `remove` deletes such a partition again, with its entries and
+//! kernels on that ESP, and a failed install its own.
 use crate::auto::Step;
 use crate::platform::names;
 use crate::root::Root;
 use crate::target::{Target, named_disk};
-use crate::{Dev, Res, ask, blkpg, log, mounts, open, part_path, runtime, sysfs};
+use crate::{Dev, Res, ask, blkpg, dev_name, esp, log, mounts, open, part_path, runtime, sysfs};
 use psboot_blk::free::{self, ALIGN, MARK};
 use psboot_blk::gpt::{self, Entry};
-use psboot_images::settings::Backend;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, FileTypeExt};
@@ -169,9 +171,10 @@ fn open_rw(disk: &str) -> Res<File> {
 }
 
 /// `remove DRIVE N`: partition N of the whole disk DRIVE taken out of its table once agreed to, when psboot's
-/// installer made it, those after it moved one slot down; with `name`, only while it is named so. Refused, nothing
-/// written, while it or one that moves is in use.
-pub fn remove(drive: &str, n: u32, name: Option<&str>, yes: bool) -> Res {
+/// installer made it, those after it moved one slot down; with `name`, only while it is named so; with `esp`, the
+/// root's entries and kernels on it deleted first ([`esp::clean`]). Refused, nothing written, while it or one that
+/// moves is in use, or `esp` is mounted.
+pub fn remove(drive: &str, n: u32, name: Option<&str>, esp: Option<&str>, yes: bool) -> Res {
     let disk = whole_disk(drive)?;
     let sector = sector_of(&disk);
     let f = File::open(&disk).map_err(|e| format!("{disk}: {e}"))?;
@@ -180,10 +183,21 @@ pub fn remove(drive: &str, n: u32, name: Option<&str>, yes: bool) -> Res {
     let part = part_path(&disk, n);
     let mib = ((e.last_lba + 1 - e.first_lba) * sector) >> 20;
     log(&format!("{part}: {}, {mib} MiB", e.name));
+    let owned = esp.map(|esp| esp::owned_on(esp, &part).map(|o| o.map(|o| (esp, o)))).transpose()?.flatten();
+    let on_esp = match &owned {
+        Some((esp, (_, o))) if !o.entries.is_empty() => {
+            log(&format!("{esp}: its {}", [&o.entries[..], &o.files[..]].concat().join(", ")));
+            format!(", and its {} boot entries and the kernels only they name on {esp}", o.entries.len())
+        }
+        _ => String::new(),
+    };
     let moved = free::moved(&was, n, false);
     let then = free::renumbered(&moved, false).map_or(String::new(), |r| format!(" Then {r}."));
-    let what = format!("This deletes {part} and all on it.{then} Nothing else on {disk} changes.");
+    let what = format!("This deletes {part} and all on it{on_esp}.{then} Nothing else on {disk} changes.");
     ask(yes, &what, "DELETE")?;
+    if let Some((esp, (uuid, _))) = &owned {
+        esp::clean_on(esp, uuid)?;
+    }
     take_out(&disk, sector, &was, n)?;
     log(&format!("{part} ({}) deleted{}", e.name, then.trim_end_matches('.').replace(" Then", ";")));
     Ok(())
@@ -238,28 +252,68 @@ pub fn take_back(disk: &str, sector: u64, was: &[Entry], e: &Entry) -> Res {
     take_out(disk, sector, &now, e.n)
 }
 
-/// Where [`Free::find`] puts the root.
+/// `devices DEV ESP`, which the method asks for before bootc looks for an ESP to share: udev's database for the disk
+/// of DEV in the runtime (where no udev writes one), in which ESP, a partition of that disk with an ESP's type, is
+/// the only one with an ESP's type. bootc takes the first ESP lsblk lists on the root's disk, and lsblk reads that
+/// database; the method checks what lsblk lists before bootc runs.
+pub fn devices(dev: &str, esp: &str) -> Res {
+    let name = dev_name(dev).ok_or_else(|| format!("{dev}: not a device"))?;
+    let disk = format!("/dev/{}", psboot_blk::root::disk_of(&name));
+    let n = esp::number_on(esp, &disk).ok_or_else(|| format!("{esp} is not a partition of {disk}, where {dev} is"))?;
+    let is = |t: &[Entry], _| t.iter().any(|e| e.n == n && e.kind.eq_ignore_ascii_case(gpt::ESP)).then_some(n);
+    match crate::udev::write_db_one_esp(Path::new("/"), &name, is) {
+        Ok(Some(_)) => {
+            log(&format!("udev database: {esp} is the only ESP of {disk}"));
+            Ok(())
+        }
+        Ok(None) => Err(format!("udev database: none written: {esp} is no ESP in {disk}'s GPT")),
+        Err(e) => Err(format!("udev database: {e}")),
+    }
+}
+
+/// What the method put on `esp` for the root on `part` deleted ([`esp::clean`]), after a failed install: nothing
+/// where `part` has no root's file system yet.
+fn clean_after(esp: &str, part: &str) -> Res {
+    if mounts::of(esp).iter().any(|m| m.starts_with(runtime::DIR)) {
+        runtime::unmount(Path::new(runtime::DIR))?;
+    }
+    match esp::root_uuid(part) {
+        Some(uuid) => esp::clean_on(esp, &uuid),
+        None => Ok(()),
+    }
+}
+
+/// Where [`Free::find`] puts the root, and the ESP it shares with psboot: its number now, and once the root is in.
 struct At {
     disk: String,
     sector: u64,
     was: Vec<Entry>,
     entry: Entry,
+    esp: Option<u32>,
+}
+
+impl At {
+    /// The shared ESP's device, once the root is added.
+    fn esp(&self) -> Option<String> {
+        self.esp.map(|n| part_path(&self.disk, if n >= self.entry.n { n + 1 } else { n }))
+    }
 }
 
 /// The drive a menu named by its kernel name and size, a new partition of `size` bytes (all of the room without)
-/// added to it once the image and the runtime are found.
+/// added to it once the image and the runtime are found; for composefs, the ESP psboot was started from, `esp`.
 pub struct Free {
     name: String,
     bytes: u64,
     size: Option<u64>,
+    esp: Option<String>,
     at: Option<At>,
     /// Whether [`Target::prepare`] added the partition in this run.
     made: bool,
 }
 
 impl Free {
-    pub fn new(name: &str, bytes: u64, size: Option<u64>) -> Free {
-        Free { name: name.into(), bytes, size, at: None, made: false }
+    pub fn new(name: &str, bytes: u64, size: Option<u64>, esp: Option<&str>) -> Free {
+        Free { name: name.into(), bytes, size, esp: esp.map(String::from), at: None, made: false }
     }
 
     fn at(&self) -> Res<&At> {
@@ -273,17 +327,31 @@ impl Target for Free {
     }
 
     fn find(&mut self, _image: &str, root: &Root) -> Res {
-        if root.backend != Backend::Ostree {
-            return Err(format!(
-                "a root in free space is installed with ostree only: {} keeps its boot files on an ESP",
-                root.backend.name()
-            ));
-        }
         let disk = named_disk(&self.name, self.bytes)?;
         let sector = sector_of(&disk);
         let f = File::open(&disk).map_err(|e| format!("{disk}: {e}"))?;
         let (was, entry, place) =
             plan(&f, sector, self.size, &root.label).map_err(|e| format!("{disk}: {e}; not changing it"))?;
+        let esp = match (root.backend.uses_esp(), &self.esp) {
+            (false, _) => None,
+            (true, None) => {
+                return Err(format!(
+                    "{} in free space keeps its boot files on the ESP psboot was started from, and the settings name \
+                     none (esp=); not changing {disk}",
+                    root.backend.name()
+                ));
+            }
+            (true, Some(esp)) => {
+                let s = esp::found(esp, &disk, &was).map_err(|e| format!("{e}; not changing {disk}"))?;
+                s.refused(root.fs, esp::page_size()).map_err(|e| format!("{esp}: {e}; not changing {disk}"))?;
+                log(&format!(
+                    "{esp}: {} on its ESP beside psboot's files, which stay as they are; {} MiB free there",
+                    root.backend.name(),
+                    s.free >> 20
+                ));
+                esp::number_on(esp, &disk)
+            }
+        };
         log(&format!(
             "{disk}: partition {} ({}), {} MiB {place}, once the image and the runtime are found; nothing on any \
              other partition changes",
@@ -291,7 +359,7 @@ impl Target for Free {
             entry.name,
             ((entry.last_lba + 1 - entry.first_lba) * sector) >> 20
         ));
-        self.at = Some(At { disk, sector, was, entry });
+        self.at = Some(At { disk, sector, was, entry, esp });
         Ok(())
     }
 
@@ -306,7 +374,8 @@ impl Target for Free {
         Ok(())
     }
 
-    /// The partition prepare added in this run, taken out again ([`take_back`]).
+    /// The partition prepare added in this run, taken out again ([`take_back`]); first, with a shared ESP, what the
+    /// method put there for its root ([`esp::clean`]).
     fn undo(&mut self, _root: &Root) -> Res<Option<String>> {
         if !std::mem::take(&mut self.made) {
             return Ok(None);
@@ -314,6 +383,16 @@ impl Target for Free {
         let a = self.at()?;
         let (disk, e) = (&a.disk, &a.entry);
         let part = format!("{} ({})", part_path(disk, e.n), e.name);
+        if let Some(esp) = a.esp()
+            && let Err(x) = clean_after(&esp, &part_path(disk, e.n))
+        {
+            return Err(format!(
+                "{part}, made for it, not removed: {x}; remove it with {} remove {disk} {} --name {} --esp {esp}",
+                names().command,
+                e.n,
+                e.name
+            ));
+        }
         log(&format!("removing {part} again"));
         match take_back(disk, a.sector, &a.was, e) {
             Ok(()) => Ok(Some(format!("{part}, made for it, removed again: {disk}'s partitions are as before"))),
@@ -333,8 +412,23 @@ impl Target for Free {
     }
 
     fn boot_files(&mut self, _dir: &Path, _root: &Root) -> Res {
-        log("no boot files: psboot finds the root's own in its /boot");
+        match self.at()?.esp() {
+            Some(esp) => log(&format!("no boot files: psboot finds the root's entries on {esp}, its own ESP")),
+            None => log("no boot files: psboot finds the root's own in its /boot"),
+        }
         Ok(())
+    }
+
+    fn shared_esp(&self) -> Option<String> {
+        self.at().ok()?.esp()
+    }
+
+    /// With a shared ESP: every partition of the drive but it and the root, which bootc must not take for its ESP.
+    fn keep(&self) -> Vec<String> {
+        let Ok(a) = self.at() else { return vec![] };
+        let Some(esp) = a.esp() else { return vec![] };
+        let others = with(&a.was, &a.entry).into_iter().filter(|x| x.n != a.entry.n);
+        others.map(|x| part_path(&a.disk, x.n)).filter(|p| *p != esp).collect()
     }
 
     /// Nothing an image store may be on: the partition does not exist yet.

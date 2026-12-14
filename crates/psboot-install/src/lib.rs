@@ -7,6 +7,7 @@ pub mod auto;
 pub mod blkpg;
 pub mod clock;
 pub mod config;
+pub mod esp;
 pub mod free;
 pub mod generic;
 pub mod kmod;

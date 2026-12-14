@@ -261,7 +261,7 @@ fn new_dirs(top: &Path, files: &[(&Planned, &[u8])]) -> u64 {
 }
 
 /// Free bytes on the file system at `top`, and its cluster.
-fn free(top: &Path) -> Res<(u64, u64)> {
+pub(crate) fn free(top: &Path) -> Res<(u64, u64)> {
     let c = CString::new(top.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
@@ -327,9 +327,9 @@ fn put(top: &Path, path: &str, data: &[u8]) -> Result<(), (bool, io::Error)> {
     File::open(dir).and_then(|d| d.sync_all()).map_err(|e| (true, e))
 }
 
-/// The ESP `dev` mounted on a directory of the update's own, read-only or not, for f.
-fn mounted<T>(dev: &str, ro: bool, f: impl FnOnce(&Path) -> Res<T>) -> Res<T> {
-    let at = Path::new("/run").join(format!("psboot-install.update.{}", std::process::id()));
+/// The ESP `dev` mounted on a directory of psboot-install's own, read-only or not, for f.
+pub(crate) fn mounted<T>(dev: &str, ro: bool, f: impl FnOnce(&Path) -> Res<T>) -> Res<T> {
+    let at = Path::new("/run").join(format!("psboot-install.esp.{}", std::process::id()));
     fs::create_dir_all("/run").and_then(|_| fs::create_dir(&at)).map_err(|e| format!("{}: {e}", at.display()))?;
     let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
     let (cdev, cat) = (c(Path::new(dev))?, c(&at)?);
@@ -357,8 +357,8 @@ fn mounted<T>(dev: &str, ro: bool, f: impl FnOnce(&Path) -> Res<T>) -> Res<T> {
 }
 
 /// The partition `dev` when it is a FAT one mounted nowhere: a second mount of it would share the mounted one's
-/// state, and the kernel refuses one read-write beside one read-only.
-fn esp_ok(dev: &str) -> Res {
+/// state, and the kernel refuses one read-write beside one read-only. `doing` it is refused otherwise.
+pub(crate) fn esp_ok(dev: &str, doing: &str) -> Res {
     let m = fs::metadata(dev).map_err(|e| format!("{dev}: {e}"))?;
     if !m.file_type().is_block_device() {
         return Err(format!("{dev}: not a partition"));
@@ -368,7 +368,7 @@ fn esp_ok(dev: &str) -> Res {
         k => return Err(format!("{dev} is not FAT ({}): not an ESP", k.unwrap_or("no file system"))),
     }
     match mounts::of(dev).first() {
-        Some(m) => Err(format!("{dev} is mounted on {}; not updating it while it is", m.display())),
+        Some(m) => Err(format!("{dev} is mounted on {}; not {doing} it while it is", m.display())),
         None => Ok(()),
     }
 }
@@ -384,7 +384,7 @@ fn host_of(url: &str) -> &str {
 /// last. Once updated, `version OLD NEW PATH` for each psboot replaced (OLD `-` for a new one).
 pub fn command(url: &str, esp: &str, check: bool) -> Res {
     let _ = fs::remove_file(CANCEL);
-    esp_ok(esp)?;
+    esp_ok(esp, "updating")?;
     let Some((up, _)) = network(None, None) else {
         return Err("no network: connect psboot to one, or plug in the ethernet cable".into());
     };
@@ -399,7 +399,7 @@ pub fn command(url: &str, esp: &str, check: bool) -> Res {
 
 /// [`command`] once the network is up and the clock set.
 fn online(url: &str, esp: &str, check: bool) -> Res {
-    esp_ok(esp)?;
+    esp_ok(esp, "updating")?;
     let sums = format!("{url}/{SUMS}");
     log(&format!("reading {sums}"));
     let text = psboot_registry::get_up_to(&sums, SUMS_MAX)?;

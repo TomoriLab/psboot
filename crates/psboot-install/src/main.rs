@@ -17,8 +17,9 @@ other partitions changed but the number of those after it: psboot's Install Linu
 Usage:
   psboot-install auto ROOT --settings FILE [--net IFACE]
                                  install as FILE says (image=, target=free, drive= and drive_size=, size_gib=,
-                                 label=...); ROOT is LABEL=<the root's label>
-  psboot-install remove DRIVE N  delete partition N of DRIVE (sda, /dev/nvme0n1) and all on it, when this
+                                 label=..., esp= for composefs); ROOT is LABEL=<the root's label>
+  psboot-install remove DRIVE N [--esp PARTITION]
+                                 delete partition N of DRIVE (sda, /dev/nvme0n1) and all on it, when this
                                  installer made it (its GPT name starts with psboot:); the partitions after
                                  it get a number one lower
   psboot-install store IMAGE --to DRIVE [--live]
@@ -39,7 +40,8 @@ Options:
   --live               store: and IMAGE's live files
   --settings FILE      auto: the settings to follow
   --net IFACE          auto, update: the network is up on IFACE already (psboot's): no Wi-Fi or DHCP
-  --esp PARTITION      update: the ESP to update
+  --esp PARTITION      update: the ESP to update; remove: psboot's ESP, where the root's boot entries
+                       (composefs's) and the kernels under EFI/Linux that only they name are deleted too
   --check              update: say what would change, and write nothing
   --config FILE        the platform's config (default /etc/psboot/install.conf): list=, its catalog list;
                        update=, the https:// URL of psboot's boot files for update
@@ -142,7 +144,7 @@ fn main() {
         },
         _ if unsafe { libc::geteuid() } != 0 => Err("run as root".into()),
         ["remove", drive, n] => match n.parse() {
-            Ok(n) => free::remove(drive, n, a.name.as_deref(), a.yes),
+            Ok(n) => free::remove(drive, n, a.name.as_deref(), a.esp.as_deref(), a.yes),
             Err(_) => usage_error(&format!("{n}: not a partition number")),
         },
         ["method", ref args @ ..] if !args.is_empty() => method::run(args),

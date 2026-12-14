@@ -1,6 +1,6 @@
 //! A platform whose only target is `target=free` ([`crate::free`]), for psboot-install: the catalog's list and its
 //! names from the config a platform's build puts in psboot's initramfs ([`psboot_images::installer::CONF`]). No
-//! boot files, no Wi-Fi handed over, no drives or steps for the method, no progress page.
+//! boot files, no Wi-Fi handed over, no drives for the method, no progress page.
 use crate::Res;
 use crate::free::Free;
 use crate::platform::{Drive, Names, Platform};
@@ -72,7 +72,11 @@ impl Platform for Generic {
         match get(conf, settings::TARGET) {
             Some(FREE) => {
                 let (name, bytes) = settings::drive(conf)?.ok_or("target=free without drive= and drive_size=")?;
-                Ok(Box::new(Free::new(name, bytes, settings::size_gib(conf)?)))
+                let esp = get(conf, settings::ESP);
+                if let Some(e) = esp {
+                    settings::check(settings::ESP, e)?;
+                }
+                Ok(Box::new(Free::new(name, bytes, settings::size_gib(conf)?, esp)))
             }
             t => Err(format!("the installer settings have target={}, not target={FREE}", t.unwrap_or(""))),
         }
@@ -91,10 +95,12 @@ impl Platform for Generic {
     }
 
     /// `devices DEV`, which every install asks for, is nothing here: lsblk and bootc read an ordinary GPT
-    /// themselves. `esp` is a conversion's, which this installer does not do.
+    /// themselves. `devices DEV ESP`, for a root beside psboot on its ESP: a udev database in which that ESP is its
+    /// disk's only one ([`crate::free::devices`]). `esp` is a conversion's, which this installer does not do.
     fn step(&self, step: &[String]) -> Res {
         match step.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["devices", _] => Ok(()),
+            ["devices", dev, esp] => crate::free::devices(dev, esp),
             _ => Err(format!("unknown step: {}", step.join(" "))),
         }
     }
@@ -138,6 +144,11 @@ mod tests {
             Err("size_gib=x: not a number of GiB".into())
         );
         assert_eq!(target("target=usb\n"), Err("the installer settings have target=usb, not target=free".into()));
+        assert_eq!(
+            target("target=free\ndrive=sda\ndrive_size=1\nesp=sda1\n"),
+            Err("esp sda1: a partition's device, as /dev/nvme0n1p4".into())
+        );
+        assert!(target("target=free\ndrive=sda\ndrive_size=1\nesp=/dev/sda1\n").is_ok());
         let step = |s: &[&str]| GENERIC.step(&s.iter().map(|w| w.to_string()).collect::<Vec<_>>());
         assert_eq!(step(&["devices", "/dev/nvme0n1p5"]), Ok(()));
         assert_eq!(step(&["esp"]), Err("unknown step: esp".into()));

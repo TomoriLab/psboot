@@ -24,8 +24,9 @@ pub const DIR: &str = "/run/psboot-install-runtime";
 /// The method contract the installer speaks: the method's `contract` says the same, and the method checks it in
 /// METHOD_CONTRACT.
 pub const CONTRACT: &str = "3";
-/// In the runtime: `METHOD install --image IMAGE [--source oci:DIR] --part PART [--esp ESP] --filesystem FS
-/// --backend BACKEND --label LABEL [-- ARGS]` makes the root's file system on PART (and a FAT on ESP), mounts it on
+/// In the runtime: `METHOD install --image IMAGE [--source oci:DIR] --part PART [--esp ESP | --shared-esp ESP]
+/// --filesystem FS --backend BACKEND --label LABEL [-- ARGS]` makes the root's file system on PART (and a FAT on ESP;
+/// a shared ESP keeps the platform's loader and is not formatted, composefs's boot files go beside it), mounts it on
 /// [`TARGET`] writable, installs IMAGE there (from the OCI image layout DIR, [`crate::store::SOURCE`], when given),
 /// and writes to [`TREE`] where the installed system's tree is. It leaves its mounts; the label is the installer's
 /// to set, last: a root without it is unfinished.
@@ -316,9 +317,17 @@ pub fn with_runtime(runtime: Option<&str>, stored: Option<&Layout>, f: impl FnOn
     r.and(c)
 }
 
+/// The ESP the method is given with a root: one it formats for the root's boot files (`--esp`), or one that keeps
+/// the platform's loader, which it puts them beside (`--shared-esp`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Esp {
+    Format(String),
+    Shared(String),
+}
+
 /// Makes root on part (and esp) with the runtime's [`METHOD`], labels it, then runs then on the installed tree,
 /// mounted.
-pub fn install(image: &str, part: &str, esp: Option<&str>, r: &Root, then: impl FnOnce(&Path) -> Res) -> Res {
+pub fn install(image: &str, part: &str, esp: Option<&Esp>, r: &Root, then: impl FnOnce(&Path) -> Res) -> Res {
     let s = &r.stored;
     with_runtime(r.runtime.as_deref(), s.runtime_layout.as_ref(), |root| {
         let (fs, backend) = (r.fs.name, r.backend.name());
@@ -329,8 +338,10 @@ pub fn install(image: &str, part: &str, esp: Option<&str>, r: &Root, then: impl 
         }
         args.extend(["--part", part, "--filesystem", fs, "--backend", backend]);
         args.extend(["--label", &r.label]);
-        if let Some(esp) = esp {
-            args.extend(["--esp", esp]);
+        match esp {
+            Some(Esp::Format(e)) => args.extend(["--esp", e]),
+            Some(Esp::Shared(e)) => args.extend(["--shared-esp", e]),
+            None => {}
         }
         if !config().method_args.is_empty() {
             args.push("--");

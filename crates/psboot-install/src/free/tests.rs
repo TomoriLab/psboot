@@ -3,7 +3,10 @@
 use super::*;
 use psboot_blk::free::{APFS, APPLE_ISC, APPLE_RECOVERY};
 use psboot_blk::gpt::{ESP, LINUX_DATA, crc32, le, put};
+use psboot_blk::probe::probe;
+use psboot_images::settings::Backend;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -454,7 +457,7 @@ fn found(disk: &str, sector: u64, bytes: Option<u64>, label: &str) -> Free {
     let mut f = File::open(disk).unwrap();
     let (was, entry, _) = plan(&f, sector, bytes, label).unwrap();
     let size = f.seek(SeekFrom::End(0)).unwrap();
-    Free { at: Some(At { disk: disk.into(), sector, was, entry }), ..Free::new("x", size, bytes) }
+    Free { at: Some(At { disk: disk.into(), sector, was, entry, esp: None }), ..Free::new("x", size, bytes, None) }
 }
 
 fn root(label: &str) -> Root {
@@ -649,13 +652,13 @@ fn the_kernel_keeps_the_table_on_a_loop_device() {
     for n in [7, 5] {
         l.mount(n);
         let before = l.bytes();
-        let e = remove(&l.dev, 5, None, true).unwrap_err();
+        let e = remove(&l.dev, 5, None, None, true).unwrap_err();
         assert!(e.contains(&format!("{} is in use", l.part(n))), "{e}");
         assert_eq!(l.bytes(), before);
         l.kernel_has_the_table(4096);
         l.umount();
     }
-    remove(&l.dev, 5, Some("psboot:fedora"), true).unwrap();
+    remove(&l.dev, 5, Some("psboot:fedora"), None, true).unwrap();
     l.kernel_has_the_table(4096);
     l.verified();
     let names: Vec<String> =
@@ -717,6 +720,254 @@ fn a_failed_install_takes_its_partition_back_on_a_loop_device() {
     let inside = |i: &u64| (e.first_lba..=e.last_lba).contains(i);
     let outside: Vec<u64> = changed(&before, &l.bytes(), 4096).into_iter().filter(|i| !inside(i)).collect();
     assert_eq!(outside, Vec::<u64>::new());
+    drop(l);
+    let _ = fs::remove_file(&img);
+}
+
+/// A composefs root's shared ESP is named as it is once the root is in: renumbered when it comes after the root's
+/// slot. Every other partition of the drive is kept from the method; with no shared ESP, none is.
+#[test]
+fn the_shared_esp_once_the_root_is_in() {
+    let e = |n: u32, first: u64, last: u64, kind: &str| Entry {
+        n,
+        kind: kind.into(),
+        uuid: String::new(),
+        name: String::new(),
+        first_lba: first,
+        last_lba: last,
+        attrs: 0,
+    };
+    let was = vec![e(1, 10, 19, APFS), e(2, 20, 29, ESP), e(3, 40, 49, ESP), e(4, 50, 59, APPLE_RECOVERY)];
+    let at = |n: u32, esp: Option<u32>| At {
+        disk: "/dev/nvme0n1".into(),
+        sector: 4096,
+        was: was.clone(),
+        entry: e(n, 30, 39, gpt::ROOT),
+        esp,
+    };
+    let free = |a: At| Free { at: Some(a), ..Free::new("nvme0n1", 1, None, None) };
+    let t = free(at(3, Some(2)));
+    assert_eq!(t.shared_esp().as_deref(), Some("/dev/nvme0n1p2"));
+    assert_eq!(t.keep(), ["/dev/nvme0n1p1", "/dev/nvme0n1p4", "/dev/nvme0n1p5"]);
+    let t = free(at(3, Some(3)));
+    assert_eq!(t.shared_esp().as_deref(), Some("/dev/nvme0n1p4"));
+    assert_eq!(t.keep(), ["/dev/nvme0n1p1", "/dev/nvme0n1p2", "/dev/nvme0n1p5"]);
+    let t = free(at(3, None));
+    assert_eq!((t.shared_esp(), t.keep()), (None, Vec::<String>::new()));
+}
+
+fn composefs(label: &str) -> Root {
+    Root::new(&psboot_images::settings::EXT4, label, Backend::Composefs, Some("runtime".into())).unwrap()
+}
+
+/// A Mac's disk, 4096-byte sectors, 1 GiB: psboot's ESP of 300 MiB, the free space after it.
+fn mac_big(name: &str) -> (PathBuf, File) {
+    let (img, f) = image(name, 1024 * MIB);
+    let end = 1024 * MIB / 4096;
+    fdisk_4k(
+        &img,
+        &[
+            (256, 1535, APPLE_ISC, "iBootSystemContainer"),
+            (1536, 15359, APFS, "Container"),
+            (15360, 20479, APFS, "Container"),
+            (20480, 20480 + 300 * MIB / 4096 - 1, ESP, "EFI - PSBOOT"),
+            (end - 6 - 2560, end - 6, APPLE_RECOVERY, "RecoveryOSContainer"),
+        ],
+    );
+    (img, f)
+}
+
+fn loop_name(l: &Loop) -> String {
+    l.dev.trim_start_matches("/dev/").to_string()
+}
+
+/// composefs in free space, refused with nothing written: with no ESP named, with one that is not an ESP, one that
+/// is not FAT and one on another drive. ostree needs none.
+#[test]
+#[ignore = "needs root and losetup"]
+fn composefs_refused_on_a_loop_device() {
+    generic();
+    let (img, _f) = mac_big("cfsno");
+    let (img2, _f2) = mac_big("cfsno2");
+    let Some(l) = Loop::new(&img, 4096) else { return };
+    let Some(other) = Loop::new(&img2, 4096) else { return };
+    let size = fs::metadata(&img).unwrap().len();
+    tool("mkfs.ext4", &["-q", "-F"], Path::new(&l.part(5)), "");
+    let before = l.bytes();
+    let find = |esp: Option<&str>, r: &Root| {
+        let mut t = Free::new(&loop_name(&l), size, Some(64 * MIB), esp);
+        t.find("img", r).map(|_| t)
+    };
+    let refused = |esp: Option<&str>| find(esp, &composefs("fedora")).err().unwrap_or_default();
+    assert!(refused(None).contains("composefs in free space keeps its boot files on the ESP psboot was started from"));
+    assert!(refused(Some(&l.part(5))).contains("psboot's partition is not an ESP; not changing"));
+    assert!(refused(Some(&l.part(4))).contains("psboot's ESP is not FAT; not changing"));
+    assert!(refused(Some(&other.part(4))).contains("psboot's ESP is on another drive; not changing"));
+    let t = find(None, &root("fedora")).unwrap();
+    assert_eq!((t.shared_esp(), t.keep()), (None, Vec::<String>::new()));
+    assert_eq!(l.bytes(), before);
+    drop((l, other));
+    let _ = fs::remove_file(&img);
+    let _ = fs::remove_file(&img2);
+}
+
+/// Whether FAT can be mounted here: not in a kernel without vfat.
+fn fat() -> bool {
+    let has = || fs::read_to_string("/proc/filesystems").unwrap_or_default().contains("vfat");
+    has() || (Command::new("modprobe").arg("vfat").status().is_ok_and(|s| s.success()) && has())
+}
+
+/// Files under `dir`, by their paths from there, with their contents.
+fn files_under(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut v = vec![];
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(dir.join(&d)).unwrap().flatten() {
+            let rel = d.join(e.file_name());
+            match e.file_type().unwrap().is_dir() {
+                true => dirs.push(rel),
+                false => v.push((rel.display().to_string(), fs::read(e.path()).unwrap())),
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+/// On a loop device with a Mac's table and psboot's ESP of FAT: composefs refused while the ESP is mounted, holds
+/// another system's entries or a loader.conf; then taken, every other partition kept from the method. A failed
+/// install's entries and kernels on the ESP deleted with its partition, psboot's files as they were and another's
+/// kernel kept; `remove --esp` does the same for an installed one.
+#[test]
+#[ignore = "needs root, losetup and vfat"]
+fn composefs_beside_psboot_on_a_loop_device() {
+    generic();
+    if !fat() {
+        eprintln!("skipped: no vfat in this kernel");
+        return;
+    }
+    let (img, _f) = mac_big("cfs");
+    let Some(mut l) = Loop::new(&img, 4096) else { return };
+    let size = fs::metadata(&img).unwrap().len();
+    let esp = l.part(4);
+    tool("mkfs.vfat", &["-n", "PSBOOT"], Path::new(&esp), "");
+    let top = std::env::temp_dir().join(format!("psboot-install-loop-{}-4", std::process::id()));
+    let on_esp = |l: &mut Loop, files: &[(&str, &str)], gone: &[&str]| {
+        l.mount(4);
+        for (p, text) in files {
+            fs::create_dir_all(top.join(p).parent().unwrap()).unwrap();
+            fs::write(top.join(p), text).unwrap();
+        }
+        for p in gone {
+            fs::remove_file(top.join(p)).unwrap();
+        }
+        let now = files_under(&top);
+        l.umount();
+        now
+    };
+    let psboot = on_esp(
+        &mut l,
+        &[
+            ("EFI/BOOT/BOOTAA64.EFI", "psboot"),
+            ("m1n1/boot.bin", "m1n1"),
+            ("psboot/config", "x"),
+            ("EFI/Linux/theirs/vmlinuz", "named by nothing"),
+        ],
+        &[],
+    );
+    let before = l.bytes();
+    let name = loop_name(&l);
+    let find = |r: &Root| {
+        let mut t = Free::new(&name, size, Some(64 * MIB), Some(&esp));
+        t.find("img", r).map(|_| t)
+    };
+    let r = composefs("fedora");
+    l.mount(4);
+    assert!(find(&r).err().unwrap_or_default().contains("psboot's ESP is mounted on"));
+    l.umount();
+    on_esp(&mut l, &[("loader/entries/other.conf", "linux /k\n")], &[]);
+    assert!(find(&r).err().unwrap_or_default().contains("one composefs system per ESP"));
+    on_esp(&mut l, &[("loader/loader.conf", "timeout 3\n")], &["loader/entries/other.conf"]);
+    assert!(find(&r).err().unwrap_or_default().contains("loader/loader.conf"));
+    on_esp(&mut l, &[], &["loader/loader.conf"]);
+    let mut t = find(&r).unwrap();
+    assert_eq!(t.shared_esp(), Some(esp.clone()));
+    assert_eq!(t.keep(), [l.part(1), l.part(2), l.part(3), l.part(6)]);
+
+    // What the method wrote before the install failed: a root, its entries and kernels beside psboot's.
+    let method = |l: &mut Loop| {
+        tool("mkfs.ext4", &["-q", "-F"], Path::new(&l.part(5)), "");
+        let uuid = probe(Path::new(&l.part(5))).unwrap().uuid;
+        let entry = format!(
+            "linux /EFI/Linux/bootc_composefs-ab/vmlinuz\ninitrd /EFI/Linux/bootc_composefs-ab/initrd\noptions \
+             root=UUID={uuid} rw composefs=ab\n"
+        );
+        on_esp(
+            l,
+            &[
+                ("loader/entries/bootc_composefs-ab.conf", &entry),
+                ("EFI/Linux/bootc_composefs-ab/vmlinuz", "k"),
+                ("EFI/Linux/bootc_composefs-ab/initrd", "i"),
+            ],
+            &[],
+        )
+    };
+    t.prepare("img", &r).unwrap();
+    assert!(method(&mut l).len() > psboot.len());
+    let undone = t.undo(&r).unwrap().unwrap();
+    assert!(undone.ends_with("partitions are as before"), "{undone}");
+    l.kernel_has_the_table(4096);
+    assert_eq!(on_esp(&mut l, &[], &[]), psboot);
+    let table = |l: &Loop| gpt::both(&File::open(&l.dev).unwrap(), 4096).unwrap().1;
+    assert_eq!(table(&l), t.at().unwrap().was);
+
+    // Installed, then removed with its entries.
+    t.prepare("img", &r).unwrap();
+    method(&mut l);
+    remove(&l.dev, 5, Some("psboot:fedora"), Some(&esp), true).unwrap();
+    l.kernel_has_the_table(4096);
+    l.verified();
+    assert_eq!(on_esp(&mut l, &[], &[]), psboot);
+    assert_eq!(table(&l), t.at().unwrap().was);
+    let inside = |i: &u64| {
+        let e = &t.at().unwrap().entry;
+        let esp = &t.at().unwrap().was[3];
+        (e.first_lba..=e.last_lba).contains(i) || (esp.first_lba..=esp.last_lba).contains(i)
+    };
+    let outside: Vec<u64> = changed(&before, &l.bytes(), 4096).into_iter().filter(|i| !inside(i)).collect();
+    assert_eq!(outside, Vec::<u64>::new());
+    drop(l);
+    let _ = fs::remove_file(&img);
+}
+
+/// Partitions kept from the method: read-only while kept, a new handle refused writing; as they were after; a write
+/// the kernel counted is found.
+#[test]
+#[ignore = "needs root and losetup"]
+fn partitions_kept_read_only_on_a_loop_device() {
+    let (img, _f, _) = mac("kept", 256 * MIB);
+    let Some(l) = Loop::new(&img, 4096) else { return };
+    let parts = [l.part(1), l.part(5)];
+    let ro = |p: &str| crate::target::tests_read_only(p);
+    let kept = crate::target::Kept::new(&parts).unwrap();
+    assert!(parts.iter().all(|p| ro(p)));
+    assert!(OpenOptions::new().write(true).open(&parts[0]).and_then(|f| f.write_all_at(b"x", 0)).is_err());
+    assert_eq!(kept.unwritten(), Ok(()));
+    drop(kept);
+    assert!(parts.iter().all(|p| !ro(p)));
+    let kept = crate::target::Kept::new(&parts).unwrap();
+    crate::target::tests_set_read_only(&parts[1], false);
+    let f = OpenOptions::new().write(true).custom_flags(libc::O_DIRECT).open(&parts[1]).unwrap();
+    let mut b = vec![0u8; 8192];
+    let at = (b.as_ptr() as usize).next_multiple_of(4096) - b.as_ptr() as usize;
+    b[at] = 1;
+    f.write_all_at(&b[at..at + 4096], 0).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    let e = kept.unwritten().unwrap_err();
+    assert!(e.starts_with(&format!("{}, which this install was not to change, was written to", parts[1])), "{e}");
+    drop(kept);
+    assert!(parts.iter().all(|p| !ro(p)));
     drop(l);
     let _ = fs::remove_file(&img);
 }
