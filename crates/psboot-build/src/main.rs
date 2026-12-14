@@ -116,7 +116,7 @@ fn main() -> ExitCode {
         ["uboot-shim", setup, shim, end, out] => uboot_shim(setup, shim, end, out),
         ["uki", stub, out, ref sections @ ..] => uki_of(stub, out, sections),
         ["sign", key, ref files @ ..] if !files.is_empty() => files.iter().try_for_each(|f| sign(key, Path::new(f))),
-        [psboot, tree, out] => build(psboot, tree, out, ""),
+        [psboot, tree, out] => build(psboot, tree, out, CMDLINE),
         [psboot, tree, out, cmdline] => build(psboot, tree, out, cmdline),
         _ => {
             eprintln!("{}", usage());
@@ -132,11 +132,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// The UKI's own command line, for the firmware that gives psboot none: the kernel quiet, so that the screen stays
+/// as the firmware left it until psboot draws on it (fbcon takes it over only once something is written).
+const CMDLINE: &str = "quiet loglevel=3";
+
 fn usage() -> String {
     let mut u = String::from(
         "usage: psboot-build <psboot> <tree> <out> [<kernel arguments>]
-         <out>/<NAME>.initrd, .efi (the UKI), psboot-<arch>.linux and a psboot-<arch>-<set>.psb for each set
-         not in WITH, from <tree>'s (usr/)lib/modules/<kver>; a set's files/init replaces psboot's /init
+         <out>/<NAME>.initrd, .efi (the UKI, its command line the arguments, default quiet loglevel=3),
+         psboot-<arch>.linux and a psboot-<arch>-<set>.psb for each set not in WITH, from <tree>'s
+         (usr/)lib/modules/<kver>; a set's files/init replaces psboot's /init
        psboot-build sign <key.pem> <plugin.psb>...    signs plugins with a key in db or the MOK list
        psboot-build kernel <vmlinuz> <out>            arm64's plain Image, for U-Boot's booti and QEMU's -kernel
        psboot-build bios <disk> <uboot-shim> [<kernel arguments>]

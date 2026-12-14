@@ -35,7 +35,7 @@ request's from this repository: its head commit's, and `pr-<n>`), hold, for x86_
 | File | |
 |---|---|
 | `psboot-<arch>.zip` | what an ESP needs, to unpack at its top (the release only): the `.efi` as `EFI/BOOT/BOOT<X64\|AA64>.EFI`, the plugins that are not in it in `psboot/plugins/`, `psboot/uboot-shim` |
-| `psboot-<arch>.efi` | a unified kernel image, for UEFI |
+| `psboot-<arch>.efi` | a unified kernel image, for UEFI; its command line `quiet loglevel=3` (which psboot does not pass on to what it boots), so the screen stays the firmware's until psboot draws on it |
 | `psboot-<arch>.linux`, `.initrd` | for what starts a kernel itself (SYSLINUX, U-Boot's extlinux.conf) |
 | `psboot-<arch>-minimal.efi`, `-minimal.initrd` | disks, USB, input and file systems only |
 | `psboot-<arch>-<name>.psb` | plugins (below) |

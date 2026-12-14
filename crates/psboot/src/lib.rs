@@ -87,6 +87,9 @@ pub(crate) fn policy() -> Policy {
     Policy::new(kexec::locked_down(), bli::editor())
 }
 
+/// psboot's kernel's own, quiet for its logo (psboot-build's UKI has them): the entry's say how quiet its boot is.
+const NOT_PASSED: [&str; 2] = ["quiet", "loglevel"];
+
 /// psboot-stub's own arguments for psboot's kernel, which no entry gets: nr_cpus=1 on an arm64 spin-table machine.
 const STUB_ARGS: &[&str] = if cfg!(target_arch = "aarch64") { &["nr_cpus"] } else { &[] };
 
@@ -152,7 +155,8 @@ pub(crate) fn opts() -> Opts {
                 if ["root", "rootflags", "rootfstype", "init", "rdinit", "initrd", "BOOT_IMAGE"].contains(&k)
                     || STUB_ARGS.contains(&k) => {}
             // After "--" the system's, whatever a plugin says.
-            (None, _) if !dashes && plugins().iter().any(|p| p.not_passed().contains(&k)) => {}
+            (None, _)
+                if !dashes && (NOT_PASSED.contains(&k) || plugins().iter().any(|p| p.not_passed().contains(&k))) => {}
             (None, _) if n >= unsigned => o.pass.push(arg.into()),
             (None, _) => {}
         }
