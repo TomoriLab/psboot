@@ -74,6 +74,23 @@ fn stored_images_first_then_the_catalogs() {
     assert_eq!(net.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["bazzite", "bluefin"]);
     assert!(net.iter().all(|i| i.stored.is_empty() && !i.offline));
     assert!(images(&layouts, None, "asahi").is_empty());
+    // A runtime named by its index's digest: offline only with the index's manifest for this machine beside it.
+    let by_index = |arch: &str| {
+        let index = format!(
+            r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"{}","digest":"{}","size":1}},
+              {{"mediaType":"{}","digest":"{}","size":1,"platform":{{"architecture":"{arch}","os":"linux"}}}}]}}"#,
+            psboot_images::oci::INDEX,
+            d('e'),
+            psboot_images::oci::MANIFEST,
+            d('f')
+        );
+        Layout { index, ..stored("sdb", &d('e'), None) }
+    };
+    let other = if psboot_images::oci::ARCH == "arm64" { "amd64" } else { "arm64" };
+    for (arch, offline) in [(psboot_images::oci::ARCH, true), (other, false)] {
+        let got = images(&[layouts[0].clone(), by_index(arch)], None, "ps5");
+        assert_eq!(got[0].offline, offline, "{arch}");
+    }
 }
 
 fn drive(name: &str, size: u64, usb: bool, model: &str, parts: &[(&str, &str, &str)]) -> Drive {

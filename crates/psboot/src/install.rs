@@ -15,6 +15,7 @@ use crate::{Picked, Place, Plugin, log, policy, title, ui};
 use psboot_blk::gpt;
 use psboot_core::home;
 use psboot_images::catalog::{self, List};
+use psboot_images::oci::Platform;
 use psboot_images::settings::{self, Backend, FILESYSTEMS, Filesystem};
 use psboot_images::store::{self as layout, DIR};
 use std::io::{BufRead, BufReader, Read};
@@ -230,7 +231,7 @@ pub(crate) struct Image {
     pub tag: String,
     /// The drives that have it in an image store; none: from the network.
     pub stored: Vec<String>,
-    /// A store has its runtime too: it needs no network.
+    /// A store has its runtime too, for this machine: it needs no network.
     pub offline: bool,
 }
 
@@ -240,8 +241,8 @@ pub(crate) fn images(layouts: &[Layout], catalog: Option<&List>, list: &str) -> 
     let mut out: Vec<Image> = vec![];
     for l in layouts {
         let Some(own) = l.catalog.as_deref().and_then(|c| catalog::list(c, list).ok()) else { continue };
-        let runtime =
-            own.runtime_digest().is_some_and(|d| layouts.iter().any(|r| layout::holds(&r.index, d) == Ok(true)));
+        let here = |d: &str, r: &Layout| layout::holds_for(&r.index, d, &Platform::NATIVE) == Ok(true);
+        let runtime = own.runtime_digest().is_some_and(|d| layouts.iter().any(|r| here(d, r)));
         let held = |o: &catalog::Offer| o.digest.as_deref().is_some_and(|d| layout::holds(&l.index, d) == Ok(true));
         for o in own.offered().into_iter().filter(held) {
             match out.iter_mut().find(|i| i.image == o.image) {

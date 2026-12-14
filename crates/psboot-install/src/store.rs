@@ -2,14 +2,14 @@
 //! partition of a drive other than the target, mounted read-only. The image comes from the first layout, stores in
 //! the kernel's order of their partitions and a store's layouts by name, that is its (by the digest it names, or the
 //! digest the catalog stored beside the layout gives it), with the runtime that catalog names; the runtime from the
-//! first layout holding its digest. Each is checked blob by blob before use. What no store has comes from its
-//! registry.
+//! first layout holding its digest for this machine (an index's manifest for its architecture). Each is checked blob
+//! by blob before use. What no store has comes from its registry.
 use crate::config::{config, hook};
 use crate::mounts;
 use crate::platform::{names, platform};
 use crate::{Res, log, run};
 use psboot_blk::probe::probe;
-use psboot_images::oci::Image;
+use psboot_images::oci::{ARCH, Image};
 use psboot_images::store::{DIR, FileSystem};
 use psboot_registry::store::{self as st, Store};
 use std::fmt;
@@ -207,6 +207,8 @@ pub struct Picked {
     pub notes: Vec<String>,
     /// A line for each catalog beside a layout that could not be read.
     pub bad: Vec<String>,
+    /// Why a store's runtime is not taken: it is there for another architecture only.
+    pub runtime_note: Option<String>,
 }
 
 /// The image and the runtime in `stores` (in order: the first that has one wins, see [`Store::image`]). `runtime`
@@ -231,6 +233,14 @@ pub fn pick(stores: &[(&str, &Store)], image: &str, runtime: Option<&str>) -> Pi
     let digest = p.runtime.as_deref().and_then(|r| r.split_once('@')).map(|(_, d)| d.to_string());
     if let Some(d) = digest {
         p.runtime_layout = stores.iter().enumerate().find_map(|(i, (_, s))| Some((i, s.holding(&d)?, d.clone())));
+        let elsewhere = stores.iter().find(|(_, s)| s.layouts.iter().any(|l| l.holds(&d)));
+        if let (None, Some((dev, _))) = (&p.runtime_layout, elsewhere) {
+            p.runtime_note = Some(format!(
+                "the image store on {dev} has the installer runtime {} for another architecture, not this \
+                 machine's ({ARCH}), which comes from its registry; storing the image again on this machine adds it",
+                p.runtime.as_deref().unwrap_or_default()
+            ));
+        }
     }
     p
 }
@@ -241,7 +251,7 @@ pub fn find(image: &str, runtime: Option<&str>, skip: &[String]) -> Res<Found> {
     let stores = open_all(skip);
     let named: Vec<(&str, &Store)> = stores.iter().map(|(m, s)| (m.dev.as_str(), s)).collect();
     let p = pick(&named, image, runtime);
-    p.bad.iter().for_each(|n| log(n));
+    p.bad.iter().chain(&p.runtime_note).for_each(|n| log(n));
     if p.image.is_none() {
         p.notes.iter().for_each(|n| log(n));
     }
@@ -566,6 +576,50 @@ mod tests {
         let s1 = store(&a, &[("bazzite", 'a', by('a', 'e'))]);
         let p = pick(&[("/dev/sda1", &s1), ("/dev/sdb1", &s2)], &bazzite, None);
         assert_eq!(p.runtime_layout, Some((1, b.join("psboot/images/rt"), d('e'))));
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// A runtime the catalog names by its index's digest: taken from a layout that has the index's manifest for this
+    /// machine, else from its registry, said why.
+    #[test]
+    fn a_runtime_by_its_index() {
+        let t = std::env::temp_dir().join(format!("psboot-install-store-index-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let bazzite = format!("{O}bazzite:stable");
+        let other = if ARCH == "arm64" { "amd64" } else { "arm64" };
+        let runtime = |archs: &[&str]| {
+            let mut s = store(&t, &[("bazzite", 'a', Some(catalog(Some(&d('a')), 'e'))), ("runtime", 'e', None)]);
+            let children = archs.iter().map(|a| {
+                format!(
+                    r#",{{"mediaType":"{}","digest":"{}","size":1,"platform":{{"architecture":"{a}","os":"linux"}}}}"#,
+                    oci::MANIFEST,
+                    d('f')
+                )
+            });
+            let index = format!(
+                r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"{}","digest":"{}","size":1}}{}]}}"#,
+                oci::INDEX,
+                d('e'),
+                children.collect::<String>()
+            );
+            s.layouts[1].index = index;
+            s
+        };
+        let s = runtime(&[other, ARCH]);
+        let p = pick(&[("/dev/sda1", &s)], &bazzite, None);
+        assert_eq!((p.runtime_layout.map(|r| r.1), p.runtime_note), (Some(t.join("psboot/images/runtime")), None));
+        let s = runtime(&[other]);
+        let p = pick(&[("/dev/sda1", &s)], &bazzite, None);
+        assert_eq!(p.runtime_layout, None);
+        assert_eq!(
+            p.runtime_note.unwrap(),
+            format!(
+                "the image store on /dev/sda1 has the installer runtime ghcr.io/o/psboot-install-runtime@{} for \
+                 another architecture, not this machine's ({ARCH}), which comes from its registry; storing the image \
+                 again on this machine adds it",
+                d('e')
+            )
+        );
         fs::remove_dir_all(&t).unwrap();
     }
 
