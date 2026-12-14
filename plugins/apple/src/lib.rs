@@ -42,7 +42,10 @@ impl Apple {
         if let Some(found) = self.0.with(|f| f.clone()) {
             return found;
         }
-        let found = look();
+        let found = look().unwrap_or_else(|why| {
+            host::log(&format!("apple: no macOS in the menu: {why}"));
+            Vec::new()
+        });
         self.0.with(|f| *f = Some(found.clone()));
         found
     }
@@ -95,12 +98,13 @@ fn stub(parts: &[apfs::Part], esp: &apfs::Part, sector: u64) -> Option<usize> {
 }
 
 /// The volume groups with a system in the APFS containers of the Mac's disk, but the stub of the ESP psboot came
-/// from.
-fn look() -> Vec<Found> {
-    let Ok(esp) = host::read_file(ESP, usize::MAX) else { return Vec::new() };
+/// from; none, and why.
+fn look() -> Result<Vec<Found>, String> {
+    let esp = host::read_file(ESP, usize::MAX).map_err(|e| format!("{e}: no ESP m1n1 names"))?;
     let esp = String::from_utf8_lossy(&esp).trim_end_matches('\0').trim().to_ascii_uppercase();
-    let Some((disk, sector)) = disk_of(&esp) else { return Vec::new() };
-    let Ok(fd) = rustix::fs::open(&disk, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) else { return Vec::new() };
+    let (disk, sector) = disk_of(&esp).ok_or_else(|| format!("no disk's GPT has {esp}, the ESP m1n1 names"))?;
+    let fd =
+        rustix::fs::open(&disk, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).map_err(|e| format!("{disk}: {e}"))?;
     let read = |at: u64, b: &mut [u8]| read_at(&fd, at, b);
     let parts = apfs::gpt(&read, sector);
     let started = host::read_file(STARTED, usize::MAX)
@@ -117,7 +121,13 @@ fn look() -> Vec<Found> {
     let mut found = Vec::new();
     for part in parts.into_iter().filter(|p| p.kind == apfs::APFS && Some(p.n) != own) {
         let dev = part_dev(&disk, part.n);
-        let Ok(fd) = rustix::fs::open(&dev, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) else { continue };
+        let fd = match rustix::fs::open(&dev, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(e) => {
+                host::log(&format!("apple: {dev}: {e}"));
+                continue;
+            }
+        };
         for group in apfs::groups(&|at, b| read_at(&fd, at, b)) {
             if started.as_deref() == Some(guid(&group.id, false).as_str()) {
                 host::log(&format!("apple: {} on {dev} is the stub psboot came from", group.name));
@@ -127,7 +137,10 @@ fn look() -> Vec<Found> {
             found.push(Found { part: part.clone(), dev: dev.clone(), group });
         }
     }
-    found
+    if found.is_empty() {
+        return Err(format!("no volume group with a system in the APFS containers of {disk}"));
+    }
+    Ok(found)
 }
 
 /// The disk whose GPT has the partition `partuuid` ("/dev/nvme0n1"), and its logical block size. From the tables
