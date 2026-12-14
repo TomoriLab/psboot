@@ -39,7 +39,7 @@ pub const PLATFORM: &str = "/run/psboot-install/platform";
 const FS_IOC_SETFSLABEL: libc::Ioctl = 0x4100_9432;
 const WATCH_INTERVAL: Duration = Duration::from_secs(20);
 /// How often [`watch`] looks, for the progress it shows.
-const LOOK: Duration = Duration::from_secs(1);
+const LOOK: Duration = Duration::from_millis(250);
 /// How long a busy mount is given, and how often it is tried.
 const BUSY: Duration = Duration::from_secs(5);
 const BUSY_AGAIN: Duration = Duration::from_millis(250);
@@ -237,8 +237,9 @@ fn written(part: &str) -> u64 {
 /// Logs what was downloaded and written to part every WATCH_INTERVAL while f runs: bootc, for one, prints no
 /// progress without a terminal. The registry knows only the compressed size, so the write has no total. From a
 /// store nothing is downloaded: the layout's size instead of the registry's. The step is the download, against the
-/// registry's size, until that much came; then, as from a store, the install, how far unknown. What else the
-/// machine receives meanwhile counts too, so the download is a guess, and never more than all of it.
+/// registry's size, until that much came; then, as from a store, the install, how far unknown, its progress what was
+/// written. What else the machine receives meanwhile counts too, so the download is a guess, and never more than all
+/// of it.
 fn watch<T>(image: &str, stored: Option<&Layout>, part: &str, f: impl FnOnce() -> T) -> T {
     let from = stored.map(|l| (l.size(), l.dev().to_string()));
     let total = match &from {
@@ -255,14 +256,13 @@ fn watch<T>(image: &str, stored: Option<&Layout>, part: &str, f: impl FnOnce() -
         step(if installing { "Installing the image" } else { "Downloading the image" });
         while rx.recv_timeout(LOOK) == Err(RecvTimeoutError::Timeout) {
             let (r, w) = (received(&nets).saturating_sub(r0), written(&part).saturating_sub(w0));
-            if !installing {
-                match total {
-                    Some(t) if r >= t => {
-                        installing = true;
-                        step("Installing the image");
-                    }
-                    _ => progress(r, total, 0.0),
+            match total {
+                _ if installing => progress(w, None),
+                Some(t) if r >= t => {
+                    installing = true;
+                    step("Installing the image");
                 }
+                _ => progress(r, total),
             }
             if logged.elapsed() < WATCH_INTERVAL {
                 continue;

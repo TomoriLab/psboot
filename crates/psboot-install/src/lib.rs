@@ -25,12 +25,13 @@ pub mod update;
 
 use mounts::mount_points;
 use platform::names;
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -60,31 +61,43 @@ pub fn log(msg: &str) {
 /// What it does now, in a few words, for a screen that shows that rather than the log
 /// ([`psboot_images::installer::Said`]); a line of the log too.
 pub fn step(text: &str) {
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
     log(&psboot_images::installer::step(text));
 }
 
-/// How far the step is, `done` bytes of `total`: a line for a program that reads the output, not a terminal, and not
-/// in the log file; at most each second.
-pub fn progress(done: u64, total: Option<u64>, mib_s: f64) {
+/// The step's progress lines of the last [`PACE`]: when, and how much was done.
+static SEEN: Mutex<VecDeque<(Instant, u64)>> = Mutex::new(VecDeque::new());
+/// How long the speed is the average of.
+const PACE: Duration = Duration::from_secs(3);
+
+/// How far the step is, `done` bytes of `total`, and how fast over the last seconds: a line for a program that reads
+/// the output, not a terminal, and not in the log file; at most five a second.
+pub fn progress(done: u64, total: Option<u64>) {
     static TERMINAL: OnceLock<bool> = OnceLock::new();
-    static SHOWN: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
     if *TERMINAL.get_or_init(|| unsafe { libc::isatty(1) } == 1) {
         return;
     }
-    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if shown.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(1)) {
-        return;
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    match seen.back() {
+        // Less than before: another download.
+        Some(&(_, was)) if done < was => seen.clear(),
+        Some(&(at, _)) if now - at < Duration::from_millis(200) => return,
+        _ => {}
     }
-    let line = format!("{}: {}", name(), psboot_images::installer::progress(done, total, mib_s));
-    if shown.as_ref().is_none_or(|(_, was)| *was != line) {
-        println!("{line}");
-        *shown = Some((Instant::now(), line));
+    while seen.front().is_some_and(|&(at, _)| now - at > PACE) {
+        seen.pop_front();
     }
+    // Over a second at least, not to flicker.
+    let per_s = seen.front().filter(|&&(at, _)| now - at >= Duration::from_secs(1));
+    let per_s = per_s.map_or(0, |&(at, was)| ((done - was) as f64 / (now - at).as_secs_f64()) as u64);
+    seen.push_back((now, done));
+    println!("{}: {}", name(), psboot_images::installer::progress(done, total, per_s));
 }
 
 /// psboot-registry's: its lines in the log, its downloads' progress as [`progress`].
 pub fn registry_hooks() -> psboot_registry::Hooks {
-    psboot_registry::Hooks { log, progress: |done, total, mib_s| progress(done, Some(total), mib_s), tick: || {} }
+    psboot_registry::Hooks { log, progress: |done, total, _| progress(done, Some(total)), tick: || {} }
 }
 
 pub fn confirm(yes: bool, what: &str) -> Res {

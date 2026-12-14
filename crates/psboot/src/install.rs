@@ -412,7 +412,7 @@ fn line(title: impl Into<String>, sub: impl Into<String>, icon: &'static str) ->
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Now {
     pub step: String,
-    pub percent: Option<u8>,
+    pub percent: Option<f32>,
     pub detail: String,
 }
 
@@ -1045,7 +1045,7 @@ impl Screens for Ui {
         let entries = ui_items(&[line("Cancel", stop, "warning"), line("Log", "What it said so far", "file")]);
         let bar = || {
             let now = log.now();
-            Some(ui::Bar { step: now.step, part: now.percent.map(|p| p as f32 / 100.0), detail: now.detail })
+            Some(ui::Bar { step: now.step, part: now.percent.map(|p| p / 100.0), detail: now.detail })
         };
         let ended = || log.ended();
         loop {

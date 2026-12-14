@@ -17,11 +17,12 @@ pub const UPDATE: &str = "update";
 
 /// What a line of an installer's log says to a screen that shows how far it is rather than its lines (psboot's
 /// menu). After the program's name and `: `, `step: TEXT` is what it does now, and `progress: N% DETAIL` how much of
-/// that it did (N of 100), or `progress: DETAIL` when it does not know; any other line is the log's alone.
+/// that it did (N of 100, a tenth at most), or `progress: DETAIL` when it does not know; any other line is the log's
+/// alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Said<'a> {
     Step(&'a str),
-    Progress(Option<u8>, &'a str),
+    Progress(Option<f32>, &'a str),
     Log,
 }
 
@@ -35,7 +36,7 @@ pub fn said(line: &str) -> Said<'_> {
     }
     let Some(p) = rest.strip_prefix("progress: ").map(str::trim) else { return Said::Log };
     let (first, detail) = p.split_once(' ').unwrap_or((p, ""));
-    match first.strip_suffix('%').and_then(|n| n.parse::<u8>().ok()).filter(|&n| n <= 100) {
+    match first.strip_suffix('%').and_then(|n| n.parse::<f32>().ok()).filter(|n| (0.0..=100.0).contains(n)) {
         Some(n) => Said::Progress(Some(n), detail.trim()),
         None => Said::Progress(None, p),
     }
@@ -46,14 +47,28 @@ pub fn step(text: &str) -> String {
     format!("step: {text}")
 }
 
-/// [`Said::Progress`]'s line, after the program's name: `done` bytes of `total`, at `mib_s` MiB/s when it is more
-/// than 0. More than the total is no share of it.
-pub fn progress(done: u64, total: Option<u64>, mib_s: f64) -> String {
-    let mib = |b: u64| b >> 20;
-    let rate = if mib_s > 0.0 { format!(", {mib_s:.1} MiB/s") } else { String::new() };
+/// [`Said::Progress`]'s line, after the program's name: `done` bytes of `total`, at `per_s` bytes a second when it
+/// is more than 0; in MB and GB, as psboot's screens give sizes. More than the total is no share of it.
+pub fn progress(done: u64, total: Option<u64>, per_s: u64) -> String {
+    const MB: u64 = 1_000_000;
+    // In GB with a tenth where `of` is that much, else in MB.
+    let size = |b: u64, of: u64| match of >= 1000 * MB {
+        true => format!("{}.{}", b / (1000 * MB), b % (1000 * MB) / (100 * MB)),
+        false => format!("{}", b / MB),
+    };
+    let unit = |of: u64| if of >= 1000 * MB { "GB" } else { "MB" };
+    let rate = match per_s {
+        0 => String::new(),
+        r if r < 10 * MB => format!(" · {}.{} MB/s", r / MB, r % MB / (MB / 10)),
+        r => format!(" · {} MB/s", r / MB),
+    };
     match total.filter(|&t| t > 0 && done <= t) {
-        Some(t) => format!("progress: {}% {} of {} MiB{rate}", done * 100 / t, mib(done), mib(t)),
-        None => format!("progress: {} MiB{rate}", mib(done)),
+        Some(t) => {
+            let tenths = (done as u128 * 1000 / t as u128) as u64;
+            let (of, all, u) = (size(done, t), size(t, t), unit(t));
+            format!("progress: {}.{}% {of} of {all} {u}{rate}", tenths / 10, tenths % 10)
+        }
+        None => format!("progress: {} {}{rate}", size(done, done), unit(done)),
     }
 }
 
@@ -74,9 +89,9 @@ mod tests {
     #[test]
     fn steps_and_progress() {
         assert_eq!(said("psboot-install: step: Downloading the image"), Said::Step("Downloading the image"));
-        assert_eq!(said("ps5-install: progress: 41% 548 of 1330 MiB"), Said::Progress(Some(41), "548 of 1330 MiB"));
-        assert_eq!(said("psboot-install: progress: 100%"), Said::Progress(Some(100), ""));
-        assert_eq!(said("psboot-install: progress: 2730 MiB, 9.5 MiB/s"), Said::Progress(None, "2730 MiB, 9.5 MiB/s"));
+        assert_eq!(said("ps5-install: progress: 41% 548 of 1330 MiB"), Said::Progress(Some(41.0), "548 of 1330 MiB"));
+        assert_eq!(said("psboot-install: progress: 100%"), Said::Progress(Some(100.0), ""));
+        assert_eq!(said("psboot-install: progress: 2.7 GB · 9.5 MB/s"), Said::Progress(None, "2.7 GB · 9.5 MB/s"));
         assert_eq!(said("psboot-install: progress: 130% x"), Said::Progress(None, "130% x"));
         for log in [
             "psboot-install: getting the installer runtime x",
@@ -88,13 +103,21 @@ mod tests {
         ] {
             assert_eq!(said(log), Said::Log, "{log}");
         }
-        let line = |done, total| format!("psboot-install: {}", progress(done, total, 0.0));
-        assert_eq!(line(548 << 20, Some(1330 << 20)), "psboot-install: progress: 41% 548 of 1330 MiB");
-        assert_eq!(said(&line(548 << 20, Some(1330 << 20))), Said::Progress(Some(41), "548 of 1330 MiB"));
+        let line = |done, total, per_s| format!("psboot-install: {}", progress(done, total, per_s));
+        let (gb, mb) = (1_000_000_000, 1_000_000);
+        assert_eq!(
+            line(1234 * mb, Some(2987 * mb), 31_400_000),
+            "psboot-install: progress: 41.3% 1.2 of 2.9 GB · 31 MB/s"
+        );
+        assert_eq!(said(&line(1234 * mb, Some(2987 * mb), 0)), Said::Progress(Some(41.3), "1.2 of 2.9 GB"));
+        assert_eq!(
+            said(&line(548 * mb, Some(930 * mb), 1_250_000)),
+            Said::Progress(Some(58.9), "548 of 930 MB · 1.2 MB/s")
+        );
         // More than the total: how much, not a share.
-        assert_eq!(said(&line(2730 << 20, Some(1330 << 20))), Said::Progress(None, "2730 MiB"));
-        assert_eq!(said(&line(5 << 20, None)), Said::Progress(None, "5 MiB"));
-        assert_eq!(progress(1 << 20, Some(4 << 20), 12.34), "progress: 25% 1 of 4 MiB, 12.3 MiB/s");
+        assert_eq!(said(&line(3 * gb, Some(2 * gb), 0)), Said::Progress(None, "3.0 GB"));
+        assert_eq!(said(&line(5 * mb, None, 0)), Said::Progress(None, "5 MB"));
+        assert_eq!(said(&line(gb - 1, Some(gb), 0)), Said::Progress(Some(99.9), "0.9 of 1.0 GB"));
         assert_eq!(said(&format!("x: {}", step("Writing the boot files"))), Said::Step("Writing the boot files"));
     }
 

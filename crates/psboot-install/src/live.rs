@@ -119,7 +119,7 @@ impl squashfs::Out for Out {
             if self.room.free.is_some_and(|f| written > f) {
                 return Err(format!("the drive is full: {} MiB written", written >> 20));
             }
-            crate::progress(written, None, 0.0);
+            crate::progress(written, None);
             let mut at = self.room.at.lock().unwrap();
             if at.elapsed() >= REPORT {
                 *at = Instant::now();

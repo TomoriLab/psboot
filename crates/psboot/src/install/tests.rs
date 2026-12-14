@@ -1139,16 +1139,16 @@ fn steps_and_progress() {
     let lines = [
         "psboot-install: getting the installer runtime x",
         "psboot-install: step: Downloading the installer",
-        "psboot-install: progress: 41% 5 of 12 MiB",
+        "psboot-install: progress: 41.6% 5 of 12 MB · 1.2 MB/s",
         "method: making an ext4 file system on /dev/nvme0n1p5",
         "psboot-install: step: Downloading the image",
-        "psboot-install: progress: 3 MiB",
+        "psboot-install: progress: 3 MB",
     ];
     let logged: Vec<bool> = lines.iter().map(|l| log.add(l)).collect();
     assert_eq!(logged, [true, true, false, true, true, false]);
-    assert_eq!(log.now(), Now { step: "Downloading the image".into(), percent: None, detail: "3 MiB".into() });
+    assert_eq!(log.now(), Now { step: "Downloading the image".into(), percent: None, detail: "3 MB".into() });
     assert_eq!(log.last(9), [lines[0], lines[1], lines[3], lines[4]]);
-    log.add("psboot-install: progress: 7% 1 of 12 MiB");
+    log.add("psboot-install: progress: 7% 1 of 12 MB");
     log.add("psboot-install: step: Writing the boot files");
     assert_eq!(log.now(), Now { step: "Writing the boot files".into(), ..Now::default() });
     // Before it says: what the screen starts with.
@@ -1157,6 +1157,6 @@ fn steps_and_progress() {
     let mut k = Keys { log: true, ..Default::default() };
     assert!(run_child(&mut k, &i, i.child().unwrap(), "Saving", Doing::Store));
     k.saw(&["show Saving: the log so far: x: step: Writing\nx: done", "watch Saving: x: step: Writing / x: done"]);
-    assert_eq!(k.now, Some(Now { step: "Writing".into(), percent: Some(50), detail: String::new() }));
+    assert_eq!(k.now, Some(Now { step: "Writing".into(), percent: Some(50.0), detail: String::new() }));
     assert_eq!(Doing::Store.first(), "Getting ready");
 }

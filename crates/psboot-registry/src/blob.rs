@@ -67,7 +67,7 @@ impl<'a> BlobReader<'a> {
     }
 
     fn report(&mut self) {
-        if let Some(total) = self.show.filter(|_| self.shown.elapsed() >= Duration::from_millis(500)) {
+        if let Some(total) = self.show.filter(|_| self.shown.elapsed() >= Duration::from_millis(250)) {
             self.shown = Instant::now();
             crate::progress(self.before + self.pos, total, self.rate());
         }
