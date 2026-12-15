@@ -17,6 +17,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const SUMS: &str = "SHA256SUMS";
 /// The most the list may be, in bytes and in files; the most a file may be, and all that is downloaded.
@@ -329,7 +330,9 @@ fn put(top: &Path, path: &str, data: &[u8]) -> Result<(), (bool, io::Error)> {
 
 /// The ESP `dev` mounted on a directory of psboot-install's own, read-only or not, for f.
 pub(crate) fn mounted<T>(dev: &str, ro: bool, f: impl FnOnce(&Path) -> Res<T>) -> Res<T> {
-    let at = Path::new("/run").join(format!("psboot-install.esp.{}", std::process::id()));
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let at = Path::new("/run").join(format!("psboot-install.esp.{}.{n}", std::process::id()));
     fs::create_dir_all("/run").and_then(|_| fs::create_dir(&at)).map_err(|e| format!("{}: {e}", at.display()))?;
     let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
     let (cdev, cat) = (c(Path::new(dev))?, c(&at)?);
@@ -347,8 +350,14 @@ pub(crate) fn mounted<T>(dev: &str, ro: bool, f: impl FnOnce(&Path) -> Res<T>) -
         true => f(&at),
         false => Err(format!("{dev} has no EFI/ directory: not an ESP")),
     };
+    // EBUSY: a child another thread forked holds a file of it until it execs; what f wrote is synced.
     let u = match unsafe { libc::umount(cat.as_ptr()) } {
         0 => Ok(()),
+        _ if io::Error::last_os_error().raw_os_error() == Some(libc::EBUSY)
+            && unsafe { libc::umount2(cat.as_ptr(), libc::MNT_DETACH) } == 0 =>
+        {
+            Ok(())
+        }
         _ => Err(format!("unmounting {dev}: {}", io::Error::last_os_error())),
     };
     let _ = fs::remove_dir(&at);
