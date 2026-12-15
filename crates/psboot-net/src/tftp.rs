@@ -1,5 +1,5 @@
 //! TFTP (RFC 1350) reads, with the block size and transfer size options (RFC 2348, 2349): PXE's boot files.
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -84,7 +84,9 @@ fn get(url: &str, out: &mut dyn Write, max: u64, wait: Duration) -> io::Result<u
         s.set_read_timeout(Some(resend.min(end) - now))?;
         let (n, from) = match s.recv_from(&mut buf) {
             Ok(r) => r,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
+                continue;
+            }
             Err(e) => return Err(e),
         };
         // Anyone else's packets change nothing, not even when to send again.
@@ -215,6 +217,32 @@ mod tests {
         assert!(get(&url(serve(DATA, Some(8))), &mut vec![], 15, wait).is_err());
         let e = get(&url(serve(DATA, Some(4))), &mut vec![], 100, wait).unwrap_err();
         assert_eq!(e.to_string(), "TFTP: a block size of 4");
+    }
+
+    /// A signal while it waits, to a handler of anything else in the process, is no error: with a read timeout
+    /// the kernel does not restart the wait.
+    #[test]
+    fn a_signal_is_waited_through() {
+        extern "C" fn nothing(_: libc::c_int) {}
+        let l = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let client = thread::spawn(move || {
+            tx.send(unsafe { libc::pthread_self() }).unwrap();
+            get(&format!("tftp://127.0.0.1:{port}/a/b"), &mut vec![], 100, Duration::from_secs(5))
+        });
+        let t = rx.recv().unwrap();
+        let (_, from) = l.recv_from(&mut [0u8; 1500]).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = nothing as *const () as usize;
+            assert_eq!(libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut()), 0);
+            assert_eq!(libc::pthread_kill(t, libc::SIGUSR1), 0);
+        }
+        thread::sleep(Duration::from_millis(100));
+        l.send_to(b"\0\x03\0\x01xy", from).unwrap();
+        assert_eq!(client.join().unwrap().unwrap(), 2);
     }
 
     #[test]

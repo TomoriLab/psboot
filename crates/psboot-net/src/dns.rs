@@ -57,7 +57,13 @@ fn ask(ns: Ipv4Addr, host: &str) -> io::Result<Option<Ipv4Addr>> {
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     s.send(&query(id, host))?;
     let mut b = [0u8; 1500];
-    Ok(s.recv(&mut b).ok().and_then(|n| answer(&b[..n], id)))
+    let n = loop {
+        match s.recv(&mut b) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            r => break r.ok(),
+        }
+    };
+    Ok(n.and_then(|n| answer(&b[..n], id)))
 }
 
 pub fn resolve(host: &str) -> io::Result<Ipv4Addr> {
