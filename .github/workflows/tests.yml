@@ -57,6 +57,15 @@ jobs:
           cargo check -q --locked -p psboot-test --features live
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+      - name: The oldest Rust, rust-version (EL9 and EL10 build with it)
+        run: |
+          v=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install --profile minimal -c rust-src "$v"
+          cargo +"$v" check -q --locked --workspace --all-targets
+          RUSTC_BOOTSTRAP=1 cargo +"$v" check -q --locked --manifest-path stub/Cargo.toml --target x86_64-unknown-uefi \
+            -Z build-std=core,alloc
+        env:
+          CARGO_TARGET_DIR: target/msrv
 
   # psboot for x86_64 PCs and boards, on its kernel: the release's files, and what the qemu runs need.
   build:

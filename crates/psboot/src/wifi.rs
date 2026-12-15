@@ -182,19 +182,20 @@ fn connected(status: &str) -> Option<Vec<u8>> {
 /// An SSID as wpa_supplicant prints it: \\, \", \e, \n, \r, \t and \xNN escaped.
 fn unescape(s: &str) -> Vec<u8> {
     let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+    let hex = |i: usize| s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
     while i < b.len() {
         if b[i] == b'\\' && i + 1 < b.len() {
             i += 1;
-            match b[i] {
-                b'x' if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) => {
+            match (b[i], hex(i)) {
+                (b'x', Some(v)) => {
                     out.push(v);
                     i += 2;
                 }
-                b'e' => out.push(0x1b),
-                b'n' => out.push(b'\n'),
-                b'r' => out.push(b'\r'),
-                b't' => out.push(b'\t'),
-                c => out.push(c),
+                (b'e', _) => out.push(0x1b),
+                (b'n', _) => out.push(b'\n'),
+                (b'r', _) => out.push(b'\r'),
+                (b't', _) => out.push(b'\t'),
+                (c, _) => out.push(c),
             }
         } else {
             out.push(b[i]);

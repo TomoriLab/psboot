@@ -302,8 +302,9 @@ pub unsafe extern "C" fn idmap(pt: *mut u64, low_gib: u64, x: u64, y: u64) -> u6
     if cr4 & 1 << 12 != 0 { pml5 as u64 } else { pml4 as u64 }
 }
 
+#[allow(unused_unsafe)] // __cpuid is safe in newer Rust, unsafe down to 1.92
 fn gib_pages() -> bool {
-    __cpuid(0x8000_0001).edx & 1 << 26 != 0
+    unsafe { __cpuid(0x8000_0001) }.edx & 1 << 26 != 0
 }
 
 /// Uncached, for MMIO.
