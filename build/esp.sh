@@ -23,5 +23,7 @@ for p in "$out/psboot-$arch"-*.psb; do
     esac
 done
 [ -z "$shim" ] || cp "$shim" "$t/psboot/uboot-shim"
+# zip keeps each file's time: a package build's, not now.
+[ -z "${SOURCE_DATE_EPOCH:-}" ] || find "$t" -exec touch -d "@$SOURCE_DATE_EPOCH" {} +
 rm -f "$out/psboot-$arch.zip"
 (cd "$t" && find EFI psboot -type f | LC_ALL=C sort | zip -q -X "$out/psboot-$arch.zip" -@)

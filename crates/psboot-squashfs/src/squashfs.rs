@@ -797,7 +797,9 @@ mod tests {
         has("lrwxrwxrwx 1000/1000 14 2023-11-14 22:13 squashfs-root/etc/link -> ../usr/bin/big");
         has("prw------- 1000/1000 0 2023-11-14 22:13 squashfs-root/etc/fifo");
         let x = dir.join("x");
-        let r = Command::new("unsquashfs").args(["-no-xattrs", "-d"]).arg(&x).arg(&img).output().unwrap();
+        // The device node is checked in the listing: extracting it needs CAP_MKNOD (a package build has none).
+        let mut r = Command::new("unsquashfs");
+        let r = r.args(["-no-xattrs", "-excludes", "-d"]).arg(&x).arg(&img).arg("etc/null").output().unwrap();
         assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
         assert_eq!(std::fs::read(x.join("usr/bin/big")).unwrap(), big);
         assert_eq!(std::fs::read(x.join("usr/bin/big2")).unwrap(), big);

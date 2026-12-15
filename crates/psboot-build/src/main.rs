@@ -178,6 +178,12 @@ fn copy(from: &Path, to: &Path) -> Result {
     fs::copy(from, to).map(|_| ()).map_err(|e| format!("{}: {e}", to.display()))
 }
 
+/// depmod, also where PATH lacks /usr/sbin (a user's shell on Debian).
+fn depmod() -> Command {
+    let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("depmod").exists()));
+    Command::new(if found { "depmod" } else { "/usr/sbin/depmod" })
+}
+
 fn run(c: &mut Command) -> Result {
     let s = c.status().map_err(|e| format!("{c:?}: {e}"))?;
     if s.success() { Ok(()) } else { Err(format!("{c:?}: {s}")) }
@@ -253,7 +259,7 @@ fn build(psboot: &str, tree: &str, out: &str, cmdline: &str) -> Result {
                 return Err(format!("{}: no such kernel", kdir.display()));
             }
             if !kdir.join("modules.dep").exists() {
-                run(Command::new("depmod").arg("-b").arg(r.parent().unwrap().parent().unwrap()).arg(&kver))?;
+                run(depmod().arg("-b").arg(r.parent().unwrap().parent().unwrap()).arg(&kver))?;
             }
             Some((kdir, kver))
         }
@@ -450,7 +456,7 @@ fn stage<'a>(
             add(&format!("lib/modules/{kver}/{f}"), None, mode_of(&kdir.join(f)), &b)?;
         }
     }
-    run(Command::new("depmod").arg("-b").arg(w).arg(kver))?;
+    run(depmod().arg("-b").arg(w).arg(kver))?;
     for e in fs::read_dir(w.join("lib/modules").join(kver)).map_err(|e| e.to_string())?.flatten() {
         if e.file_name().to_string_lossy().starts_with("modules.") {
             files.insert(e.path(), (None, 0o644));

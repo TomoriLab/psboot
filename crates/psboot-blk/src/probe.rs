@@ -204,6 +204,8 @@ mod tests {
             let mut c = Command::new(mkfs[0]);
             c.args(&mkfs[1..]).arg(&f).args(size).stderr(std::process::Stdio::null());
             if kind == "iso9660" {
+                // xorriso takes SOURCE_DATE_EPOCH (a package build's) over -volume_date uuid.
+                c.env_remove("SOURCE_DATE_EPOCH");
                 c.args(["-map", env!("CARGO_MANIFEST_DIR"), "/"]);
             }
             assert!(c.stdout(std::process::Stdio::null()).status().unwrap().success(), "{kind}");

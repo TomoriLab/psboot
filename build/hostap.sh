@@ -5,6 +5,7 @@
 # (Debian and Ubuntu: libnl-3-dev libnl-genl-3-dev libssl-dev, and libzstd-dev
 # zlib1g-dev where OpenSSL compresses).
 # Usage: build/hostap.sh <out> [<source tarball with hostapd/ and wpa_supplicant/>]
+#   PSBOOT_SOURCES=<dir: build/sources.sh's downloads, no network>, PSBOOT_JOBS=<make jobs, default nproc>
 set -euo pipefail
 
 V=2.12
@@ -20,7 +21,11 @@ if [ -n "${2:-}" ]; then
     tar -xf "$2" -C "$W/src" --strip-components=1
 else
     for p in wpa_supplicant hostapd; do
-        curl -sSfL "https://w1.fi/releases/$p-$V.tar.gz" -o "$W/$p.tar.gz"
+        if [ -n "${PSBOOT_SOURCES:-}" ]; then
+            cp "$PSBOOT_SOURCES/$p-$V.tar.gz" "$W/$p.tar.gz"
+        else
+            curl -sSfL "https://w1.fi/releases/$p-$V.tar.gz" -o "$W/$p.tar.gz"
+        fi
         sha256sum -c --quiet <<<"${SHA256[$p]}  $W/$p.tar.gz"
         tar -xzf "$W/$p.tar.gz" -C "$W/src" --strip-components=1
     done
@@ -34,7 +39,7 @@ printf '#!/bin/sh\ncase " $* " in *" -c "*) exec cc "$@" ;; esac\nexec cc "$@" %
 chmod +x "$W/cc"
 for p in wpa_supplicant hostapd; do
     # glibc warns of getaddrinfo and dlopen in a static binary; neither is used.
-    LDFLAGS=-static make -s -C "$W/src/$p" -j"$(nproc)" CC="$W/cc" "$p" > "$W/$p.log" 2>&1 ||
+    LDFLAGS=-static make -s -C "$W/src/$p" -j"${PSBOOT_JOBS:-$(nproc)}" CC="$W/cc" "$p" > "$W/$p.log" 2>&1 ||
         { tail -30 "$W/$p.log"; exit 1; }
     strip -o "$OUT/$p" "$W/src/$p/$p"
 done

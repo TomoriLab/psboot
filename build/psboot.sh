@@ -36,13 +36,22 @@ sh build/rust.sh "$arch"
 if [ ! -e "$hostap/wpa_supplicant" ] || [ ! -e "$hostap/hostapd" ]; then
     bash build/hostap.sh "$hostap"
 fi
-rustup target add "$arch-unknown-uefi" "$arch-pc-windows-msvc"
-cargo build -q --locked --release --manifest-path stub/Cargo.toml --target "$arch-unknown-uefi"
-cargo build -q --locked --release --manifest-path winpe/Cargo.toml --target "$arch-pc-windows-msvc"
+# A target's std: rustup's, else (a distribution's Rust without it) core and alloc built from rust-src.
+std() {
+    ! command -v rustup > /dev/null || rustup target add "$1" >&2
+    ls "$(rustc --print target-libdir --target "$1")"/libcore-*.rlib > /dev/null 2>&1 ||
+        echo "-Z build-std=core,alloc"
+}
+RUSTC_BOOTSTRAP=1 cargo build -q --locked --release --manifest-path stub/Cargo.toml --target "$arch-unknown-uefi" \
+    $(std "$arch-unknown-uefi")
+# A Rust without rust-lld (Fedora's) links it with lld's lld-link.
+w=$arch-pc-windows-msvc lld=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld
+[ -e "$lld" ] || export "CARGO_TARGET_$(echo "$w" | tr a-z- A-Z_)_LINKER=lld-link"
+RUSTC_BOOTSTRAP=1 cargo build -q --locked --release --manifest-path winpe/Cargo.toml --target "$w" $(std "$w")
 unset UBOOT_SHIM
 if [ -n "$shim" ]; then
-    [ "$arch" != x86_64 ] || rustup target add x86_64-unknown-none
-    sh uefi/build.sh "$shim" "$arch"
+    [ "$arch" != x86_64 ] || std x86_64-unknown-none > /dev/null
+    PSBOOT_BUILD=$(realpath "$r/psboot-build") sh uefi/build.sh "$shim" "$arch"
     # arm64's is U-Boot itself, for the ESP alone.
     [ "$arch" != x86_64 ] || export UBOOT_SHIM="$shim"
 fi

@@ -5,6 +5,8 @@
 #   In place of psboot's U-Boot: UBOOT_REPO=<git URL>, UBOOT_REV=<commit>, UBOOT_PATCH=<file, or empty for none>,
 #   UBOOT_DEFCONFIG=<name: the tree's configs/<name>_defconfig>, UBOOT_CONFIG=<file: lines added to it, in a copy>,
 #   UBOOT_TARGET=<make target, the file the shim or (aarch64) <out> is> (default u-boot.bin)
+#   PSBOOT_SOURCES=<dir: build/sources.sh's downloads, no network>, PSBOOT_JOBS=<make jobs, default nproc>,
+#   PSBOOT_BUILD=<psboot-build, else cargo runs this checkout's>
 set -eu
 out=$(realpath "$1")
 cfg=psboot cross= bin=${UBOOT_TARGET:-u-boot.bin}
@@ -32,10 +34,14 @@ add() {
 }
 [ -n "${UBOOT:-}" ] || [ ! -f "${KEPT:-}/$bin" ] || UBOOT=$KEPT
 if [ -z "${UBOOT:-}" ]; then
-    UBOOT=$work/u-boot
+    UBOOT=$work/u-boot rev=${UBOOT_REV:-$(cat "$here/u-boot.rev")}
     git init -q "$UBOOT"
-    git -C "$UBOOT" fetch -q --depth 1 "${UBOOT_REPO:-https://github.com/u-boot/u-boot}" "${UBOOT_REV:-$(cat "$here/u-boot.rev")}"
-    git -C "$UBOOT" checkout -q FETCH_HEAD
+    if [ -n "${PSBOOT_SOURCES:-}" ]; then
+        tar -xzf "$PSBOOT_SOURCES/u-boot-$rev.tar.gz" -C "$UBOOT" --strip-components=1
+    else
+        git -C "$UBOOT" fetch -q --depth 1 "${UBOOT_REPO:-https://github.com/u-boot/u-boot}" "$rev"
+        git -C "$UBOOT" checkout -q FETCH_HEAD
+    fi
     patch=${UBOOT_PATCH-$here/u-boot.patch}
     [ -z "${UBOOT_PATCH:-}" ] || patch=$(realpath "$UBOOT_PATCH")
     [ -z "$patch" ] || git -C "$UBOOT" apply "$patch"
@@ -49,7 +55,7 @@ if [ -z "${UBOOT:-}" ]; then
     [ ! -f "${SHIM:-}/u-boot.config" ] || add "$SHIM/u-boot.config"
     [ -z "${UBOOT_CONFIG:-}" ] || add "$UBOOT_CONFIG"
     make -s -C "$UBOOT" ${cross:+CROSS_COMPILE=$cross} "${cfg}_defconfig"
-    make -s -C "$UBOOT" ${cross:+CROSS_COMPILE=$cross} -j"$(nproc)" "$bin"
+    make -s -C "$UBOOT" ${cross:+CROSS_COMPILE=$cross} -j"${PSBOOT_JOBS:-$(nproc)}" "$bin"
     [ -z "${KEPT:-}" ] || { mkdir -p "$KEPT" && cp "$UBOOT/$bin" "$KEPT/"; }
 fi
 if [ "$cfg" != psboot ]; then
@@ -81,5 +87,9 @@ objcopy -O binary -j .text setup.elf setup.bin
 end=$((0x$(nm shim.elf | awk '$3=="_end"{print $1}')))
 # Loaded at 0x100000 (BIOS loaders) or 0x200000 (kexec): stay below RESV.
 [ $((0x200000 + end)) -le $((0x800000)) ] || { echo "shim too big: overlaps RESV" >&2; exit 1; }
-cargo run -q --locked --manifest-path "$here/../Cargo.toml" --target-dir "$work/target" -p psboot-build -- \
-    uboot-shim setup.bin shim.bin "$end" "$out"
+if [ -n "${PSBOOT_BUILD:-}" ]; then
+    "$PSBOOT_BUILD" uboot-shim setup.bin shim.bin "$end" "$out"
+else
+    cargo run -q --locked --manifest-path "$here/../Cargo.toml" --target-dir "$work/target" -p psboot-build -- \
+        uboot-shim setup.bin shim.bin "$end" "$out"
+fi

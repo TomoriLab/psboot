@@ -18,6 +18,7 @@ const REMOVABLE: &str = "EFI/BOOT/BOOTX64.EFI";
 const REMOVABLE: &str = "EFI/BOOT/BOOTAA64.EFI";
 const OWN: &str = "EFI/psboot/psboot.efi";
 const LABEL: &str = "psboot";
+const SYSTEM_EFI: &str = "/usr/lib/psboot/psboot.efi";
 
 fn usage() -> &'static str {
     "usage: psbootctl [status]               psboot on the ESP, and what booted
@@ -40,7 +41,7 @@ fn usage() -> &'static str {
   --no-variables     no boot entry
   --graceful         (update) nothing to do without an ESP or psboot on it
   --plugins <dir>    its *.psb in psboot/plugins too
-<psboot.efi> is the file psbootctl came from when it is left out (sh psboot.efi <command>)."
+<psboot.efi> left out: the file psbootctl came from (sh psboot.efi <command>), else /usr/lib/psboot/psboot.efi."
 }
 
 #[derive(Default)]
@@ -129,9 +130,10 @@ fn read(p: &Path) -> Result<Vec<u8>> {
     fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// The psboot.efi to install: `given`, else the one psbootctl came from.
+/// The psboot.efi to install: `given`, else the one psbootctl came from, else the system's (an image's or a package's).
 fn source(given: Option<&str>) -> Result<(PathBuf, Vec<u8>)> {
     let p = given.map(PathBuf::from).or_else(|| std::env::var_os("PSBOOT_EFI").map(PathBuf::from));
+    let p = p.or_else(|| Some(PathBuf::from(SYSTEM_EFI)).filter(|p| p.exists()));
     let p = p.ok_or("which psboot.efi? (psbootctl install <psboot.efi>, or sh psboot.efi install)")?;
     let b = read(&p)?;
     if loader_of(&b) != Some("psboot") || uki::info_at(&mut Cursor::new(&b), 0).is_err() {
@@ -147,11 +149,15 @@ fn put(p: &Path, data: &[u8]) -> Result {
     config::replace(p, data).map_err(at)
 }
 
-/// psbootctl from `efi`, in place of this one when that differs.
+/// psbootctl from `efi`, in place of this one when that differs; not one of the system's, which its image or package
+/// manager owns.
 fn refresh_self(efi: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
-    let Ok(Some(gz)) = uki::section(&mut Cursor::new(efi), 0, uki::CTL, 64 << 20) else { return };
     let Ok(me) = std::env::current_exe() else { return };
+    if me.starts_with("/usr") && !me.starts_with("/usr/local") {
+        return;
+    }
+    let Ok(Some(gz)) = uki::section(&mut Cursor::new(efi), 0, uki::CTL, 64 << 20) else { return };
     let (z, tmp) = (me.with_file_name(".psbootctl.gz"), me.with_file_name(".psbootctl.new"));
     let r = fs::write(&z, &gz).and_then(|()| gunzip(&z, &tmp));
     let _ = fs::remove_file(&z);
