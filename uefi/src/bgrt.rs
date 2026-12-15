@@ -1,7 +1,7 @@
 //! psboot's BGRT where the firmware has none: the word psboot ([`logo::WORD`]), so Linux (/sys/firmware/acpi/bgrt)
 //! and Plymouth's bgrt theme show it in the OS after psboot, at the size and place it has on the screen the OS sets.
 //! Its OEM ID is psboot. psboot-ui knows it by its picture (Linux shows no OEM ID where ACPI's interpreter does not
-//! start) and draws psboot's logo in its place. The firmware's ACPI tables stay as they are: a copy of their XSDT
+//! start) and draws psboot's logo instead. The firmware's ACPI tables stay as they are: a copy of their XSDT
 //! lists the BGRT too, and a new RSDP points at it, which uboot-shim gives U-Boot from boot_params. Everything sits in
 //! SIZE bytes of RAM from the RSDP on, which the platform hands on as ACPI (Platform.acpi), so it outlives U-Boot,
 //! psboot and kexec.
@@ -53,7 +53,7 @@ unsafe fn take(bp: u64) -> u64 {
 
 /// The BGRT with the word for a w x h screen, unless the firmware has one. Returns the new RSDP (SIZE bytes), or 0.
 pub unsafe fn add(bp: u64, w: u64, h: u64) -> u64 {
-    let Some(p) = logo::place(logo::WORD, w, h) else { return 0 };
+    let Some(p) = logo::place_at(logo::WORD, w, h, logo::BGRT) else { return 0 };
     let (x, y, w, h) = (p.x, p.y, p.w, p.h);
     let old = match rd::<u64>(bp + bp::ACPI_RSDP_ADDR) {
         0 => (0xe0000..0x100000).step_by(16).find(|&a| rd::<[u8; 8]>(a) == *b"RSD PTR ").unwrap_or(0),

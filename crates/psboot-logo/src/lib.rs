@@ -1,8 +1,8 @@
 //! psboot's pictures for the screen before it, which uboot-shim draws and psboot-ui draws again: an 8-bit BMP (RLE
-//! or not, bottom-up) its size on a 4K screen, every s-th pixel of it below 4K, its middle at 38.2% from the top as
-//! Windows asks of a BGRT and Plymouth's bgrt theme puts it (its spinner is at 70%). [`LOGO`], psboot's logo, about
-//! a quarter of the screen's height; [`WORD`], the word psboot, 27% of its width, the picture of the BGRT that
-//! uboot-shim makes where the firmware has none (its bgrt.rs), for the OS after psboot.
+//! or not, bottom-up) its size on a 4K screen, every s-th pixel of it below 4K. [`LOGO`], psboot's logo, about a
+//! quarter of the screen's height, in its middle; [`WORD`], the word psboot, 27% of its width, the picture of the
+//! BGRT that uboot-shim makes where the firmware has none (its bgrt.rs), for the OS after psboot, its middle at 38.2%
+//! from the top ([`BGRT`]).
 //!
 //! logo.bmp is web/logo.svg: `rsvg-convert -h 739 -b black web/logo.svg | convert - -trim +repage -dither None
 //! -colors 128 -compress RLE BMP3:logo.bmp`. bgrt.svg is psboot as psboot.dev's title draws it, Terminus Bold
@@ -39,11 +39,21 @@ pub fn every(b: &'static [u8], s: u64) -> Option<Place> {
     Some(Place { x: 0, y: 0, w: lw.div_ceil(s), h: lh.div_ceil(s), s, b })
 }
 
-/// The place of b ([`LOGO`] or [`WORD`]) on a w x h screen; none when it does not fit even at an eighth.
+/// Where a BGRT's picture has its middle, in thousandths of the height from the top: where Windows asks for it and
+/// Plymouth's bgrt theme puts one whose offsets do not centre it (its spinner is at 70%).
+pub const BGRT: u64 = 382;
+
+/// The place of b ([`LOGO`] or [`WORD`]) in the middle of a w x h screen; none when it does not fit even at an
+/// eighth.
 pub fn place(b: &'static [u8], w: u64, h: u64) -> Option<Place> {
+    place_at(b, w, h, 500)
+}
+
+/// [`place`], its middle `at` thousandths of the height from the top.
+pub fn place_at(b: &'static [u8], w: u64, h: u64, at: u64) -> Option<Place> {
     let near = (2 * 2160 / h.max(1)).div_ceil(2).max(1);
     let p = (near..9).filter_map(|s| every(b, s)).find(|p| p.w * 5 <= w * 2 && p.h * 5 <= h * 2)?;
-    Some(Place { x: (w - p.w) / 2, y: h * 382 / 1000 - p.h / 2, ..p })
+    Some(Place { x: (w - p.w) / 2, y: (h * at / 1000).saturating_sub(p.h / 2), ..p })
 }
 
 /// The picture's pixels at p's size: column and row from its top left, and 0x00RRGGBB. What the BMP skips is not
@@ -118,8 +128,12 @@ mod tests {
             assert_eq!((big.s, small.s), (1, 2));
             assert_eq!((big.w, big.h), (le(b, 18, 4), le(b, 22, 4)));
             assert_eq!((small.w, small.h), (big.w.div_ceil(2), big.h.div_ceil(2)));
+            assert_eq!((big.x, big.y), ((3840 - big.w) / 2, (2160 - big.h) / 2));
+            assert_eq!(small.y, 540 - small.h / 2);
             // Where Plymouth's two-step puts a BGRT image whose offsets do not centre it.
-            assert_eq!((big.x, big.y), ((3840 - big.w) / 2, 2160 * 382 / 1000 - big.h / 2));
+            let bgrt = place_at(b, 3840, 2160, BGRT).unwrap();
+            assert_eq!((bgrt.x, bgrt.y), (big.x, 2160 * 382 / 1000 - big.h / 2));
+            assert_eq!(place_at(b, 3840, 2160, 500), Some(big));
             assert_eq!(place(b, 1280, 720).unwrap().s, 3);
             assert_eq!(place(b, 2560, 1440).unwrap().s, 2);
             assert_eq!(place(b, 10, 10), None);
