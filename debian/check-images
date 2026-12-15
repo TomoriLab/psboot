@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+"""Validate the complete PSBoot release in a build tree or an installed package."""
+
+import gzip
+import hashlib
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tarfile
+import zipfile
+
+root = Path(sys.argv[1])
+arch = sys.argv[2]
+cpu, machine, pe_machine, fallback, extra = {
+    "amd64": ("x86_64", 62, 0x8664, "BOOTX64.EFI", "uefi"),
+    "arm64": ("aarch64", 183, 0xaa64, "BOOTAA64.EFI", "apple"),
+}[arch]
+prefix = "psboot-" + cpu
+internal = {"bt", "keymap", "net", "pad", "wifi"}
+external = {"bootc", "files", "https", "windows", extra}
+plugins = {f"{prefix}-{name}.psb" for name in internal | external}
+tools = {"psboot", f"psbootctl-{cpu}", f"psboot-build-{cpu}", f"psboot-live-{cpu}", f"psboot-install-{cpu}"}
+required = tools | plugins | {prefix + suffix for suffix in
+                               (".efi", ".linux", ".initrd", "-minimal.efi", "-minimal.initrd", ".zip", ".config")}
+required.update({"uboot-shim", "psboot-rootfs.tar", f"psboot-stub-{cpu}.efi", f"psboot-https-{cpu}.so"})
+
+
+def check(condition, message):
+    if not condition:
+        raise SystemExit("debian/check-images: " + message)
+
+
+def elf(data, name, static=True):
+    check(data[:6] == b"\x7fELF\x02\x01" and struct.unpack_from("<H", data, 18)[0] == machine,
+          f"{name} has the wrong ELF architecture")
+    offset = struct.unpack_from("<Q", data, 32)[0]
+    size, count = struct.unpack_from("<HH", data, 54)
+    check(count and size >= 56, f"{name} has no program headers")
+    for index in range(count):
+        header = offset + index * size
+        kind = struct.unpack_from("<I", data, header)[0]
+        check(kind != 3, f"{name} has an ELF interpreter")
+        if kind == 2:
+            pos = struct.unpack_from("<Q", data, header + 8)[0]
+            length = struct.unpack_from("<Q", data, header + 32)[0]
+            for tag, _ in struct.iter_unpack("<QQ", data[pos:pos + length]):
+                check(tag != 1, f"{name} needs an external library")
+    if not static:
+        check(struct.unpack_from("<H", data, 16)[0] == 3, f"{name} is not a plugin")
+
+
+def pe(data, name, subsystem=10):
+    offset = struct.unpack_from("<I", data, 60)[0]
+    signature, code, count = struct.unpack_from("<4sHH", data, offset)
+    check(signature == b"PE\0\0" and code == pe_machine, f"wrong PE architecture for {name}")
+    check(struct.unpack_from("<H", data, offset + 24 + 68)[0] == subsystem, f"wrong subsystem for {name}")
+    table = offset + 24 + struct.unpack_from("<H", data, offset + 20)[0]
+    sections = {}
+    for i in range(count):
+        key, length, _, raw, pos = struct.unpack_from("<8sIIII", data, table + i * 40)
+        check(pos + raw <= len(data), f"truncated PE section in {name}")
+        sections[key.rstrip(b"\0")] = data[pos:pos + min(raw, length)]
+    return sections
+
+
+def unzstd(data):
+    return subprocess.run(["zstd", "-qdc"], input=data, stdout=subprocess.PIPE, check=True).stdout
+
+
+def archive(file):
+    # Read newc in memory. Never create device nodes or follow archive links.
+    data = unzstd(file.read_bytes())
+    entries = {}
+    pos = 0
+    while True:
+        check(data[pos:pos+6] == b"070701", f"invalid newc header in {file}")
+        fields = [int(data[pos+i:pos+i+8], 16) for i in range(6, 110, 8)]
+        length, namesize = fields[6], fields[11]
+        pos += 110
+        key = data[pos:pos + namesize - 1].decode()
+        if key == "TRAILER!!!":
+            return entries
+        check(not key.startswith("/") and ".." not in Path(key).parts and key not in entries,
+              f"unexpected member {key} in {file}")
+        pos = (pos + namesize + 3) & ~3
+        check(pos + length <= len(data), f"truncated {key} in {file}")
+        entries[key] = data[pos:pos+length]
+        pos = (pos + length + 3) & ~3
+
+
+actual = {f.name for f in root.iterdir() if f.is_file() and not f.is_symlink()}
+check(actual == required | {"SHA256SUMS"}, f"release file mismatch: {actual ^ (required | {'SHA256SUMS'})}")
+sums = []
+for name in sorted(required):
+    path = root / name
+    check(path.stat().st_size > 0, f"empty {name}")
+    sums.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}")
+check((root / "SHA256SUMS").read_text().splitlines() == sums, "checksum mismatch")
+check((root / "psboot.efi").resolve() == (root / f"{prefix}.efi").resolve(), "wrong default UKI")
+for name in tools:
+    elf((root / name).read_bytes(), name)
+pe((root / f"psboot-stub-{cpu}.efi").read_bytes(), "stub")
+for variant, expected in [("", internal), ("-minimal", set())]:
+    base = prefix + variant
+    image = (root / f"{base}.efi").read_bytes()
+    check(b"#### LoaderInfo: psboot-stub " in image, f"missing PSBoot stub in {base}")
+    parts = pe(image, base)
+    check(parts[b".cmdline"] == b"quiet loglevel=3", f"wrong command line in {base}")
+    check(parts[b".psbver"] and gzip.decompress(parts[b".psbctl"]) == (root / f"psbootctl-{cpu}").read_bytes(),
+          f"missing version or wrong embedded manager in {base}")
+    kernel = parts[b".linux"]
+    if arch == "arm64" and kernel[4:8] == b"zimg":
+        start, length = struct.unpack_from("<II", kernel, 8)
+        kernel = unzstd(kernel[start:start + length])
+    check(kernel == (root / f"{prefix}.linux").read_bytes(), f"kernel mismatch in {base}")
+    initrd = root / f"{base}.initrd"
+    check(parts[b".initrd"] == initrd.read_bytes(), f"initrd mismatch in {base}")
+    files = archive(initrd)
+    check(files["init"] and files["bin/psboot"] == (root / "psboot").read_bytes(), f"wrong init in {base}")
+    elf(files["bin/busybox"], "BusyBox")
+    features = {p.split("/")[-1] for p in files if p.startswith("etc/psboot/features/")}
+    check(features == expected, f"wrong sets in {base}: {features}")
+    check(any(p.endswith(".ko") for p in files), f"missing drivers in {base}")
+    if not variant:
+        elf(files["usr/sbin/wpa_supplicant"], "wpa_supplicant")
+
+for name in sorted(internal | external):
+    files = archive(root / f"{prefix}-{name}.psb")
+    check(f"etc/psboot/features/{name}" in files, f"missing feature marker in {name}")
+    if name in {"bootc", "files", "https", "windows", "apple"}:
+        library = files[f"usr/lib/psboot/plugins/{name}.so"]
+        elf(library, name, static=False)
+        if name == "https":
+            check(library == (root / f"psboot-https-{cpu}.so").read_bytes(), "HTTPS plugin mismatch")
+    if name == "bootc":
+        check(files["usr/lib/psboot/live"] == (root / f"psboot-live-{cpu}").read_bytes(), "live init mismatch")
+    if name == "windows":
+        pe(files["usr/lib/psboot/winpe.exe"], "WinPE", subsystem=2)
+    if name == "uefi":
+        check(files["usr/lib/psboot/uboot-shim"] == (root / "uboot-shim").read_bytes(), "shim mismatch")
+
+links = {f"{prefix}-{name}.psb" for name in external}
+check({f.name for f in (root / "plugins").iterdir()} == links, "wrong external plugins")
+for name in links:
+    check((root / "plugins" / name).resolve() == (root / name).resolve(), f"broken plugin link {name}")
+esp = {f"EFI/BOOT/{fallback}": prefix + ".efi", "psboot/uboot-shim": "uboot-shim"}
+esp.update({"psboot/plugins/" + name: name for name in links})
+with zipfile.ZipFile(root / f"{prefix}.zip") as package:
+    check(sorted(package.namelist()) == sorted(esp), "wrong ESP archive members")
+    for key, name in esp.items():
+        check(package.read(key) == (root / name).read_bytes(), f"ESP archive mismatch in {name}")
+with tarfile.open(root / "psboot-rootfs.tar") as package:
+    for name in ("bless", "health", "update"):
+        path = f"usr/lib/systemd/system/psboot-{name}.service"
+        check(package.extractfile(path).read() == (Path("crates/psbootctl/rootfs") / path).read_bytes(),
+              f"unit mismatch in {path}")
+print(f"Verified {arch} release: {len(required)} files, both UKIs, {len(plugins)} plugins and ESP archive")

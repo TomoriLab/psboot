@@ -1,0 +1,15 @@
+Description: Use the packaged miniz_oxide for the SquashFS reader
+ The no_std inflater uses the with-alloc feature. The same reader is
+ used by the bootc plugin and the installer.
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+--- a/crates/psboot-squashfs/Cargo.toml
++++ b/crates/psboot-squashfs/Cargo.toml
+@@ -13,5 +13,5 @@
+ std = ["ruzstd/std"]
+
+ [dependencies]
+-miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
++miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+ ruzstd = { version = "0.9.1", default-features = false }

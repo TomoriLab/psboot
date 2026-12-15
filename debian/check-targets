@@ -1,0 +1,83 @@
+#!/usr/bin/python3
+"""Catch release target drift before the expensive kernel and firmware builds."""
+
+from pathlib import Path
+import re
+import tomllib
+
+from debian.deb822 import Deb822
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"debian/check-targets: {message}")
+
+
+def lines(path):
+    return [line.strip() for line in Path(path).read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+def compare(actual, expected, label):
+    require(sorted(actual) == sorted(expected),
+            f"{label}: got {sorted(actual)}, expected {sorted(expected)}")
+
+
+with open("debian/control", "rb") as control:
+    source, *binaries = Deb822.iter_paragraphs(control)
+package = source["Source"]
+compare([item["Package"] for item in binaries], [package], "binary packages")
+compare(binaries[0]["Architecture"].split(), ["amd64", "arm64"], "architectures")
+commit = re.search(r"^commit=([0-9a-f]{40})$", Path("debian/orig-tar").read_text(), re.MULTILINE)
+require(commit and f"-g{commit[1][:12]}.debian." in Path("debian/rules").read_text(), "stale build ID")
+targets = {}
+for row in lines("debian/targets.list"):
+    fields = row.split()
+    require(len(fields) == 5, f"invalid target: {row}")
+    owner, name, folder, role, arch = fields
+    require(owner == package and name not in targets, f"invalid or duplicate target: {row}")
+    manifest = tomllib.loads(Path(folder, "Cargo.toml").read_text())
+    require(manifest["package"]["name"] == name, f"wrong Cargo name: {row}")
+    entry = "lib.rs" if role in ("plugin", "shim") else "main.rs"
+    require(Path(folder, "src", entry).is_file(), f"missing source for {name}")
+    expected_arch = {"psboot-apple": "arm64", "uboot-shim-pc": "amd64"}.get(name, "any")
+    require(arch == expected_arch, f"wrong architecture: {row}")
+    targets[name] = role
+
+commands = [name for name, role in targets.items() if role == "command"]
+compare(commands, ["psbootctl", "psboot-build"], "commands")
+for name, role in [("psboot", "init"), ("psboot-live", "live"), ("psboot-install", "installer"),
+                   ("psboot-stub", "stub"), ("psboot-winpe", "winpe"), ("uboot-shim-pc", "shim")]:
+    require(targets.get(name) == role, f"missing or incorrect {role} target")
+for suffix in ("install", "manpages", "docs"):
+    compare([p.stem for p in Path("debian").glob(f"*.{suffix}")], [package], suffix)
+units = Path("crates/psbootctl/rootfs/usr/lib/systemd/system")
+compare([p.name for p in units.glob("*.service")],
+        ["psboot-bless.service", "psboot-health.service", "psboot-update.service"], "services")
+compare(lines(f"debian/{package}.install"),
+        [*(f"usr/bin/{name}" for name in commands), "usr/lib/psboot",
+         f"{units}/*.service usr/lib/systemd/system"], "installed files")
+compare(lines(f"debian/{package}.manpages"), [f"debian/man/{name}.1" for name in commands],
+        "installed manuals")
+compare([p.stem for p in Path("debian/man").glob("*.1")], commands, "manuals")
+for name in commands:
+    require(Path(f"debian/man/{name}.1").read_text().strip(), f"empty manual: {name}")
+
+upstream = []
+for path in Path("crates").glob("*/Cargo.toml"):
+    manifest = tomllib.loads(path.read_text())
+    if (path.parent / "src/main.rs").is_file():
+        upstream.append(manifest["package"]["name"])
+    upstream.extend(target["name"] for target in manifest.get("bin", []))
+    upstream.extend(p.stem for p in path.parent.glob("src/bin/*.rs"))
+    upstream.extend(p.parent.name for p in path.parent.glob("src/bin/*/main.rs"))
+compare(upstream, ["psboot-test", "psboot", "psboot-live", "psboot-install", *commands],
+        "upstream binaries")
+compare(re.findall(r"(?:^|\s)-p\s+([\w-]+)", Path("build/rust.sh").read_text()),
+        ["psboot", "psboot-live", *commands], "build/rust.sh")
+plugins = [name for name, role in targets.items() if role == "plugin"]
+compare(["psboot-" + name for name in re.findall(r"libpsboot_(\w+)\.so", Path("build/psboot.sh").read_text())],
+        plugins, "release plugins")
+compare(list(targets), ["psboot", "psboot-live", "psboot-install", "psboot-stub", "psboot-winpe",
+                        "uboot-shim-pc", *commands, *plugins], "release targets")
+print(f"Checked {len(targets)} Cargo targets in {package}")

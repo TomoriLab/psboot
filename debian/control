@@ -1,0 +1,116 @@
+Source: psboot
+Section: admin
+Priority: optional
+Maintainer: Euiseo Cha <escha@zeroday0619.dev>
+Build-Depends:
+ bc,
+ bison,
+ busybox-static,
+ ca-certificates,
+ cargo:native (>= 1.99.1),
+ cpio,
+ debhelper-compat (= 13),
+ device-tree-compiler,
+ dh-rust (>= 0.1.4),
+ dosfstools <!nocheck>,
+ e2fsprogs <!nocheck>,
+ exfatprogs <!nocheck>,
+ fdisk <!nocheck>,
+ file,
+ flex,
+ fonts-inter,
+ fonts-terminus-otb,
+ gdisk <!nocheck>,
+ kmod,
+ libelf-dev:native,
+ libgnutls28-dev:native,
+ libnl-3-dev,
+ libnl-genl-3-dev,
+ libpython3-dev:native,
+ librust-ab-glyph-0.2-dev:native (>= 0.2.32),
+ librust-aes-0.9-dev:native,
+ librust-argon2-0.6+alloc-dev:native,
+ librust-argon2-0.6+parallel-dev:native,
+ librust-base64ct-1+alloc-dev:native,
+ librust-cc-1-dev:native (>= 1.2),
+ librust-drm-0.15-dev:native,
+ librust-fatfs-0.3+alloc-dev:native (>= 0.3.6),
+ librust-fatfs-0.3+std-dev:native (>= 0.3.6),
+ librust-flate2-1+rust-backend-dev:native (>= 1.1.11),
+ librust-libc-0.2-dev:native,
+ librust-miniz-oxide-0.9+with-alloc-dev:native,
+ librust-pbkdf2-0.13-dev:native,
+ librust-png-0.18-dev:native,
+ librust-resvg-0.48-dev:native,
+ librust-rustix-1+alloc-dev:native (>= 1.1),
+ librust-rustix-1+fs-dev:native,
+ librust-rustix-1+net-dev:native,
+ librust-rustix-1+rand-dev:native,
+ librust-rustix-1+system-dev:native,
+ librust-rustix-1+time-dev:native,
+ librust-rustls-0.23+ring-dev:native,
+ librust-rustls-0.23+tls12-dev:native,
+ librust-ruzstd-0.9+std-dev:native (>= 0.9.1),
+ librust-serde-json-1-dev:native,
+ librust-sha1-0.11-dev:native,
+ librust-sha2-0.11-dev:native,
+ librust-tar-0.4-dev:native,
+ librust-uefi-raw-0.17-dev:native,
+ librust-ureq-3+rustls-dev:native,
+ libssl-dev,
+ libssl-dev:native <cross>,
+ libstd-rust-dev (>= 1.99.1),
+ libzstd-dev,
+ linux-source-7.3 (>= 7.3.9),
+ lld:native,
+ ntfs-3g <!nocheck>,
+ openssl,
+ pkgconf:native,
+ python3:native (>= 3.11),
+ python3-debian:native,
+ python3-fonttools:native,
+ python3-libfdt:native,
+ python3-pyelftools,
+ python3-setuptools,
+ rsync,
+ rust-llvm:native,
+ rust-src (>= 1.99.1),
+ rustc:native (>= 1.99.1),
+ squashfs-tools <!nocheck>,
+ swig,
+ unzip,
+ wimtools <!nocheck>,
+ xorriso <!nocheck>,
+ xz-utils,
+ zip,
+ zlib1g-dev,
+ zstd
+Standards-Version: 4.7.4
+Rules-Requires-Root: no
+Homepage: https://github.com/psboot-dev/psboot
+Vcs-Git: https://github.com/TomoriLab/psboot.git -b packaging/debian
+Vcs-Browser: https://github.com/TomoriLab/psboot/tree/packaging/debian
+
+Package: psboot
+Architecture: amd64 arm64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ kmod,
+ xz-utils,
+ zstd
+Recommends: busybox-static, systemd-boot-efi, systemd-ukify
+Suggests: openssl
+Conflicts: psboot-build, psbootctl
+Replaces: psboot-build, psbootctl
+Built-Using: ${cargo:Built-Using}
+Static-Built-Using: ${cargo:Static-Built-Using}
+Description: Linux-based boot loader with unified kernel images and plugins
+ PSBoot discovers boot entries and unified kernel images on local disks
+ and uses kexec to start the selected Linux system. The package provides
+ standard and minimal boot images, an EFI stub, a U-Boot shim, plugins,
+ platform tools, psbootctl and psboot-build.
+ .
+ Installation does not modify the EFI system partition or firmware boot
+ order. The optional systemd services are disabled by default. The images
+ are unsigned.

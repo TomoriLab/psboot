@@ -1,0 +1,81 @@
+.TH PSBOOT-BUILD 1 "December 2026" "PSBoot" "User Commands"
+.SH NAME
+psboot-build \- create PSBoot initramfs images, unified kernel images and plugins
+.SH SYNOPSIS
+.B psboot-build
+.I executable tree output
+.RI [ "kernel arguments" ]
+.br
+.B psboot-build uki
+.I stub output
+.RI [ section:value ...]
+.br
+.B psboot-build sign
+.I key.pem plugin.psb
+.RI [ plugin.psb ...]
+.SH DESCRIPTION
+The first form reads a supplied boot loader executable and a kernel tree.
+It writes a compressed initramfs, plugins, a kernel and a unified kernel
+image (UKI) to the output directory. The tree normally contains
+usr/lib/modules or lib/modules and a kernel image.
+The boot loader executable must run inside the initramfs.
+The packaged static executable is
+.IR /usr/lib/psboot/psboot .
+The default UKI kernel command line is
+.BR "quiet loglevel=3" .
+Pass the kernel arguments as a single fourth argument to replace it.
+.SH COMMANDS
+.TP
+.B uki
+Append sections to an unsigned PE32+ EFI stub.
+Use a value starting with @ to read a section from a file.
+.TP
+.B sign
+Sign plugin archives in place with an RSA private key.
+.TP
+.BI "kernel " "vmlinuz output"
+Extract an uncompressed kernel image.
+.TP
+.BI "bios " "disk shim " "[arguments]"
+Write BIOS boot code to a disk. This modifies the supplied disk directly.
+.TP
+.BI "uboot-shim " "setup.bin shim.bin end output"
+Build a bootable shim from the setup code, shim and end address.
+.SH ENVIRONMENT
+.TP
+.B INITRD_ONLY
+Set to 1 to omit the kernel and UKI. A tree without modules is then allowed.
+.TP
+.B BUSYBOX
+Path to a static BusyBox binary. The default is busybox on PATH.
+.TP
+.B KVER
+Kernel release to use when the tree contains more than one.
+.TP
+.B WITH
+Comma-separated sets to include in the initramfs.
+.TP
+.B PLUGINS
+Comma-separated sets to package as plugins.
+.TP
+.B PSBOOT_LOGO
+Path to a PNG or SVG boot logo for platforms without a firmware logo.
+Include the logo set in WITH to store it in the initramfs.
+.TP
+.B STUB
+Path to an alternate EFI stub. The default UKI build uses ukify.
+.TP
+.B SIGN_KEY, SIGN_CERT
+Private key and certificate for signing. Specify both or neither.
+.SH EXAMPLES
+Build an initramfs from a supplied executable and tree:
+.PP
+.nf
+INITRD_ONLY=1 psboot-build /usr/lib/psboot/psboot ./tree ./out
+.fi
+.SH EXIT STATUS
+Zero indicates success, one indicates a build failure and two indicates
+incorrect usage. Running without arguments prints usage to standard error.
+.SH SEE ALSO
+.BR psbootctl (1),
+.BR ukify (1)

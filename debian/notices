@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+"""Collect source license notices for code and data embedded in the boot images."""
+
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+work = Path("debian/work")
+specs = (work / "rust.substvars").read_text()
+sources = set(re.findall(r"([a-z0-9.+-]+) \(= ([^()]+)\)", specs))
+if not sources:
+    sys.exit("Missing static source packages")
+query = "${binary:Package}\t${source:Package}\t${source:Version}\t${db:Status-Status}\n"
+packages = subprocess.check_output(["dpkg-query", "-W", "-f=" + query], text=True)
+notices = {}
+for line in packages.splitlines():
+    name, source, version, status = line.split("\t")
+    name = name.split(":")[0]
+    if status != "installed" or (source, version) not in sources:
+        continue
+    if name not in ("rustc", "busybox-static", "ca-certificates", "fonts-inter", "fonts-terminus-otb",
+                    "libc6-dev", "libnl-3-dev", "libssl-dev", "libzstd-dev", "zlib1g-dev",
+                    "linux-source-7.3") and not name.startswith("librust-"):
+        continue
+    path = Path("/usr/share/doc") / name / "copyright"
+    if path.is_file():
+        notices.setdefault((source, version), path)
+missing = sources.difference(notices)
+if missing:
+    sys.exit(f"Missing installed notices for {sorted(missing)}")
+
+hostap, uboot = map(Path, sys.argv[1:])
+with (work / "NOTICE").open("wb") as output:
+    for title, path in [("WPA supplicant", hostap / "COPYING.Debian"),
+                        ("U-Boot", uboot / "Licenses/README"),
+                        ("U-Boot exceptions", uboot / "Licenses/Exceptions"),
+                        *((f"{name} {version}", notices[(name, version)]) for name, version in sorted(notices))]:
+        output.write(f"\n{title}\n{'=' * len(title)}\n\n".encode())
+        output.write(path.read_bytes().rstrip() + b"\n")

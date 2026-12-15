@@ -1,0 +1,159 @@
+PSBoot source package
+=====================
+
+This package builds PSBoot for amd64 and arm64 from
+https://github.com/psboot-dev/psboot at
+911b92464af9cd6b2513c4dc4f8bb22e8dbe214c (2026-12-15 12:49:24 KST).
+Upstream publishes a moving nightly tag. The snapshot sorts before the
+prospective 0.1.0 release. The second repack adds the U-Boot and WPA
+source components to the source package. The previous host-only package
+had the suffix +dfsg. Keep the UNRELEASED entry until the first upload.
+
+Source preparation
+------------------
+
+In the packaging/debian checkout with a Debian sid deb-src entry, run
+
+    debian/orig-tar
+    dpkg-parsechangelog -S Version
+    debian/check-targets
+    dpkg-buildpackage -S -us -uc
+
+The only networked preparation is debian/orig-tar. To use an existing
+U-Boot git checkout and a directory with the three Debian WPA source
+files, set PSBOOT_UBOOT_REPO and PSBOOT_WPA_DIR respectively. These
+inputs are pinned and verified by the script. Do not run the upstream
+release driver in debian/rules. It normally downloads rustup components
+and source tarballs. Source-only inspection without installed build
+dependencies may use -d. Record that exception in the build report.
+
+The .dsc refers to three original tarballs. Keep them together.
+
+* The main tarball comes from git archive at the commit above, minus
+  the five Files-Excluded paths. debian/source/local-options accounts
+  for the excluded files and separately supplied component directories
+  when working directly from git. The source tree extracted by
+  dpkg-source contains the components.
+* orig-uboot is a git archive of https://github.com/u-boot/u-boot at
+  d1caced3a435607435cb7969e34499051a4ac1e6, pinned by uefi/u-boot.rev.
+  It excludes unused documentation, fonts and test data. The U-Boot
+  source in sid (2025.01) lacks the initrd form of bootefi used by the
+  shim. PSBoot applies uefi/u-boot.patch to a temporary source tree.
+* orig-hostap is extracted from Debian wpa 2:2.11-10 with the Debian
+  patches applied. Its source descriptor and input hashes are checked
+  before extraction. COPYING.Debian preserves the detailed copyright
+  file. The boot image needs a static nl80211 supplicant.
+
+When refreshing the package, fetch the packaging branch and upstream
+separately. Compare the previous packaged commit with the new upstream
+commit even if the branch has already advanced. Update the pin, UTC
+BUILD timestamp in debian/rules, KST version, changelog, patches and
+this file. Verify ordering with dpkg --compare-versions. Review both
+additional components for security updates and source changes.
+
+Build inputs
+------------
+
+The build uses the Debian toolchain in unstable, tested with rustc
+1.99.1 and dh-rust 0.1.4. All Cargo operations use the Debian registry
+offline. debian/prepare saves and recreates the root, plugins, stub,
+tests/driver, uefi and winpe locks. It restores the originals on failure
+and clean. The driver is a test-only UEFI application. The Linux host
+tools use the normal distribution linker. The platform tools use static
+glibc and the ABI of the target architecture. The boot plugins resolve
+symbols from PSBoot's in-memory loader.
+
+debian/targets.list lists release programs and plugins. The bootloader
+and disk installer are compiled independently to keep partition writing
+out of the bootloader. Separate target directories isolate program
+dependencies from tests and each other. dh-rust-built-using runs for
+each release program. debian/build-tools combines the lists and records
+the additional sources embedded in the images. debian/notices collects
+licensing information before the release is assembled.
+
+rust-src supplies core, compiler_builtins and alloc for UEFI, WinPE and
+the x86_64 shim. RUSTC_BOOTSTRAP is limited to this standard library
+build. Under noopt, the application crates use opt-level 0. The minimal
+sysroot keeps size optimisation and WinPE uses thin LTO to discard unused
+CRT references. Kbuild and U-Boot retain their architecture constraints.
+nocheck skips the Rust test suites and the WIM fixture. Image integrity
+checks are always required.
+
+debian/build-images builds linux-source-7.3 using the upstream architecture
+configuration and validates the requested options. Debian 7.3.9 was used
+in place of upstream's 7.3.8. Rebuild the package when Debian updates
+its kernel, TLS libraries, embedded CA set, BusyBox or static dependencies.
+Kbuild signs modules with a fresh per-build key. The private key is
+discarded. Because of these signatures, independent kernel images and
+their containers need not be byte-identical. No EFI signing key or
+firmware setup changes are part of the package build.
+
+Assets
+------
+
+debian/prepare subsets the packaged Inter fonts and extracts the
+printable ASCII glyphs from Terminus Bold 10x18. The UI uses ab_glyph
+and resvg from Debian. The HTTPS plugin and installer embed the Mozilla
+bundle from ca-certificates without importing local administrator roots.
+The logo BMPs and SVG sources are in the source package. Rebuild the
+bitmaps following crates/psboot-logo/src/lib.rs using librsvg2-bin and
+ImageMagick. The WIM test uses generated inert data and wimlib with
+32 KiB LZX chunks. The data-only signed.efi fixture and root.der are
+needed for digest and keyring tests and are never installed.
+
+Validation
+----------
+
+With an unprivileged sid build environment on amd64, run
+
+    version=$(dpkg-parsechangelog -S Version)
+    dsc=$(realpath "../psboot_$version.dsc")
+    work=$(mktemp -d)
+    dpkg-source -x "$dsc" "$work/src"
+    (cd "$work/src" && debian/check-targets)
+    lintian "../psboot_${version}_source.changes"
+    cd "$work"
+    mmdebstrap --mode=unshare --variant=buildd sid sid.tar http://deb.debian.org/debian
+    sbuild --chroot-mode=unshare -c "$work/sid.tar" -d unstable -j8 "$dsc"
+    sbuild --chroot-mode=unshare -c "$work/sid.tar" -d unstable -j8 --host=arm64 --profiles=cross,nocheck "$dsc"
+    for arch in amd64 arm64; do
+        lintian "psboot_${version}_$arch.changes"
+        dpkg-deb -c "psboot_${version}_$arch.deb"
+        dpkg-deb -f "psboot_${version}_$arch.deb"
+        dpkg-deb -x "psboot_${version}_$arch.deb" "$arch"
+        (cd src && debian/check-images "../$arch/usr/lib/psboot" "$arch")
+    done
+    autopkgtest --no-built-binaries "psboot_${version}_amd64.changes" "$dsc" -- unshare -t "$work/sid.tar"
+
+The cross build does not run arm64 code. Repeat installation and runtime
+tests on arm64 or under system emulation.
+
+The luks autopkgtest installs cryptsetup-bin only in a machine-isolated
+testbed. It builds psboot-dm offline in a temporary workspace and runs
+the ignored luks::tests::volume_keys case on temporary files. The
+unshare backend skips it. To run it with a prepared sid QEMU image, use
+
+    autopkgtest --no-built-binaries --test-name=luks "$dsc" -- qemu --ram-size=4096 sid.img
+
+Run the remaining privileged Rust tests in a
+disposable VM with no physical disks attached. These cases use loop
+devices, mounts, LVM, keyrings and temporary files. The ignored HTTPS
+server test needs its own local CA and a loopback server.
+
+For end-to-end boots, install qemu-system-x86, qemu-system-arm, ovmf,
+qemu-efi-aarch64, dosfstools, e2fsprogs, fdisk, mtools, cpio, zstd and
+unzip on the test runner. From the directory created above, run
+
+    for arch in amd64 arm64; do
+        for mode in standard mini-efi minimal esp shim; do
+            src/debian/tests/boot "$arch" "$arch/usr/lib/psboot" "$mode" "$arch-$mode"
+        done
+    done
+    src/debian/tests/boot amd64 amd64/usr/lib/psboot secure amd64-secure
+
+The secure test also needs python3-virt-firmware, swtpm, openssl and
+sbsigntool. It signs temporary copies, uses a private OVMF variable
+store and reads SecureBoot and virtual TPM PCRs in the second kernel.
+No host disk or network is attached. Each run requires a fresh output
+directory and checks the second kernel's serial marker. The tests do
+not certify a physical machine, its firmware or its TPM.

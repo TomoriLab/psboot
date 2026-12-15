@@ -1,0 +1,131 @@
+#!/bin/bash
+# Build from the unpacked source components. Never run the networked release driver.
+set -euo pipefail
+umask 022
+export LC_ALL=C TZ=UTC
+case "$DEB_HOST_ARCH" in
+    amd64) export ARCH=x86_64 ;;
+    arm64) export ARCH=aarch64 ;;
+    *) echo "Unsupported architecture $DEB_HOST_ARCH" >&2; exit 1 ;;
+esac
+work="$PWD/debian/work"
+tools="$work/artifacts"
+out="$work/release"
+export PSBOOT_NATIVE_BUILDER="$work/native-builder"
+export PSBOOT_JOBS=1
+for option in ${DEB_BUILD_OPTIONS:-}; do
+    case "$option" in parallel=*) PSBOOT_JOBS=${option#parallel=} ;; esac
+done
+export KBUILD_BUILD_TIMESTAMP
+KBUILD_BUILD_TIMESTAMP="$(date -u -R -d "@$SOURCE_DATE_EPOCH")"
+export KBUILD_BUILD_USER=debian KBUILD_BUILD_HOST=psboot KBUILD_BUILD_VERSION=1 LOCALVERSION=
+export CROSS_COMPILE="$DEB_HOST_GNU_TYPE-"
+export KERNEL_TREE="$work/linux"
+export PSBOOT_SHIM_TARGET="$work/cargo/uboot-shim-pc"
+export PSBOOT_UBOOT_SOURCE
+export TMPDIR="$work/tmp"
+mkdir -p "$TMPDIR"
+unset SIGN_KEY SIGN_CERT UKIFY_ARGS PSBOOT_INSTALLER PSBOOT_INSTALLER_CONF PSBOOT_LOGO \
+    SETS KVER FIRMWARE INITRD_ONLY BUSYBOX PSBOOT_APPLE UBOOT_SHIM
+# A checkout can also be built directly after debian/orig-tar.
+component() {
+    local name=$1
+    if [ -d "$PWD/$name" ]; then
+        echo "$PWD/$name"
+    else
+        local path="$work/sources/$name"
+        mkdir -p "$path"
+        tar -xf "../psboot_${DEB_VERSION%-*}.orig-$name.tar.xz" -C "$path" --strip-components=1
+        echo "$path"
+    fi
+}
+PSBOOT_UBOOT_SOURCE=$(component uboot)
+hostap=$(component hostap)
+test -s "$PSBOOT_UBOOT_SOURCE/Makefile"
+test -s "$hostap/wpa_supplicant/Makefile"
+debian/notices "$hostap" "$PSBOOT_UBOOT_SOURCE"
+
+build_kernel() (
+    # Kbuild makes an ephemeral key for its modules. Never ship or reuse it.
+    trap 'rm -f "$KERNEL_TREE/certs/signing_key.pem"' EXIT
+    mkdir -p "$KERNEL_TREE"
+    tar -xf /usr/src/linux-source-7.3.tar.xz -C "$KERNEL_TREE" --strip-components=1
+    bash build/kernel.sh "$work/kernel"
+)
+
+build_shim() {
+    # Firmware must not inherit the native Linux linker arguments.
+    RUSTFLAGS="--sysroot=$work/sysroot -C panic=abort --remap-path-prefix=$PWD=/usr/src/psboot" \
+        sh uefi/build.sh "$out/uboot-shim" "$ARCH"
+}
+
+build_wifi() {
+    local tree="$work/hostap" compiler="$DEB_HOST_GNU_TYPE-gcc"
+    mkdir -p "$tree"
+    cp -a "$hostap"/{src,wpa_supplicant} "$tree/"
+    local dir="$tree/wpa_supplicant"
+    printf '%s\n' CONFIG_DRIVER_NL80211=y CONFIG_LIBNL32=y CONFIG_TLS=openssl \
+        CONFIG_SAE=y CONFIG_IEEE80211W=y CONFIG_CTRL_IFACE=y CONFIG_SME=y CONFIG_NO_CONFIG_WRITE=y \
+        > "$dir/.config"
+    export PKG_CONFIG_LIBDIR="/usr/lib/$DEB_HOST_GNU_TYPE/pkgconfig:/usr/share/pkgconfig"
+    local extra
+    extra=$(pkg-config --static --libs libcrypto)
+    # libcrypto's dependencies must come after libcrypto in the static link.
+    cat > "$tree/cc" <<EOF
+#!/bin/sh
+case " \$* " in *" -c "*) exec $compiler "\$@" ;; esac
+exec $compiler "\$@" $extra -lpthread -lm -ldl
+EOF
+    chmod 755 "$tree/cc"
+    LDFLAGS="-static $LDFLAGS" make -s -C "$dir" -j"$PSBOOT_JOBS" CC="$tree/cc" wpa_supplicant
+    "$DEB_HOST_GNU_TYPE-strip" -o "$work/wpa_supplicant" "$dir/wpa_supplicant"
+}
+
+assemble() {
+    local prefix="psboot-$ARCH"
+    local modules=("$work"/kernel/lib/modules/*)
+    test "${#modules[@]}" = 1
+    test -s "${modules[0]}/vmlinuz"
+    install -m644 "${modules[0]}/config" "$out/$prefix.config"
+    for tool in psbootctl psboot-build psboot-live psboot-install; do
+        install -m755 "$tools/$tool" "$out/$tool-$ARCH"
+    done
+    install -m755 "$tools/psboot" "$out/psboot"
+    install -m644 "$tools/psboot-stub.efi" "$out/psboot-stub-$ARCH.efi"
+    install -m644 "$tools/libpsboot_https.so" "$out/psboot-https-$ARCH.so"
+    tar -C crates/psbootctl/rootfs --sort=name --owner=0 --group=0 --numeric-owner \
+        --mtime=@0 -cf "$out/psboot-rootfs.tar" usr
+    export PSBOOT_FILES="$tools/libpsboot_files.so" PSBOOT_BOOTC="$tools/libpsboot_bootc.so"
+    export PSBOOT_WINDOWS="$tools/libpsboot_windows.so" PSBOOT_WINPE="$tools/psboot-winpe.exe"
+    export PSBOOT_HTTPS="$out/psboot-https-$ARCH.so" PSBOOT_LIVE="$out/psboot-live-$ARCH"
+    export WPA_SUPPLICANT="$work/wpa_supplicant" PSBOOTCTL="$out/psbootctl-$ARCH"
+    export STUB="$out/psboot-stub-$ARCH.efi" BUSYBOX=/usr/bin/busybox
+    if [ "$ARCH" = aarch64 ]; then
+        export PSBOOT_APPLE="$tools/libpsboot_apple.so"
+    else
+        export UBOOT_SHIM="$out/uboot-shim"
+    fi
+    # Generate all optional plugins first, then keep the default sets inside the full image.
+    WITH='' NAME="$prefix-minimal" "$PSBOOT_NATIVE_BUILDER" "$out/psboot" "$work/kernel" "$out"
+    export WITH=bt,keymap,net,pad,wifi
+    NAME="$prefix" "$PSBOOT_NATIVE_BUILDER" "$out/psboot" "$work/kernel" "$out"
+    sh build/esp.sh "$out" "$ARCH" "$out/uboot-shim"
+    cd "$out"
+    ln -s "$prefix.efi" psboot.efi
+    mkdir plugins
+    for file in "$prefix"-*.psb; do
+        setname=${file#"$prefix-"}
+        case ",$WITH," in *",${setname%.psb},"*) continue ;; esac
+        ln -s "../$file" "plugins/$file"
+    done
+    find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs sha256sum > "$work/SHA256SUMS"
+    mv "$work/SHA256SUMS" SHA256SUMS
+}
+
+# The work directory is private to this build. Never reuse stale module trees.
+rm -rf "$work/linux" "$work/kernel" "$work/hostap" "$out"
+mkdir -p "$out"
+build_kernel
+build_shim
+build_wifi
+assemble

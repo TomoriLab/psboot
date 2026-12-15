@@ -1,0 +1,4 @@
+# This Authenticode test vector contains only .cmdline, .linux ("KERNEL")
+# and .initrd ("INITRD") data sections, with no code. The digest and the
+# two certificate chains are inputs to crates/psboot-sig/src/pe.rs.
+psboot source: source-contains-prebuilt-windows-binary [crates/psboot-sig/test/signed.efi]

@@ -1,0 +1,13 @@
+sid-toolchain.patch
+sid-graphics.patch
+generated-assets.patch
+sid-miniz.patch
+debian-ca.patch
+http-inclusive-limit.patch
+no-self-update.patch
+installed-image.patch
+iso-test-timestamp.patch
+unprivileged-squashfs.patch
+debian-depmod.patch
+offline-platform.patch
+reproducible-esp.patch

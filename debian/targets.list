@@ -1,0 +1,14 @@
+# Package   Cargo name       Source directory        Role       Architecture
+psboot      psbootctl        crates/psbootctl        command    any
+psboot      psboot-build     crates/psboot-build     command    any
+psboot      psboot           crates/psboot           init       any
+psboot      psboot-live      crates/psboot-live      live       any
+psboot      psboot-install   crates/psboot-install   installer  any
+psboot      psboot-stub      stub                    stub       any
+psboot      psboot-winpe     winpe                   winpe      any
+psboot      uboot-shim-pc    uefi/pc                 shim       amd64
+psboot      psboot-bootc     plugins/bootc           plugin     any
+psboot      psboot-files     plugins/files           plugin     any
+psboot      psboot-https     plugins/https           plugin     any
+psboot      psboot-windows   plugins/windows         plugin     any
+psboot      psboot-apple     plugins/apple           plugin     arm64

@@ -1,0 +1,55 @@
+#!/usr/bin/python3
+"""Exercise self-update on a disposable copy, never on the installed tool."""
+
+import gzip
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+
+def image(version):
+    # A non-bootable PE fixture has just the sections read by psbootctl.
+    sections = [
+        (b".linux", b"#### LoaderInfo: psboot-stub 0.1.0 ####"),
+        (b".psbver", version.encode()),
+        (b".psbctl", gzip.compress(b"deliberately different test data")),
+    ]
+    data = bytearray(512)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 64)
+    struct.pack_into("<4sHH", data, 64, b"PE\0\0", 0, len(sections))
+    for index, (name, content) in enumerate(sections):
+        struct.pack_into("<8sIIII", data, 88 + 40 * index, name, len(content),
+                         0, len(content), len(data))
+        data.extend(content)
+    return data
+
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    tool = root / "psbootctl"
+    shutil.copy(shutil.which("psbootctl"), tool)
+    original = tool.read_bytes()
+    esp = root / "esp"
+    esp.mkdir()
+
+    def run(*args):
+        subprocess.run([tool, "--esp", esp, "--no-variables", "--removable", *args],
+                       check=True)
+        if tool.read_bytes() != original or list(root.glob(".psbootctl.*")):
+            raise SystemExit(f"{args}: psbootctl modified its own installation")
+
+    old, new = root / "old.efi", root / "new.efi"
+    old.write_bytes(image("0.1.0+9"))
+    new.write_bytes(image("0.1.0+10"))
+    run("--graceful", "update", old)
+    assert not list(esp.iterdir())
+    run("install", old)
+    installed, = (esp / "EFI/BOOT").glob("BOOT*.EFI")
+    assert installed.read_bytes() == old.read_bytes()
+    run("update", new)
+    assert installed.read_bytes() == new.read_bytes()
+    run("update", old)
+    assert installed.read_bytes() == new.read_bytes()

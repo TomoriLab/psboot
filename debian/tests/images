@@ -1,0 +1,25 @@
+#!/bin/sh
+# Exercise the default packaged source without touching the testbed's actual ESP.
+set -eu
+arch=$(dpkg --print-architecture)
+case "$arch" in
+    amd64) boot=BOOTX64.EFI ;;
+    arm64) boot=BOOTAA64.EFI ;;
+    *) exit 1 ;;
+esac
+dir=/usr/lib/psboot
+debian/check-images "$dir" "$arch"
+(cd "$dir" && sha256sum -c SHA256SUMS)
+for item in "$dir"/* "$dir"/plugins/*; do
+    dpkg-query -S "$item" |grep -Fx "psboot: $item"
+done
+esp=$(mktemp -d)
+trap 'rm -rf "$esp"' EXIT
+unset PSBOOT_EFI
+psbootctl --esp "$esp" --no-variables --removable --plugins "$dir/plugins" install
+cmp "$dir/psboot.efi" "$esp/EFI/BOOT/$boot"
+for plugin in "$dir"/plugins/*.psb; do
+    cmp "$plugin" "$esp/psboot/plugins/${plugin##*/}"
+done
+psbootctl --esp "$esp" --no-variables update
+cmp "$dir/psboot.efi" "$esp/EFI/BOOT/$boot"

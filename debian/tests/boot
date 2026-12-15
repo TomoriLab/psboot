@@ -1,0 +1,139 @@
+#!/bin/bash
+# Boot a delivered image, have PSBoot discover a private test filesystem and kexec a second kernel.
+set -euo pipefail
+if [ "$#" -ne 4 ]; then
+    echo "Usage: $0 amd64|arm64 <release> standard|mini-efi|minimal|esp|shim|secure <new-output-dir>" >&2
+    exit 2
+fi
+arch=$1
+files=$(realpath "$2")
+mode=$3
+out=$(realpath -m "$4")
+# Refuse to reuse disks, firmware state or result markers from earlier runs.
+mkdir -m 700 "$out"
+case "$arch" in
+    amd64) cpu=x86_64; con=ttyS0; emulator=qemu-system-x86_64; platform=(-machine q35 -cpu max); firmware=/usr/share/OVMF/OVMF_CODE_4M.fd; vars=/usr/share/OVMF/OVMF_VARS_4M.fd
+           if [ -w /dev/kvm ] && [ "$(uname -m)" = x86_64 ]; then platform=(-machine "q35,accel=kvm" -cpu host); fi ;;
+    arm64) cpu=aarch64; con=ttyAMA0; emulator=qemu-system-aarch64; platform=(-machine virt -cpu max); firmware=/usr/share/AAVMF/AAVMF_CODE.fd; vars=/usr/share/AAVMF/AAVMF_VARS.fd
+           if [ -w /dev/kvm ] && [ "$(uname -m)" = aarch64 ]; then platform=(-machine "virt,accel=kvm" -cpu host); fi ;;
+    *) exit 2 ;;
+esac
+image="$files/psboot-$cpu"
+cd "$out"
+if [ "$mode" = secure ]; then
+    test "$arch" = amd64
+    firmware=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+    platform[1]="${platform[1]},smm=on"
+    platform+=(-global "driver=cfi.pflash01,property=secure,value=on")
+    mkdir tpm
+    swtpm socket --tpm2 --tpmstate "dir=$PWD/tpm" --ctrl "type=unixio,path=$PWD/tpm/sock" \
+        --terminate --pid "file=$PWD/tpm/pid" --daemon
+    trap 'rm -f db.key; if [ -s tpm/pid ]; then kill "$(cat tpm/pid)" 2>/dev/null || true; fi' EXIT
+    platform+=(-chardev "socket,id=tpm,path=$PWD/tpm/sock" -tpmdev "emulator,id=tpm,chardev=tpm"
+               -device "tpm-tis,tpmdev=tpm")
+fi
+mkdir -p root/boot/loader/entries root/psboot/plugins final/{dev,bin,sys,proc}
+zstd -qdc "$image.initrd" | cpio --quiet -i --to-stdout bin/busybox > final/bin/busybox
+chmod 755 final/bin/busybox
+if [ "$mode" = secure ]; then
+    zstd -qdc "$image.initrd" | (cd final && cpio --quiet -id 'lib/modules/*' --no-absolute-filenames)
+fi
+cat >final/init <<'INIT'
+#!/bin/busybox sh
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+/bin/busybox mount -t proc proc /proc
+/bin/busybox sleep 1
+echo "PSBOOT-QEMU-FINAL $(/bin/busybox cat /proc/cmdline)"
+if /bin/busybox grep -q psboot-test=amd64-secure /proc/cmdline; then
+    /bin/busybox mount -t sysfs sysfs /sys
+    /bin/busybox modprobe efivarfs
+    /bin/busybox mount -t efivarfs efivarfs /sys/firmware/efi/efivars
+    for f in /sys/firmware/efi/efivars/SecureBoot-*; do
+        echo "PSBOOT-SB $(/bin/busybox tail -c 1 "$f" | /bin/busybox od -An -tu1 | /bin/busybox tr -d ' ')"
+    done
+    for p in 11 12; do
+        echo "PSBOOT-PCR$p $(/bin/busybox cat "/sys/class/tpm/tpm0/pcr-sha256/$p")"
+    done
+fi
+/bin/busybox sleep 1
+/bin/busybox poweroff -f
+INIT
+chmod 755 final/init
+(cd final && find . -print0 |cpio --null --quiet --owner=0:0 -o -H newc) >root/boot/final.img
+cp "$image.linux" root/boot/vmlinuz
+cat >root/boot/loader/entries/test.conf <<EOF
+title PSBoot Debian integration
+linux /boot/vmlinuz
+initrd /boot/final.img
+options console=$con,115200n8 quiet loglevel=3 psboot-test=$arch-$mode
+EOF
+args="console=$con,115200n8 panic=-1 psboot.quiet=0 psboot.menu=2 psboot.wait=10 psboot.ui=text psboot.root=LABEL=kroot psboot.entry=test psboot.dir=LABEL=kroot"
+cp "$vars" vars.fd
+flash=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=$firmware" -drive "if=pflash,format=raw,unit=1,file=vars.fd")
+case "$mode" in
+    standard|mini-efi)
+        if [ "$mode" = standard ]; then uki="$image.efi"; else uki="$image-minimal.efi"; fi
+        boot=("${flash[@]}" -kernel "$uki" -append "$args")
+        if [ "$mode" = standard ]; then
+            unzip -q -o "$image.zip" 'psboot/plugins/*' -d root
+        fi ;;
+    minimal) boot=(-kernel "$image.linux" -initrd "$image-minimal.initrd" -append "$args") ;;
+    esp|secure)
+        mkdir esp
+        if [ "$arch" = amd64 ]; then platform+=(-device VGA); else platform+=(-device ramfb); fi
+        if [ "$mode" = secure ]; then
+            # Sign only disposable VM copies and enroll the key only in the private varstore.
+            mkdir -p esp/EFI/BOOT esp/psboot
+            owner=$(cat /proc/sys/kernel/random/uuid)
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=PSBoot temporary VM only' \
+                -keyout db.key -out db.crt
+            virt-fw-vars -i "$vars" -o vars.fd --set-pk "$owner" db.crt --add-kek "$owner" db.crt \
+                --add-db "$owner" db.crt --sb
+            sbsign --key db.key --cert db.crt --output esp/EFI/BOOT/BOOTX64.EFI "$image.efi"
+            sbsign --key db.key --cert db.crt --output root/boot/vmlinuz "$image.linux"
+            sbverify --cert db.crt esp/EFI/BOOT/BOOTX64.EFI
+            sbverify --cert db.crt root/boot/vmlinuz
+            rm -f db.key
+        else
+            unzip -q "$image.zip" -d esp
+            printf '%s\n' 'psboot.root=LABEL=kroot psboot.entry=test psboot.menu=0' >esp/psboot/config
+        fi
+        truncate -s 132M esp.img
+        printf 'label: gpt\nstart=2048, size=262144, type=uefi\n' | /usr/sbin/sfdisk -q esp.img
+        truncate -s 128M volume.fat
+        /usr/sbin/mkfs.vfat -F 32 -n PSBOOT volume.fat
+        mcopy -s -i volume.fat esp/EFI esp/psboot ::/
+        dd if=volume.fat of=esp.img bs=1M seek=1 conv=notrunc,sparse status=none
+        boot=("${flash[@]}" -drive "file=esp.img,format=raw,if=none,id=boot,snapshot=on"
+              -device "virtio-blk-pci,drive=boot,bootindex=0") ;;
+    shim) boot=(-kernel "$files/uboot-shim" -initrd "$image.efi" -append "$args") ;;
+    *) exit 2 ;;
+esac
+# Firmware boots lack a kernel root argument. Give auto-discovery a proper GPT root.
+case "$arch" in
+    amd64) guid=4f68bce3-e8cd-4db1-96e7-fbcaf984b709 ;;
+    arm64) guid=b921b045-1df0-41c3-af44-4c6f280d3fae ;;
+esac
+truncate -s 164M root.img
+printf 'label: gpt\nstart=2048, size=327680, type=%s\n' "$guid" | /usr/sbin/sfdisk -q root.img
+/usr/sbin/mke2fs -q -F -t ext4 -L kroot -E offset=1048576 -d root root.img 160M
+timeout 150 "$emulator" "${platform[@]}" -m 2048 -smp 2 -nodefaults -nic none -no-reboot -display none -serial stdio -qmp unix:qmp,server=on,wait=off \
+    "${boot[@]}" -drive file=root.img,if=virtio,format=raw,snapshot=on >serial.log 2>&1 || {
+    tail -16 serial.log |cut -c1-160
+    exit 1
+}
+grep -aF 'PSBOOT-QEMU-FINAL ' serial.log |grep -F "psboot-test=$arch-$mode"
+if [ "$mode" = secure ]; then
+    grep -aF 'PSBOOT-SB 1' serial.log
+    for p in 11 12; do
+        grep -aE "PSBOOT-PCR$p [[:xdigit:]]{64}" serial.log |grep -vE ' 0{64}'
+    done
+fi
+if [ "$mode" = standard ]; then
+    plugins=(bootc files https windows)
+    if [ "$arch" = arm64 ]; then plugins+=(apple); fi
+    for name in "${plugins[@]}"; do
+        grep -aE "psboot: plugin $name\.so[[:space:]]*$" serial.log
+    done
+fi

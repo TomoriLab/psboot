@@ -1,0 +1,13 @@
+#!/usr/bin/python3
+"""Link plugin code against the PSBoot loader's exports, without a system libc."""
+
+import os
+import sys
+
+args = sys.argv[1:]
+if "-nostdlib" not in args or "-shared" not in args:
+    raise SystemExit("Expected a freestanding PSBoot plugin")
+# On arm64, CPU feature detection uses libc's getauxval declaration. PSBoot
+# exports the function and resolves it itself before calling the plugin.
+compiler = os.environ["DEB_HOST_GNU_TYPE"] + "-gcc"
+os.execvp(compiler, [compiler, *(arg for arg in args if arg not in {"-lc", "-ldl", "-lpthread", "-lrt"})])

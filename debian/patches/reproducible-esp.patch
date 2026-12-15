@@ -1,0 +1,16 @@
+Description: Give ESP archive members the source package timestamp
+ zip -X drops extra fields but retains DOS timestamps. Set them before
+ archiving so that copying a file into the ESP does not encode wall time.
+Forwarded: no
+Last-Update: 2026-12-15
+
+--- a/build/esp.sh
++++ b/build/esp.sh
+@@ -24,4 +24,7 @@
+ done
+ [ -z "$shim" ] || cp "$shim" "$t/psboot/uboot-shim"
++if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
++    find "$t" -type f -exec touch -d "@$SOURCE_DATE_EPOCH" {} +
++fi
+ rm -f "$out/psboot-$arch.zip"
+ (cd "$t" && find EFI psboot -type f | LC_ALL=C sort | zip -q -X "$out/psboot-$arch.zip" -@)

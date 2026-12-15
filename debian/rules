@@ -1,0 +1,65 @@
+#!/usr/bin/make -f
+
+DPKG_EXPORT_BUILDFLAGS = 1
+include /usr/share/dpkg/default.mk
+ifneq (,$(wildcard /usr/share/rustc/architecture.mk))
+include /usr/share/rustc/architecture.mk
+endif
+
+export DEB_HOST_ARCH DEB_HOST_GNU_TYPE DEB_HOST_RUST_TYPE DEB_BUILD_RUST_TYPE
+export DEB_VERSION SOURCE_DATE_EPOCH
+export BUILD = nightly.20261215034924-g911b92464af9.debian.$(DEB_VERSION_REVISION)
+export CARGO_HOME = $(CURDIR)/debian/cargo_home
+export CARGO_NET_OFFLINE = true
+export CARGO_INCREMENTAL = 0
+export CARGO_PROFILE_RELEASE_STRIP = none
+export CARGO_PROFILE_DEV_STRIP = none
+export PSBOOT_ASSETS = $(CURDIR)/debian/work/assets
+export PSBOOT_CA_BUNDLE = $(PSBOOT_ASSETS)/mozilla.pem
+export PATH := $(PATH):/usr/sbin
+export TZ = UTC
+unexport RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC CARGO_BUILD_BUILD_DIR CARGO_PROFILE
+unexport KERNEL_TREE KERNEL_CONFIG KERNEL_SRC UBOOT UBOOT_CONFIG UBOOT_DEFCONFIG UBOOT_PATCH UBOOT_TARGET SHIM KEPT
+
+%:
+	dh $@ --buildsystem=none
+
+override_dh_auto_configure:
+	debian/check-targets
+	test -n "$(DEB_HOST_RUST_TYPE)"
+	rm -rf debian/cargo_registry
+	/usr/share/dh-rust/bin/cargo prepare-debian debian/cargo_registry
+	debian/prepare configure
+
+override_dh_auto_build:
+	debian/build-tools build
+	debian/build-images
+	debian/check-images debian/work/release $(DEB_HOST_ARCH)
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS) $(DEB_BUILD_PROFILES)))
+	debian/build-tools test
+endif
+
+override_dh_auto_install:
+	debian/build-tools install
+
+override_dh_installdocs:
+	dh_installdocs -A debian/README.Debian
+
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start
+
+# The payloads are already stripped, archived and hashed by build-images.
+override_dh_strip:
+	dh_strip -Xusr/lib/psboot
+
+override_dh_dwz:
+	dh_dwz -Xusr/lib/psboot
+
+override_dh_shlibdeps:
+	dh_shlibdeps -Xusr/lib/psboot
+
+override_dh_auto_clean:
+	debian/prepare clean
+	rm -rf debian/cargo_home debian/cargo_registry

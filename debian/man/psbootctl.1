@@ -1,0 +1,79 @@
+.TH PSBOOTCTL 1 "December 2026" "PSBoot" "User Commands"
+.SH NAME
+psbootctl \- manage PSBoot images and boot options
+.SH SYNOPSIS
+.B psbootctl
+.RI [ options ] " command " [ arguments ]
+.SH DESCRIPTION
+.B psbootctl
+manages an existing PSBoot installation or copies a supplied image
+to the EFI system partition (ESP). With no arguments it reports status.
+Without an image argument, install and update read
+.B PSBOOT_EFI
+or use
+.I /usr/lib/psboot/psboot.efi
+when the variable is unset. The supplied images are unsigned.
+.SH COMMANDS
+.TP
+.B status
+Show installed images and boot information.
+.TP
+.BR install " [image.efi]"
+Install a PSBoot image. By default this can change the firmware boot order.
+Without EFI variables it uses the removable boot path.
+.TP
+.BR update " [image.efi]"
+Update existing copies if the supplied image is newer.
+The executable in /usr/bin is managed by dpkg.
+.TP
+.B remove
+Remove EFI/psboot/psboot.efi and its firmware entries.
+The removable boot path and the psboot directory on the ESP are retained.
+.TP
+.B config
+Show saved kernel command line options.
+Use \fBconfig set\fR with words or \fBconfig unset\fR with keys to change them.
+.TP
+.BI "once " words
+Set options for the next boot only.
+.TP
+.BR set-default ", " set-oneshot ", " set-timeout
+Set the persistent entry, next entry or timeout. Pass an empty string to clear it.
+.TP
+.BR bless " [good|bad|status]"
+Manage the boot counter for the current entry.
+.TP
+.B health
+Run checks from /usr/lib/psboot/health.d and /etc/psboot/health.d.
+.SH OPTIONS
+.TP
+.BI "\-\-esp " directory
+Use this directory instead of detecting the ESP.
+.TP
+.B \-\-no\-variables
+Skip creation of a firmware entry during installation.
+.TP
+.B \-\-removable
+Use the architecture-specific fallback path under EFI/BOOT.
+.TP
+.B \-\-force
+Allow replacing another loader at the fallback path.
+.TP
+.BI "\-\-plugins " directory
+Copy plugin archives from this directory during installation.
+Use /usr/lib/psboot/plugins with the standard packaged UKI.
+The update command does not refresh external plugins.
+.TP
+.B \-\-graceful
+Treat a missing ESP or absent installation as a successful update.
+.TP
+.B \-\-help
+Display usage information.
+.SH EXAMPLES
+Read the options saved on an explicitly selected ESP:
+.PP
+.nf
+psbootctl \-\-esp /efi config
+.fi
+.SH SEE ALSO
+.BR psboot-build (1)

@@ -1,0 +1,40 @@
+Description: Use the Rust compiler and EFI bindings shipped in sid
+ Build the full workspace with Debian's rustc and use the same raw UEFI
+ bindings for the application stub and the UEFI test driver. Both targets
+ are compiled from Debian rust-src without rustup.
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -5,7 +5,7 @@
+ [workspace.package]
+ version = "0.1.0"
+ edition = "2024"
+-rust-version = "1.100"
++rust-version = "1.99.1"
+ license = "Apache-2.0"
+ repository = "https://github.com/psboot-dev/psboot"
+ publish = false
+--- a/stub/Cargo.toml
++++ b/stub/Cargo.toml
+@@ -13,7 +13,7 @@
+ uboot = []
+
+ [dependencies]
+-uefi-raw = "0.13"
++uefi-raw = "0.17"
+ psboot-chain = { path = "../crates/psboot-chain", optional = true }
+ psboot-wim = { path = "../crates/psboot-wim", optional = true }
+
+--- a/tests/driver/Cargo.toml
++++ b/tests/driver/Cargo.toml
+@@ -6,7 +6,7 @@
+ publish = false
+
+ [dependencies]
+-uefi-raw = "0.13"
++uefi-raw = "0.17"
+
+ [profile.release]
+ opt-level = "s"

@@ -1,0 +1,4 @@
+usr/bin/psboot-build
+usr/bin/psbootctl
+usr/lib/psboot
+crates/psbootctl/rootfs/usr/lib/systemd/system/*.service usr/lib/systemd/system

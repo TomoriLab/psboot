@@ -1,0 +1,122 @@
+Description: Use ab_glyph and resvg from the Debian registry
+ Render the built-in and theme fonts with ab_glyph in place of fontdue.
+ Convert the em size to a line height and keep the baseline relative to
+ the glyph bounds. Keep the SVG renderer enabled.
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+--- a/crates/psboot-ui/Cargo.toml
++++ b/crates/psboot-ui/Cargo.toml
+@@ -16,6 +16,6 @@
+ psboot-logo.workspace = true
+ libc.workspace = true
+ drm = "0.15"
+-fontdue = "0.9"
+-resvg = { version = "0.50", default-features = false, optional = true }
++ab_glyph = "0.2.32"
++resvg = { version = "0.48", default-features = false, optional = true }
+ png = "0.18"
+--- a/crates/psboot-ui/src/gfx.rs
++++ b/crates/psboot-ui/src/gfx.rs
+@@ -1,7 +1,7 @@
+ //! Drawing the menu into memory: filled and rounded boxes, icons, the mouse arrow, text in Inter.
+ use crate::icons::Sprite;
+ use crate::turn::Turn;
+-use fontdue::{Font, FontSettings, Metrics};
++use ab_glyph::{Font, FontVec, ScaleFont};
+ use std::collections::HashMap;
+
+ /// Whole pixels of a canvas or a screen: a box from (x, y), `w` by `h`.
+@@ -228,33 +228,57 @@
+ const REGULAR: &[u8] = include_bytes!("../fonts/Inter-Regular.otf");
+ const SEMIBOLD: &[u8] = include_bytes!("../fonts/Inter-SemiBold.otf");
+
++struct Glyph {
++    advance: f32,
++    left: i32,
++    top: i32,
++    width: usize,
++    bitmap: Vec<u8>,
++}
++
+ pub struct Fonts {
+-    fonts: [Font; 2],
+-    glyphs: HashMap<(bool, char, u32), (Metrics, Vec<u8>)>,
++    fonts: [FontVec; 2],
++    glyphs: HashMap<(bool, char, u32), Glyph>,
+ }
+
+ impl Fonts {
+     pub fn new() -> Fonts {
+-        let load = |b: &[u8]| Font::from_bytes(b, FontSettings::default()).expect("built-in font");
++        let load = |b: &[u8]| FontVec::try_from_vec(b.to_vec()).expect("built-in font");
+         Fonts { fonts: [load(REGULAR), load(SEMIBOLD)], glyphs: HashMap::new() }
+     }
+
+     /// A theme's, else the built-in ones.
+     pub fn with(own: Option<&(Vec<u8>, Vec<u8>)>) -> Fonts {
+-        let load = |b: &[u8]| Font::from_bytes(b, FontSettings::default());
++        let load = |b: &[u8]| FontVec::try_from_vec(b.to_vec());
+         match own.map(|(r, b)| (load(r), load(b))) {
+             Some((Ok(r), Ok(b))) => Fonts { fonts: [r, b], glyphs: HashMap::new() },
+             _ => Fonts::new(),
+         }
+     }
+
+-    fn glyph(&mut self, bold: bool, c: char, size: f32) -> &(Metrics, Vec<u8>) {
++    fn glyph(&mut self, bold: bool, c: char, size: f32) -> &Glyph {
+         let font = &self.fonts[bold as usize];
+-        self.glyphs.entry((bold, c, size.to_bits())).or_insert_with(|| font.rasterize(c, size))
++        self.glyphs.entry((bold, c, size.to_bits())).or_insert_with(|| {
++            // The menu specifies pixels per em, whereas ab_glyph scales the line height.
++            let scale = size * font.height_unscaled() / font.units_per_em().unwrap_or(font.height_unscaled());
++            let scaled = font.as_scaled(scale);
++            let glyph = scaled.scaled_glyph(c);
++            let advance = scaled.h_advance(glyph.id);
++            let Some(outline) = scaled.outline_glyph(glyph) else {
++                return Glyph { advance, left: 0, top: 0, width: 0, bitmap: Vec::new() };
++            };
++            let bounds = outline.px_bounds();
++            let width = bounds.width() as usize;
++            let mut bitmap = vec![0; width * bounds.height() as usize];
++            outline.draw(|x, y, alpha| {
++                bitmap[y as usize * width + x as usize] = (alpha * 255.0).round() as u8;
++            });
++            Glyph { advance, left: bounds.min.x as i32, top: bounds.min.y as i32, width, bitmap }
++        })
+     }
+
+     pub fn width(&mut self, bold: bool, size: f32, s: &str) -> f32 {
+-        s.chars().map(|c| self.glyph(bold, c, size).0.advance_width).sum()
++        s.chars().map(|c| self.glyph(bold, c, size).advance).sum()
+     }
+
+     /// `s`, cut with an ellipsis to fit `max`.
+@@ -265,7 +289,7 @@
+         let room = max - self.width(bold, size, "…");
+         let (mut w, mut out) = (0.0, String::new());
+         for c in s.chars() {
+-            w += self.glyph(bold, c, size).0.advance_width;
++            w += self.glyph(bold, c, size).advance;
+             if w > room {
+                 break;
+             }
+@@ -278,14 +302,14 @@
+     pub fn text(&mut self, c: &mut Canvas, bold: bool, size: f32, x: f32, y: f32, color: u32, s: &str) -> f32 {
+         let mut pen = x;
+         for ch in s.chars() {
+-            let (m, bitmap) = self.glyph(bold, ch, size);
+-            let (gx, gy) = (pen.round() as i64 + m.xmin as i64, y.round() as i64 - m.height as i64 - m.ymin as i64);
+-            for (i, a) in bitmap.iter().enumerate() {
++            let m = self.glyph(bold, ch, size);
++            let (gx, gy) = (pen.round() as i64 + m.left as i64, y.round() as i64 + m.top as i64);
++            for (i, a) in m.bitmap.iter().enumerate() {
+                 if *a > 0 {
+                     c.blend(gx + (i % m.width) as i64, gy + (i / m.width) as i64, color, *a as f32 / 255.0);
+                 }
+             }
+-            pen += m.advance_width;
++            pen += m.advance;
+         }
+         pen - x
+     }

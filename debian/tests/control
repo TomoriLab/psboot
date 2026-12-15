@@ -1,0 +1,28 @@
+Tests: manager
+Depends: psboot, python3
+
+Tests: builder
+Depends: psboot, busybox-static, cpio, openssl, python3
+
+Tests: files
+Depends: psboot
+
+Tests: images
+Depends: psboot, python3
+
+Tests: luks
+Restrictions: isolation-machine
+Depends:
+ cryptsetup-bin,
+ cargo (>= 1.99.1),
+ librust-aes-0.9-dev,
+ librust-argon2-0.6+alloc-dev,
+ librust-argon2-0.6+parallel-dev,
+ librust-base64ct-1+alloc-dev,
+ librust-flate2-1+rust-backend-dev (>= 1.1.11),
+ librust-libc-0.2-dev,
+ librust-pbkdf2-0.13-dev,
+ librust-ruzstd-0.9+std-dev (>= 0.9.1),
+ librust-sha1-0.11-dev,
+ librust-sha2-0.11-dev,
+ rustc (>= 1.99.1)

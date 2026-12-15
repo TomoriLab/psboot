@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+export PATH="$PATH:/usr/sbin"
+command -v cryptsetup >/dev/null
+work=$(mktemp -d "${AUTOPKGTEST_TMP:-/tmp}/psboot-luks.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+export TMPDIR="$work" CARGO_HOME="$work/cargo" CARGO_NET_OFFLINE=true
+
+# Cargo resolves all workspace members, even for a single package test.
+mkdir "$work/crates" "$CARGO_HOME"
+cp Cargo.toml "$work/"
+for crate in blk bootcfg chain core dm formats json; do
+    cp -R "crates/psboot-$crate" "$work/crates/"
+done
+cd "$work"
+cat >"$CARGO_HOME/config.toml" <<'EOF'
+[source.crates-io]
+replace-with = "debian"
+[source.debian]
+directory = "/usr/share/cargo/registry"
+EOF
+
+test_name=luks::tests::volume_keys
+cargo generate-lockfile --offline 2>&1
+cargo test --release --offline --locked -p psboot-dm --lib -- \
+    --ignored --exact "$test_name" --color never >result.log 2>&1 || {
+    cat result.log >&2
+    exit 1
+}
+# A renamed test would otherwise pass with zero matches.
+grep -Fx "test $test_name ... ok" result.log

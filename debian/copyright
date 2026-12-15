@@ -1,0 +1,176 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: psboot
+Source: https://github.com/psboot-dev/psboot
+Files-Excluded:
+ crates/psboot-ui/fonts/Inter-Regular.otf
+ crates/psboot-ui/fonts/Inter-SemiBold.otf
+ crates/psboot-ui/fonts/terminus/ter-u18b.bin
+ crates/psboot-wim/src/test.wim
+ web/psboot-log.woff2
+Comment: debian/prepare rebuilds the fonts from fonts-inter and
+ fonts-terminus-otb and creates inert data for the WIM tests. The web
+ font is unused. See README.source for the pinned component archives.
+ .
+ The binary package also embeds Linux and BusyBox (GPL-2), fonts
+ (OFL-1.1), Mozilla certificate data (MPL-2.0) and statically linked
+ libraries. See /usr/share/doc/psboot/NOTICE.gz for the copyright and
+ license notices collected from these packages. Exact source versions
+ are recorded in Built-Using and Static-Built-Using.
+
+Files: *
+Copyright: 2026 Licia Seiker and PSBoot contributors
+License: Apache-2.0
+
+Files: .github/logo.svg .github/logo-readme.svg web/logo.svg
+ crates/psboot-logo/logo.bmp
+Copyright: 2026 PSBoot contributors
+           Larry Ewing
+           Garrett LeSage
+License: Apache-2.0 and CC0-1.0
+Comment: The Tux artwork comes from https://github.com/garrett/Tux.
+ The bitmap is generated from web/logo.svg. See README.source.
+
+Files: crates/psboot-logo/bgrt.svg crates/psboot-logo/bgrt.bmp
+Copyright: 2026 PSBoot contributors
+           2010-2019 Dimitar Toshkov Zhekov
+License: Apache-2.0 and OFL-1.1
+Comment: The wordmark uses glyphs from Terminus Font Bold 10x18.
+ The bitmap is generated from bgrt.svg. See README.source.
+
+Files: crates/psboot-ui/icons/macos.svg crates/psboot-ui/icons/windows.svg
+Copyright: 2026 PSBoot contributors
+           Simple Icons contributors
+License: Apache-2.0 and CC0-1.0
+Comment: The logo paths come from https://simpleicons.org/ with the
+ Windows path from version 12.0.0. The logos are trademarks of
+ Apple and Microsoft respectively.
+
+Files: crates/psboot-ui/fonts/OFL.txt
+Copyright: 2016-2023 The Inter Project Authors
+License: OFL-1.1
+
+Files: crates/psboot-ui/fonts/terminus/OFL.txt
+Copyright: 2010-2019 Dimitar Toshkov Zhekov
+License: OFL-1.1
+Comment: Terminus Font is a reserved font name.
+
+Files: crates/psboot-sig/test/*
+Copyright: 2026 PSBoot contributors
+License: Apache-2.0
+Comment: The public certificate and signed PE test vector are read as
+ data by crates/psboot-sig/src/pe.rs. Neither is installed or executed.
+
+Files: uboot/*
+Copyright: Wolfgang Denk and the U-Boot contributors
+License: GPL-2
+Comment: The boot shim uses the U-Boot source pinned in uefi/u-boot.rev.
+ U-Boot as a whole is distributed under GPL-2. Most individual source
+ files also permit later GPL versions or have alternative licenses.
+ Their SPDX identifiers, per-file notices and uboot/Licenses/README
+ describe these terms and the exception for standalone applications.
+
+Files: uboot/scripts/dtc/libfdt/*
+Copyright: 2006 David Gibson, IBM Corporation and libfdt contributors
+License: GPL-2+ or BSD-2-clause
+
+Files: uboot/lib/lwip/lwip/*
+Copyright: 2001-2002 Swedish Institute of Computer Science
+           lwIP contributors
+License: BSD-3-clause
+
+Files: uboot/lib/mbedtls/external/mbedtls/*
+Copyright: The Mbed TLS Contributors
+License: Apache-2.0 or GPL-2+
+
+Files: uboot/lib/zstd/*
+Copyright: Meta Platforms, Inc. and affiliates
+License: GPL-2+ or BSD-3-clause
+
+Files: hostap/*
+Copyright: 2002-2021 Jouni Malinen <j@w1.fi>
+           hostap contributors
+License: BSD-3-clause
+Comment: hostap/COPYING.Debian contains the detailed per-file licensing
+ of the Debian wpa source, including the optional GPL, ISC and public
+ domain files. This notice is also installed as part of NOTICE.gz.
+
+Files: debian/*
+Copyright: 2026 Euiseo Cha <escha@zeroday0619.dev>
+License: Apache-2.0
+
+License: Apache-2.0
+ Licensed under the Apache License, Version 2.0. You may obtain a copy
+ of the License at https://www.apache.org/licenses/LICENSE-2.0.
+ .
+ On Debian systems the full text is in /usr/share/common-licenses/Apache-2.0.
+
+License: OFL-1.1
+ The full text of the SIL Open Font License version 1.1 is available
+ in /usr/share/common-licenses/OFL-1.1 on Debian systems.
+
+License: CC0-1.0
+ The full text of the CC0 1.0 Universal dedication is available
+ in /usr/share/common-licenses/CC0-1.0 on Debian systems.
+
+License: GPL-2
+ On Debian systems the full license text is in
+ /usr/share/common-licenses/GPL-2.
+
+License: GPL-2+
+ This program is free software. You may redistribute or modify it
+ under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 2 or any later version.
+ On Debian systems version 2 is in /usr/share/common-licenses/GPL-2.
+
+License: BSD-2-clause
+ Redistribution and use in source and binary forms, with or
+ without modification, are permitted provided that the following
+ conditions are met:
+ .
+ 1. Redistributions of source code must retain the above
+    copyright notice, this list of conditions and the following
+    disclaimer.
+ 2. Redistributions in binary form must reproduce the above
+    copyright notice, this list of conditions and the following
+    disclaimer in the documentation and/or other materials
+    provided with the distribution.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+ CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+ INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+License: BSD-3-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions, and the following disclaimer,
+    without modification.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ 3. The names of the above-listed copyright holders may not be used
+    to endorse or promote products derived from this software without
+    specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+ IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

@@ -1,0 +1,10 @@
+# These are the freestanding initramfs and platform payloads. They run
+# before a root filesystem is available. /usr/bin uses the system linker.
+psboot: statically-linked-binary [usr/lib/psboot/psboot]
+psboot: statically-linked-binary [usr/lib/psboot/psboot-build-*]
+psboot: statically-linked-binary [usr/lib/psboot/psboot-install-*]
+psboot: statically-linked-binary [usr/lib/psboot/psboot-live-*]
+psboot: statically-linked-binary [usr/lib/psboot/psbootctl-*]
+# This no_std module is loaded only by PSBoot's in-memory plugin loader.
+# Its symbols are resolved by crates/psboot/src/plugins.rs, never by ld.so.
+psboot: shared-library-lacks-prerequisites [usr/lib/psboot/psboot-https-*.so]

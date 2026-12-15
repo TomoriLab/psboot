@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+dpkg-query -W -f='${db:Status-Status}\n' psboot | grep -Fx installed
+for file in /usr/share/doc/psboot/README.Debian /usr/share/doc/psboot/README.md.gz; do
+    test -s "$file"
+    dpkg-query -S "$file" | grep -Fx "psboot: $file"
+done
+while read -r package program _source role _arch; do
+    case "$package" in ''|'#'*) continue ;; esac
+    test "$package" = psboot
+    [ "$role" = command ] || continue
+    test -x "/usr/bin/$program"
+    for file in "/usr/bin/$program" "/usr/share/man/man1/$program.1.gz"; do
+        test -s "$file"
+        dpkg-query -S "$file" | grep -Fx "$package: $file"
+    done
+done < debian/targets.list

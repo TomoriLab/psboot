@@ -1,0 +1,34 @@
+Description: Read rebuilt fonts and a data-only WIM fixture from the build tree
+ Keep the checkout read-only even if the excluded upstream files are
+ present. Recreate the archive with the original directory structure and
+ an inert resource of the same size for the hash and replacement tests.
+Forwarded: not-needed
+Last-Update: 2026-12-15
+
+--- a/crates/psboot-ui/src/gfx.rs
++++ b/crates/psboot-ui/src/gfx.rs
+@@ -227,4 +227,4 @@
+
+-const REGULAR: &[u8] = include_bytes!("../fonts/Inter-Regular.otf");
+-const SEMIBOLD: &[u8] = include_bytes!("../fonts/Inter-SemiBold.otf");
++const REGULAR: &[u8] = include_bytes!(concat!(env!("PSBOOT_ASSETS"), "/Inter-Regular.otf"));
++const SEMIBOLD: &[u8] = include_bytes!(concat!(env!("PSBOOT_ASSETS"), "/Inter-SemiBold.otf"));
+
+--- a/crates/psboot-ui/src/logo.rs
++++ b/crates/psboot-ui/src/logo.rs
+@@ -40,3 +40,3 @@
+ /// Terminus Font Bold, ' ' to '~', a row two bytes from the left, rows from the top.
+-const FONT: &[u8] = include_bytes!("../fonts/terminus/ter-u18b.bin");
++const FONT: &[u8] = include_bytes!(concat!(env!("PSBOOT_ASSETS"), "/ter-u18b.bin"));
+ const CW: usize = 10;
+--- a/crates/psboot-wim/src/tests.rs
++++ b/crates/psboot-wim/src/tests.rs
+@@ -5,6 +5,6 @@
+
+-/// wimlib's: image 1 a readme, image 2 (boot) Windows/System32/{winpeshl.exe (/usr/bin/true), count.txt (seq 1
++/// wimlib's: image 1 a readme, image 2 (boot) Windows/System32/{winpeshl.exe (test data), count.txt (seq 1
+ /// 9000)} and sources/same.exe, a copy of winpeshl.exe.
+-const WIM: &[u8] = include_bytes!("test.wim");
++const WIM: &[u8] = include_bytes!(concat!(env!("PSBOOT_ASSETS"), "/test.wim"));
+
+ struct Mem<'a>(&'a [u8]);

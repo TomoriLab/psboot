@@ -1,0 +1,34 @@
+Description: Keep the response size limit inclusive with ureq 3.5
+ A response of exactly ten bytes failed the existing ten-byte test.
+ Bound the read itself and report overflow only for a longer response.
+Forwarded: no
+Last-Update: 2026-12-15
+
+--- a/crates/psboot-registry/src/registry.rs
++++ b/crates/psboot-registry/src/registry.rs
+@@ -55,14 +55,22 @@
+ }
+
+ fn read_url(url: &str, https_only: bool, limit: u64) -> Result<Vec<u8>, String> {
+-    agent()
++    let mut response = agent()
+         .get(url)
+         .config()
+         .https_only(https_only)
+         .build()
+         .call()
+-        .and_then(|mut r| r.body_mut().with_config().limit(limit).read_to_vec())
+-        .map_err(|e| format!("{url}: {e}"))
++        .map_err(|e| format!("{url}: {e}"))?;
++    // ureq 3.5 rejects a body exactly at its limit. Read one extra byte to distinguish EOF.
++    let mut data = Vec::new();
++    response.body_mut().as_reader().take(limit.saturating_add(1))
++        .read_to_end(&mut data)
++        .map_err(|e| format!("{url}: {e}"))?;
++    if data.len() as u64 > limit {
++        return Err(format!("{url}: response exceeds {limit} bytes"));
++    }
++    Ok(data)
+ }
+
+ /// What a HEAD request for a file says of it: its Date header, its length.

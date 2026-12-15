@@ -1,0 +1,209 @@
+#!/usr/bin/python3
+"""Compile the host commands and the freestanding platform artifacts."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+
+work = Path("debian/work").resolve()
+artifacts = work / "artifacts"
+sysroot = work / "sysroot"
+host = os.environ["DEB_HOST_RUST_TYPE"]
+build = os.environ["DEB_BUILD_RUST_TYPE"]
+arch = os.environ["DEB_HOST_ARCH"]
+cpu = host.split("-")[0]
+gnu = os.environ["DEB_HOST_GNU_TYPE"]
+options = os.environ.get("DEB_BUILD_OPTIONS", "").split()
+jobs = next((x.split("=")[1] for x in options if x.startswith("parallel=")), "1")
+noopt = "noopt" in options
+wrapper = "/usr/share/dh-rust/bin/cargo"
+helper = "/usr/share/dh-rust/bin/dh-rust-built-using"
+fields = {"cargo:Built-Using": set(), "cargo:Static-Built-Using": set()}
+base_flags = ["--remap-path-prefix", f"{Path.cwd()}=/usr/src/psboot",
+              "--remap-path-prefix", f"{Path.cwd()}/debian/cargo_registry=/usr/share/cargo/registry"]
+ldflags = [f"-Clink-arg={flag}" for flag in shlex.split(os.environ["LDFLAGS"])]
+release = ["--release", "--locked", "--offline"]
+os.environ["CARGO_BUILD_JOBS"] = jobs
+os.environ["CC_" + host.replace("-", "_")] = gnu + "-gcc"
+os.environ["AR_" + host.replace("-", "_")] = gnu + "-ar"
+if noopt:
+    os.environ.update(CARGO_PROFILE_RELEASE_OPT_LEVEL="0", CARGO_PROFILE_RELEASE_LTO="false")
+else:
+    os.environ["CARGO_PROFILE_RELEASE_LTO"] = "thin"
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+
+def check_file(path):
+    if not path.is_file() or not path.stat().st_size:
+        raise SystemExit(f"Missing output: {path}")
+
+
+def targets():
+    for line in Path("debian/targets.list").read_text().splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            _, name, directory, role, machine = line.split()
+            if machine in ("any", arch):
+                yield name, directory, role
+
+
+def relationships(directory):
+    # dh-rust reads the dep-info for this program, never the workspace tests.
+    output = Path("debian/psboot.substvars")
+    output.unlink(missing_ok=True)
+    run(helper, directory, "psboot")
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    for key, dependencies in fields.items():
+        dependencies.update(item.strip() for item in values[key].split(",") if item.strip())
+    output.unlink()
+
+
+def add_source(package, copyleft=False):
+    spec = subprocess.check_output(
+        ["dpkg-query", "-W", "-f=${source:Package} (= ${source:Version})", package], text=True)
+    fields["cargo:Static-Built-Using"].add(spec)
+    if copyleft:
+        fields["cargo:Built-Using"].add(spec)
+
+
+def rustenv(target_dir, flags, **kwargs):
+    return dict(os.environ, CARGO_TARGET_DIR=str(target_dir),
+                CARGO_ENCODED_RUSTFLAGS="\x1f".join(base_flags + flags), **kwargs)
+
+
+def freestanding(target):
+    out = sysroot / "out"
+    # Rust core must discard unused CRT intrinsics on freestanding targets.
+    env = rustenv(out, ["-Cpanic=abort", "-Cembed-bitcode=yes"], RUSTC_BOOTSTRAP="1",
+                  CARGO_PROFILE_RELEASE_OPT_LEVEL="s")
+    messages = subprocess.check_output([
+        "cargo", "build", *release, "--target", target, "-p", "alloc",
+        "--manifest-path", sysroot / "library/Cargo.toml", "--message-format=json-render-diagnostics",
+        "--features", "compiler-builtins-mem,optimize_for_size"], env=env, text=True)
+    lib = sysroot / "lib/rustlib" / target / "lib"
+    if lib.exists():
+        shutil.rmtree(lib)
+    lib.mkdir(parents=True)
+    # Cargo leaves libraries from other flag combinations in the same output tree.
+    for line in messages.splitlines():
+        record = json.loads(line)
+        if record.get("reason") == "compiler-artifact":
+            for archive in map(Path, record["filenames"]):
+                if archive.suffix == ".rlib":
+                    shutil.copyfile(archive, lib / archive.name)
+    for name in ("core", "alloc", "compiler_builtins"):
+        if len(list(lib.glob(f"lib{name}*.rlib"))) != 1:
+            raise SystemExit(f"Missing or stale {name} in {lib}")
+
+
+def host_command(name, directory):
+    out = work / "cargo" / ("host-" + name)
+    env = dict(os.environ, CARGO_TARGET_DIR=str(out))
+    run(wrapper, "build", "--locked", "--offline", "--manifest-path",
+        Path(directory) / "Cargo.toml", "--bin", name, env=env)
+    path = out / host / ("debug" if noopt else "release")
+    check_file(path / name)
+    run("install", "-Dm755", path / name, work / "commands" / name)
+    relationships(path)
+
+
+def platform_tool(name, directory, role):
+    out = work / "cargo" / name
+    manifest = Path(directory) / "Cargo.toml"
+    triple, filename = host, name
+    flags = [f"-Clinker={gnu}-gcc", *ldflags]
+    if role == "plugin":
+        filename = "lib" + name.replace("-", "_") + ".so"
+        manifest = Path("plugins/Cargo.toml")
+        flags = [f"-Clinker={Path('debian/plugin-link').resolve()}", "-Cforce-unwind-tables=no",
+                 "--cfg", 'getrandom_backend="linux_raw"', *ldflags]
+    elif role in ("stub", "winpe"):
+        triple = cpu + ("-unknown-uefi" if role == "stub" else "-pc-windows-msvc")
+        filename += ".efi" if role == "stub" else ".exe"
+        freestanding(triple)
+        flags = [f"--sysroot={sysroot}", "-Cpanic=abort", "-Clinker=lld-link", "-Clink-arg=/Brepro"]
+        if role == "winpe":
+            flags.extend(["-Clink-arg=/ENTRY:start", "-Clink-arg=/SUBSYSTEM:WINDOWS",
+                          "-Clink-arg=/NODEFAULTLIB"])
+    else:
+        flags.extend(["-Ctarget-feature=+crt-static", "-Cforce-unwind-tables=no"])
+    env = rustenv(out, flags)
+    if role == "winpe":
+        # Thin LTO removes unused CRT references from core even at opt-level 0.
+        env["CARGO_PROFILE_RELEASE_LTO"] = "thin"
+    run("cargo", "build", *release, "--target", triple, "--manifest-path", manifest,
+        "-p", name, env=env)
+    path = out / triple / "release"
+    check_file(path / filename)
+    if role in ("stub", "winpe"):
+        shutil.copyfile(path / filename, artifacts / filename)
+    else:
+        run(gnu + "-strip", "-o", artifacts / filename, path / filename)
+    check_file(artifacts / filename)
+    relationships(path)
+
+
+def build_all():
+    if artifacts.exists():
+        shutil.rmtree(artifacts)
+    artifacts.mkdir(parents=True)
+    tree = subprocess.check_output(["cargo", "tree", "--locked", "--offline",
+                                    "--target", host, "-p", "psboot", "-p", "psboot-live",
+                                    "-p", "psbootctl", "-p", "psboot-build", "-e", "features",
+                                    "-i", "psboot-blk"], text=True)
+    if 'psboot-blk feature "write"' in tree:
+        raise SystemExit("Partition writing must remain isolated to psboot-install")
+    for name, directory, role in targets():
+        if role == "command":
+            host_command(name, directory)
+        if role == "shim":
+            freestanding("x86_64-unknown-none")
+        else:
+            platform_tool(name, directory, role)
+    if host == build:
+        (work / "native-builder").unlink(missing_ok=True)
+        (work / "native-builder").symlink_to("commands/psboot-build")
+    else:
+        out = work / "native"
+        run("cargo", "build", *release, "--target", build, "-p", "psboot-build",
+            env=rustenv(out, ["-Clinker=cc"]))
+        run("install", "-m755", out / build / "release/psboot-build", work / "native-builder")
+    for package in ("linux-source-7.3", "busybox-static", "ca-certificates",
+                    "libnl-3-dev:" + arch, "libnl-genl-3-dev:" + arch, "libc6-dev:" + arch):
+        add_source(package, copyleft=True)
+    for package in ("fonts-inter", "fonts-terminus-otb", "libssl-dev:" + arch,
+                    "zlib1g-dev:" + arch, "libzstd-dev:" + arch):
+        add_source(package)
+    if not any(s.startswith("rust-libc ") for s in fields["cargo:Static-Built-Using"]):
+        raise SystemExit("dh-rust did not find the linked Rust sources")
+    (work / "rust.substvars").write_text("".join(
+        key + "=" + ", ".join(sorted(deps)) + "\n" for key, deps in fields.items()))
+
+
+def tests():
+    env = dict(os.environ, CARGO_TARGET_DIR=str(work / "test"), CARGO_PROFILE="dev")
+    for manifest, args in [("Cargo.toml", ["--workspace", "--features", "psboot/handoff,psboot/install"]),
+                           ("plugins/Cargo.toml", ["--workspace"]), ("stub/Cargo.toml", [])]:
+        run(wrapper, "test", "--locked", "--offline", "--manifest-path", manifest, *args, env=env)
+    run("cargo", "build", *release, "--manifest-path", "tests/driver/Cargo.toml",
+        "--target", cpu + "-unknown-uefi", env=rustenv(work / "driver", [
+            f"--sysroot={sysroot}", "-Cpanic=abort", "-Clinker=lld-link", "-Clink-arg=/Brepro"]))
+    run("debian/tests/esp", env=dict(os.environ, PATH=str(work / "commands") + ":" + os.environ["PATH"]))
+
+
+def install():
+    for name, _, role in targets():
+        if role == "command":
+            run("install", "-Dm755", work / "commands" / name, Path("debian/tmp/usr/bin") / name)
+    shutil.copytree(work / "release", "debian/tmp/usr/lib/psboot", symlinks=True)
+    shutil.copyfile(work / "rust.substvars", "debian/psboot.substvars")
+
+
+if __name__ == "__main__":
+    {"build": build_all, "test": tests, "install": install}[sys.argv[1]]()

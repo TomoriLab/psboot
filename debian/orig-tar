@@ -1,0 +1,60 @@
+#!/bin/bash
+# Fetch source inputs here so the source package builds with the network disabled.
+set -euo pipefail
+commit=911b92464af9cd6b2513c4dc4f8bb22e8dbe214c
+stamp=$(git show -s --format=%ct "$commit")
+date=$(TZ=Asia/Seoul date -d "@$stamp" +%Y%m%d)
+version=$(dpkg-parsechangelog -S Version)
+version=${version%-*}
+test "$version" = "0.1.0~git$date.${commit:0:12}+dfsg2"
+temp=$(mktemp -d ../psboot-archive.XXXXXXXX)
+trap 'rm -rf "$temp"' EXIT
+temp=$(realpath "$temp")
+export LC_ALL=C TZ=UTC
+umask 022
+
+sed -n '/^Files-Excluded:/,/^[^ ]/{s/^ //p;}' debian/copyright >"$temp/exclusions"
+set -- .
+while read -r file; do
+    git cat-file -e "$commit:$file"
+    set -- "$@" ":(exclude)$file"
+done <"$temp/exclusions"
+test "$#" -gt 1
+archive="psboot_$version.orig"
+git archive --format=tar --prefix="psboot-$version/" "$commit" -- "$@" |
+    xz -T1 >"$temp/$archive.tar.xz"
+
+# The EFI handover requires the exact bootefi interface targeted by the shim.
+uboot=$(git show "$commit:uefi/u-boot.rev")
+repo=${PSBOOT_UBOOT_REPO:-$temp/repository}
+if [ -z "${PSBOOT_UBOOT_REPO:-}" ]; then
+    git init -q "$repo"
+    git -C "$repo" fetch --quiet --no-tags --depth=1 https://github.com/u-boot/u-boot.git "$uboot"
+fi
+test "$(git -C "$repo" rev-parse "$uboot^{commit}")" = "$uboot"
+git -C "$repo" archive --format=tar --prefix=uboot/ "$uboot" -- . \
+    ':(exclude)tools/binman/test' ':(exclude)lib/mbedtls/external/mbedtls/tests' \
+    ':(exclude)lib/lwip/lwip/test' ':(exclude)drivers/video/fonts/*.ttf' \
+    ':(exclude)test/py' ':(exclude)doc' ':(exclude).github' |
+    xz -T1 -4 >"$temp/$archive-uboot.tar.xz"
+
+# Use the Debian-patched WPA tree. Pin the source descriptor and all of its payloads.
+wpa=${PSBOOT_WPA_DIR:-$temp}
+if [ -z "${PSBOOT_WPA_DIR:-}" ]; then
+    (cd "$wpa" && apt-get source --download-only wpa=2:2.11-10)
+fi
+(cd "$wpa" && sha256sum -c - <<'CHECKSUMS'
+9e9c4cb53d3e007c370c323198336dfc6904e1bcbeb9734f692bd00b1470a771  wpa_2.11-10.dsc
+4bc22d37533b53f0e9dfc4788cd7798457908dfb57e08ab5894a721061e66247  wpa_2.11.orig.tar.xz
+79e38950f62e79409cd9a25abbefe5a3b4358ae44f1875fd2fc30b661da7e2f5  wpa_2.11-10.debian.tar.xz
+CHECKSUMS
+)
+dpkg-source -x "$wpa/wpa_2.11-10.dsc" "$temp/hostap"
+cp "$temp/hostap/debian/copyright" "$temp/hostap/COPYING.Debian"
+tar -C "$temp" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$stamp" \
+    --exclude=hostap/debian --exclude=hostap/.pc -cf - hostap |
+    xz -T1 >"$temp/$archive-hostap.tar.xz"
+for f in "$temp/$archive"*.tar.xz; do
+    test -s "$f"
+    mv "$f" ../
+done

@@ -1,0 +1,114 @@
+#!/bin/sh
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+modules="$work/tree/lib/modules/6.0.0"
+mkdir -p "$modules/kernel" "$work/initrd" "$work/pad"
+touch "$modules/modules.order" "$modules/modules.builtin" "$modules/modules.builtin.modinfo"
+# Use a harmless placeholder to inspect the archive without booting it.
+logo=crates/psboot-logo/bgrt.svg
+PATH=/usr/bin:/bin NAME=sample INITRD_ONLY=1 WITH=keymap,logo PSBOOT_LOGO="$logo" PLUGINS=pad \
+    psboot-build /usr/bin/true "$work/tree" "$work/out" 2>"$work/messages" || {
+        cat "$work/messages" >&2
+        exit 1
+    }
+# The builder reports unconfigured optional sets even with explicit PLUGINS.
+if grep -Ev '^[a-z0-9-]+: no [A-Z0-9_, ]+, no plugin$' "$work/messages" >&2; then
+    exit 1
+fi
+set -- "$work"/out/psboot-*-pad.psb
+test "$#" = 1 && test -s "$1" || exit 1
+plugin=$1
+zstd -dc "$work/out/sample.initrd" >"$work/initrd.cpio"
+zstd -dc "$plugin" >"$work/pad.cpio"
+for kind in initrd pad; do
+    (cd "$work/$kind" && cpio -idm --quiet --no-absolute-filenames <"$work/$kind.cpio")
+done
+test -x "$work/initrd/init"
+test -s "$modules/modules.dep.bin"
+test -s "$work/initrd/lib/modules/6.0.0/modules.dep.bin"
+cmp /usr/bin/true "$work/initrd/bin/psboot"
+cmp /usr/bin/busybox "$work/initrd/bin/busybox"
+cmp "$logo" "$work/initrd/usr/share/psboot/logo.png"
+sets=crates/psboot-build/sets
+diff -r "$sets/keymap/files/usr/share/psboot/keymaps" "$work/initrd/usr/share/psboot/keymaps"
+diff -r "$sets/pad/files/usr/share/psboot/pads" "$work/pad/usr/share/psboot/pads"
+
+openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/key"
+openssl pkey -in "$work/key" -pubout -out "$work/pub"
+cp "$plugin" "$work/plain"
+psboot-build sign "$work/key" "$plugin"
+python3 - "$work" "$plugin" <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import sys
+
+work, plugin = map(Path, sys.argv[1:])
+plain = (work / "plain").read_bytes()
+signed = plugin.read_bytes()
+magic = b"~psboot signature appended~\n"
+assert signed.startswith(plain) and signed.endswith(magic)
+body = signed[len(plain):-len(magic)]
+assert int.from_bytes(body[-4:], "big") == len(body) - 4
+(work / "sig").write_bytes(body[:-4])
+(work / "message").write_bytes(b"psboot plugin v1\0" + sha256(plain).digest())
+PY
+openssl dgst -sha256 -verify "$work/pub" -signature "$work/sig" "$work/message"
+
+# Reuse the PE layout of psboot-core's test_stub without executable code.
+python3 - "$work/stub" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+data = bytearray(0x600)
+data[:2] = b"MZ"
+struct.pack_into("<I", data, 0x3c, 0x40)
+struct.pack_into("<4sHH", data, 0x40, b"PE\0\0", 0, 1)
+struct.pack_into("<HHH", data, 0x54, 0xf0, 0, 0x20b)
+struct.pack_into("<II", data, 0x58 + 32, 0x1000, 0x200)
+# The full build adds .osrel and .cmdline before the initrd and kernel.
+struct.pack_into("<II", data, 0x58 + 56, 0x2000, 0x400)
+struct.pack_into("<8sIIII", data, 0x148, b".text", 16, 0x1000, 0x200, 0x400)
+Path(sys.argv[1]).write_bytes(data)
+PY
+psboot-build uki "$work/stub" "$work/sample.efi" .linux:KERNEL ".initrd:@$work/out/sample.initrd"
+
+# Exercise the normal build path using only inert kernel and stub data.
+printf 'TEST KERNEL' >"$modules/vmlinuz"
+build_image() {
+    name=$1
+    shift
+    NAME="$name" STUB="$work/stub" PLUGINS=pad \
+        psboot-build /usr/bin/true "$work/tree" "$work/out" "$@" 2>"$work/messages" || {
+            cat "$work/messages" >&2
+            exit 1
+        }
+}
+build_image default
+build_image custom 'console=ttyS0 loglevel=5'
+
+python3 - "$work" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+work = Path(sys.argv[1])
+data = (work / "sample.efi").read_bytes()
+assert struct.unpack_from("<H", data, 0x46)[0] == 3
+for index, (name, payload) in enumerate([
+        (b".linux", b"KERNEL"),
+        (b".initrd", (work / "out/sample.initrd").read_bytes())], 1):
+    section, length, _, _, start = struct.unpack_from("<8sIIII", data, 0x148 + 40 * index)
+    assert section.rstrip(b"\0") == name and data[start:start+length] == payload
+
+for image, expected in [("default", b"quiet loglevel=3"), ("custom", b"console=ttyS0 loglevel=5")]:
+    data = (work / "out" / f"{image}.efi").read_bytes()
+    sections = {}
+    for index in range(struct.unpack_from("<H", data, 0x46)[0]):
+        name, length, _, _, start = struct.unpack_from("<8sIIII", data, 0x148 + 40 * index)
+        sections[name.rstrip(b"\0")] = data[start:start+length]
+    assert sections[b".cmdline"] == expected, (image, sections.get(b".cmdline"))
+    assert sections[b".linux"] == b"TEST KERNEL"
+    assert sections[b".initrd"] == (work / "out" / f"{image}.initrd").read_bytes()
+PY

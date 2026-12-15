@@ -1,0 +1,80 @@
+PSBoot on Debian
+================
+
+Installing psboot places the commands in /usr/bin and the boot files in
+/usr/lib/psboot. It leaves the EFI system partition (ESP), firmware boot
+order and existing boot loader unchanged. The systemd services are off by
+default. To migrate from the earlier split packages, install psboot with
+APT. The command and unit names stay the same.
+
+Inspect the images
+------------------
+
+    cd /usr/lib/psboot
+    sha256sum --check SHA256SUMS
+
+The architecture suffix is x86_64 on amd64 and aarch64 on arm64.
+psboot.efi points to the standard unified kernel image (UKI). The ZIP
+contains the bootable ESP layout, including the fallback loader, external
+plugins and U-Boot shim. The .linux and .initrd files are for loaders that
+start Linux directly. The minimal UKI and initrd omit the optional sets.
+The standard image includes Bluetooth, keymaps, network drivers, gamepad
+support and Wi-Fi. The plugins directory selects only the external sets
+needed with the standard image. The top-level .psb files also include
+the sets needed to extend a minimal image.
+
+The package supplies unsigned images and plugins. Systems enforcing
+Secure Boot require an appropriate signing and trust policy. Keep an
+independent recovery path and a backup of the ESP before deployment.
+The checksum file detects changes to the payloads. Use APT repository
+authentication to establish the origin of a package.
+
+Stage the standard loader
+-------------------------
+
+The following example writes to a new temporary directory. It does not
+change the running system's boot path.
+
+    stage=$(mktemp -d)
+    psbootctl --esp "$stage" --removable --no-variables \
+        --plugins /usr/lib/psboot/plugins install
+    find "$stage" -type f
+
+For an actual ESP, inspect its mount point and contents first. Without
+--no-variables, install can create a firmware boot entry and change
+BootOrder. With --removable, it writes the fallback path under EFI/BOOT.
+Do not unpack the ZIP over a populated ESP without reviewing its paths.
+
+With no image argument, install and update use PSBOOT_EFI if supplied,
+then /usr/lib/psboot/psboot.efi. The Debian command never replaces itself.
+An upstream EFI image executed as a shell script can install a separate
+copy in /usr/local/bin. Use the packaged /usr/bin/psbootctl instead.
+
+Upgrades
+--------
+
+An APT upgrade updates /usr/lib/psboot. An explicit psbootctl update or
+the optional psboot-update.service refreshes existing copies of the UKI
+and a previously installed uboot-shim. It does not refresh external
+plugins. Deploy matching plugins together with the new image, especially
+when the embedded kernel changes. The optional psboot-health service
+runs local checks before psboot-bless marks a boot successful.
+
+Platform files
+--------------
+
+The static psboot-build, psbootctl, psboot-install, live init, EFI stub
+and HTTPS module are supplied with architecture suffixes. psboot-rootfs.tar
+is for OS image builders and includes the upstream service enablement
+links. Extract it only into an intended image root. The installer can
+modify partitions and requires a platform-specific catalog and config.
+No installation target or remote catalog is selected by this package.
+
+To build an initramfs without touching an ESP, install busybox-static.
+For a complete UKI, supply a matching kernel tree and either the included
+PSBoot stub or systemd-ukify with systemd-boot-efi. The default systemd
+stub does not identify an image as PSBoot to psbootctl.
+
+    mkdir -p tree out
+    INITRD_ONLY=1 WITH=keymap PLUGINS=pad \
+        psboot-build /usr/lib/psboot/psboot ./tree ./out

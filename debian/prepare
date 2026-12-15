@@ -1,0 +1,124 @@
+#!/usr/bin/python3
+"""Prepare build-local assets and reversible offline Cargo workspaces."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+work = Path("debian/work")
+assets = work / "assets"
+backup = work / "locks"
+locks = [Path(directory) / "Cargo.lock" for directory in (".", "plugins", "stub", "tests/driver", "uefi", "winpe")]
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, **kwargs)
+
+
+def restore():
+    for lock in locks:
+        saved = backup / lock
+        if saved.exists():
+            saved.replace(lock)
+
+
+def lockfiles():
+    try:
+        for lock in locks:
+            if not lock.stat().st_size:
+                raise SystemExit(f"Empty lockfile: {lock}")
+            saved = backup / lock
+            saved.parent.mkdir(exist_ok=True, parents=True)
+            lock.replace(saved)
+            run("cargo", "generate-lockfile", "--offline", "--manifest-path", lock.with_name("Cargo.toml"))
+            if not lock.stat().st_size:
+                raise SystemExit(f"Failed to generate {lock}")
+    except BaseException:
+        restore()
+        raise
+
+
+def font_data():
+    from fontTools.ttLib import TTFont
+
+    # The Latin subset also contains the arrow keys and menu symbols.
+    ranges = "0020-007E,00A0-00AC,00AE-0148,014A-017F,2010-2027,2190-2193,25A1,25B3,25CB"
+    for weight in ("Regular", "SemiBold"):
+        name = f"Inter-{weight}.otf"
+        run(sys.executable, "-m", "fontTools.subset", Path("/usr/share/fonts/opentype/inter") / name,
+            "--unicodes=" + ranges, "--output-file=" + str(assets / name), "--no-recalc-timestamp")
+    with TTFont("/usr/share/fonts/opentype/terminus/ter-u18b_unicode.otb") as font:
+        table = font["EBDT"].strikeData[0]
+        chars = font.getBestCmap()
+        data = b"".join(table[chars[n]].imageData for n in range(32, 127))
+        if len(data) != 95 * 18 * 2:
+            raise SystemExit("Unexpected Terminus glyph dimensions")
+        (assets / "ter-u18b.bin").write_bytes(data)
+
+
+def test_wim():
+    first = work / "wim-first"
+    second = work / "wim-second"
+    system = second / "Windows/System32"
+    sources = second / "sources"
+    for directory in (first, system, sources):
+        directory.mkdir(parents=True, exist_ok=True)
+    (first / "readme").write_text("Test image\n")
+    (system / "count.txt").write_text("".join(f"{n}\n" for n in range(1, 9001)))
+    # Matching contents make wimlib deduplicate both paths, as the test requires.
+    content = bytes(range(256)) * 105 + bytes(range(56))
+    (system / "winpeshl.exe").write_bytes(content)
+    (sources / "same.exe").write_bytes(content)
+    image = assets / "test.wim"
+    image.unlink(missing_ok=True)
+    run("wimlib-imagex", "capture", first, image, "first", "--compress=LZX", "--chunk-size=32768", "--quiet")
+    run("wimlib-imagex", "append", second, image, "second", "--boot", "--quiet")
+
+
+def sysroot():
+    # Only the freestanding targets need core, compiler_builtins and alloc.
+    # The full Rust source workspace would also resolve std's compiler tests.
+    library = work / "sysroot/library"
+    library.mkdir(exist_ok=True, parents=True)
+    for name in ("core", "alloc", "compiler-builtins", "stdarch", "portable-simd"):
+        path = library / name
+        if not path.is_symlink():
+            path.symlink_to(Path("/usr/lib/rustlib/src/rust/library") / name)
+    (library / "Cargo.toml").write_text("""[workspace]
+members = ["core", "alloc", "compiler-builtins/compiler-builtins"]
+resolver = "3"
+[profile.release]
+opt-level = "s"
+panic = "abort"
+[profile.release.package.compiler_builtins]
+codegen-units = 10000
+""")
+    run("cargo", "generate-lockfile", "--offline", "--manifest-path", library / "Cargo.toml",
+        env=dict(os.environ, RUSTC_BOOTSTRAP="1"))
+
+
+def prepare():
+    restore()
+    assets.mkdir(parents=True, exist_ok=True)
+    # Exclude local administrator CAs from distributed images.
+    certs = sorted(Path("/usr/share/ca-certificates/mozilla").glob("*.crt"))
+    if not certs:
+        raise SystemExit("No Debian Mozilla CA certificates")
+    (assets / "mozilla.pem").write_bytes(b"".join(p.read_bytes().rstrip() + b"\n" for p in certs))
+    font_data()
+    if "nocheck" not in (os.getenv("DEB_BUILD_OPTIONS", "") + " " + os.getenv("DEB_BUILD_PROFILES", "")).split():
+        test_wim()
+    sysroot()
+    lockfiles()
+
+
+if sys.argv[1:] == ["clean"]:
+    restore()
+    if work.is_dir():
+        shutil.rmtree(work)
+elif sys.argv[1:] == ["configure"]:
+    prepare()
+else:
+    raise SystemExit("Usage: debian/prepare configure|clean")

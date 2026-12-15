@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+esp=$(mktemp -d)
+trap 'rm -rf "$esp"' EXIT
+psbootctl --help | grep -q 'psbootctl install'
+psbootctl --esp "$esp" config set quiet psboot.entry=example
+grep -Fx 'quiet psboot.entry=example' "$esp/psboot/config"
+psbootctl --esp "$esp" config unset quiet
+psbootctl --esp "$esp" config | grep -F 'config: psboot.entry=example'
+for unit in psboot-bless psboot-health psboot-update; do
+    file=/usr/lib/systemd/system/$unit.service
+    test -s "$file"
+    dpkg-query -S "$file" | grep -Fx "psboot: $file"
+    grep -q '^ExecStart=/usr/bin/psbootctl ' "$file"
+    for directory in /etc/systemd/system /usr/lib/systemd/system; do
+        if [ -d "$directory" ]; then
+            test -z "$(find "$directory" -mindepth 2 -name "$unit.service" -print)"
+        fi
+    done
+done
+debian/tests/esp
