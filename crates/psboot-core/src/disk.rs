@@ -362,7 +362,8 @@ fn look(e: &bls::Entry, dev: &Path, seen: &mut Looks) -> icon::Look {
         return l.clone();
     }
     fs::create_dir_all(text(OTHER)).ok();
-    if peek_as(&d, OTHER, subvol.is_some(), kind(&d)).is_err() {
+    if let Err(e) = peek_as(&d, OTHER, subvol.is_some(), kind(&d)) {
+        crate::debug!("{}: not mounted to read how its entries look ({e})", d.display());
         return icon::look(&tree, uki);
     }
     let top = Path::new(text(OTHER)).join(subvol.unwrap_or_default().trim_start_matches('/'));

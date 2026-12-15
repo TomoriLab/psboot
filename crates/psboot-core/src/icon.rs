@@ -33,7 +33,11 @@ const MAX: u64 = 2 << 20;
 /// os-release of its unified kernel image, when it has one.
 pub fn look(tree: &Path, uki: Option<&str>) -> Look {
     let rel = ["etc/os-release", "usr/lib/os-release"].iter().find_map(|f| read(tree, f));
-    let rel = rel.map(|b| String::from_utf8_lossy(&b).into_owned()).or(uki.map(String::from)).unwrap_or_default();
+    let rel = rel.map(|b| String::from_utf8_lossy(&b).into_owned()).or(uki.map(String::from));
+    let rel = rel.unwrap_or_else(|| {
+        crate::debug!("{}: no os-release", tree.display());
+        String::new()
+    });
     let own = [".VolumeIcon.png", ".VolumeIcon.svg", ".VolumeIcon.icns"].iter().find_map(|f| read(Path::new(MNT), f));
     let key = |k| osrel(&rel, k).unwrap_or_default();
     let id = key("ID");
@@ -60,14 +64,30 @@ fn logo(tree: &Path, name: &str) -> Option<Vec<u8>> {
     if name.contains('/') {
         return None;
     }
-    let theme = |size: &str, ext: &str| format!("usr/share/icons/hicolor/{size}/apps/{name}.{ext}");
-    ["512x512", "256x256"]
+    let theme = |size: &str, ext: &'static str| {
+        let dir = format!("usr/share/icons/hicolor/{size}");
+        contexts(tree, &dir).into_iter().map(move |c| format!("{dir}/{c}/{name}.{ext}"))
+    };
+    let found = ["512x512", "256x256"]
         .iter()
-        .map(|s| theme(s, "png"))
-        .chain([theme("scalable", "svg")])
-        .chain(["192x192", "128x128", "96x96", "64x64", "48x48"].iter().map(|s| theme(s, "png")))
+        .flat_map(|s| theme(s, "png"))
+        .chain(theme("scalable", "svg"))
+        .chain(["192x192", "128x128", "96x96", "64x64", "48x48"].iter().flat_map(|s| theme(s, "png")))
         .chain(["png", "svg"].iter().map(|e| format!("usr/share/pixmaps/{name}.{e}")))
-        .find_map(|f| read(tree, &f))
+        .find_map(|f| read(tree, &f));
+    if found.is_none() {
+        crate::debug!("{}: no picture of its logo {name}", tree.display());
+    }
+    found
+}
+
+/// The folders of `dir`, a theme's icons of one size: apps first, then the others, as Bazzite's logo is in places.
+fn contexts(tree: &Path, dir: &str) -> Vec<String> {
+    let found = rooted::real(tree, dir).and_then(std::fs::read_dir).into_iter().flatten().flatten();
+    let mut others: Vec<String> =
+        found.filter_map(|e| e.file_name().into_string().ok()).filter(|n| n != "apps").collect();
+    others.sort();
+    [String::from("apps")].into_iter().chain(others).collect()
 }
 
 /// `rel` in `tree`, links followed as if `tree` were / ([`rooted::real`]).
@@ -117,6 +137,16 @@ mod tests {
         fs::write(out.join("apps/secret.png"), b"S").unwrap();
         std::os::unix::fs::symlink(&out, t.join("usr/share/icons/hicolor/512x512")).unwrap();
         assert_eq!(logo(&t, "secret"), None);
+        // Bazzite's, a link in places beside what it names.
+        let places = t.join("usr/share/icons/hicolor/scalable/places");
+        fs::create_dir_all(&places).unwrap();
+        fs::write(places.join("distributor-logo.svg"), b"svg").unwrap();
+        std::os::unix::fs::symlink("distributor-logo.svg", places.join("bazzite-logo.svg")).unwrap();
+        assert_eq!(logo(&t, "bazzite-logo").as_deref(), Some(&b"svg"[..]));
+        // apps before the other folders of a size.
+        fs::create_dir_all(t.join("usr/share/icons/hicolor/scalable/apps")).unwrap();
+        fs::write(t.join("usr/share/icons/hicolor/scalable/apps/bazzite-logo.svg"), b"app").unwrap();
+        assert_eq!(logo(&t, "bazzite-logo").as_deref(), Some(&b"app"[..]));
         fs::remove_dir_all(&top).unwrap();
     }
 }
