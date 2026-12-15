@@ -62,8 +62,11 @@ if [ "$cfg" != psboot ]; then
     cp "$UBOOT/$bin" "$out"
     exit
 fi
-UBOOT_BIN=$(realpath "$UBOOT/$bin") cargo build -q --release --locked --target x86_64-unknown-none \
-    --manifest-path "${SHIM:-$here/pc}/Cargo.toml" --target-dir "$work/target"
+# A Rust without this target's core (a distribution's) builds it from rust-src.
+std=
+ls "$(rustc --print target-libdir --target x86_64-unknown-none)"/libcore-*.rlib > /dev/null 2>&1 || std="-Z build-std=core"
+UBOOT_BIN=$(realpath "$UBOOT/$bin") RUSTC_BOOTSTRAP=1 cargo build -q --release --locked --target x86_64-unknown-none \
+    --manifest-path "${SHIM:-$here/pc}/Cargo.toml" --target-dir "$work/target" $std
 cd "$work"
 ld -T "$here/shim.ld" -static -z noexecstack --no-warn-rwx-segments --gc-sections -u _start \
     target/x86_64-unknown-none/release/*.a -o shim.elf

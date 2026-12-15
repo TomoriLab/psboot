@@ -3,8 +3,12 @@
 %global snapshot 19700101000000-g000000000000
 %global openssl 3.5.10
 %global libnl 3.12.0
-%global shortcommit %(c=%{commit}; echo ${c:0:12})
-%global date %(b=%{snapshot}; echo ${b:0:8})
+%global musl 1.2.6
+%global musl_sha512 1adad96eddb3a2eb0cacb3e363b0046568925fcdd75cf8b0503f2139df1f693d64730779ca0ce8131b7624ab2d37f4247bb1d3393c523de6e30d2b1d7732555c
+# Rusts besides srpm.sh's whose std crates (-Z build-std) it vendors too: EL's.
+%global std_rusts 1.97.1
+%global shortcommit %(c=%{commit}; echo ${c:0:7})
+%global date %(b=%{snapshot}; echo ${b:0:8}.${b:8:4})
 # The images, plugins and static programs go in as psboot's build makes them: not stripped, no debuginfo.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
@@ -23,15 +27,22 @@ Source1:        psboot-%{commit}-vendor.tar.gz
 Source2:        psboot-%{commit}-sources.tar
 Source3:        openssl-%{openssl}.tar.gz
 Source4:        libnl-%{libnl}.tar.gz
+Source5:        musl-%{musl}.tar.gz
 ExclusiveArch:  x86_64 aarch64
 
 BuildRequires:  cargo rust rust-src lld
+%if 0%{?fedora}
 %ifarch x86_64
 BuildRequires:  rust-std-static-x86_64-unknown-none
 %endif
-BuildRequires:  gcc gcc-c++ make perl musl-gcc musl-libc-static glibc-static
-BuildRequires:  bc bison flex elfutils-libelf-devel openssl openssl-devel gnutls-devel libuuid-devel dtc
-BuildRequires:  python3-devel python3-setuptools python3-pyelftools python3-libfdt swig
+%endif
+# EPEL 9 has no musl: built here, as OpenSSL is.
+%if 0%{?rhel} != 9
+BuildRequires:  musl-gcc musl-libc-static
+%endif
+BuildRequires:  gcc gcc-c++ make perl glibc-static
+BuildRequires:  bc bison flex elfutils-libelf-devel openssl openssl-devel gnutls-devel libuuid-devel
+BuildRequires:  python3
 BuildRequires:  gnupg2 git-core kmod cpio zstd xz zip busybox pkgconf-pkg-config systemd-rpm-macros
 Requires:       kmod
 Recommends:     %{name}-images = %{version}-%{release}
@@ -58,7 +69,8 @@ for machines without UEFI. The images are not signed for Secure Boot.
 %prep
 echo "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  %{SOURCE3}" | sha256sum -c
 echo "fc51ca7196f1a3f5fdf6ffd3864b50f4f9c02333be28be4eeca057e103c0dd18  %{SOURCE4}" | sha256sum -c
-%setup -q -n psboot-%{commit} -a 1 -a 2 -a 3 -a 4
+echo "%{musl_sha512}  %{SOURCE5}" | sha512sum -c
+%setup -q -n psboot-%{commit} -a 1 -a 2 -a 3 -a 4 -a 5
 mkdir -p .cargo-home
 cat > .cargo-home/config.toml <<EOT
 [source.crates-io]
@@ -71,6 +83,14 @@ EOT
 
 %build
 export CARGO_HOME=$PWD/.cargo-home PSBOOT_SOURCES=$PWD/sources PSBOOT_JOBS=%{_smp_build_ncpus} BUILD=%{snapshot}
+RUSTC_BOOTSTRAP=1 cargo metadata -q --locked --format-version 1 > /dev/null \
+    --manifest-path "$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml" ||
+    { echo "std's crates of $(rustc -V) are not vendored: add its version to std_rusts" >&2; exit 1; }
+%if 0%{?rhel} == 9
+(cd musl-%{musl} && ./configure -q --prefix="$PWD/../musl" --disable-shared && make -s -j%{_smp_build_ncpus} &&
+    make -s install)
+export PATH=$PWD/musl/bin:$PATH
+%endif
 # OpenSSL and libnl for the static wpa_supplicant: Fedora has neither as a static library.
 s=$PWD/static
 (cd openssl-%{openssl} && ./Configure --prefix="$s" --libdir=lib no-shared no-tests no-docs &&
@@ -111,5 +131,5 @@ ln -s psboot-%{_arch}.efi %{buildroot}%{_prefix}/lib/psboot/psboot.efi
 %{_prefix}/lib/psboot/
 
 %changelog
-* Tue Dec 15 2026 eseiker <285361+eseiker@users.noreply.github.com> - 0.1.0^20261215git000000000000-1
+* Tue Dec 15 2026 eseiker <285361+eseiker@users.noreply.github.com> - 0.1.0^20261215.0000git0000000-1
 - Snapshot builds of psboot's main branch.
