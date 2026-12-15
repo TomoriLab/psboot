@@ -17,7 +17,11 @@ CONTAINERFILE
     # Its initramfs has bootc's module, which mounts the composefs root.
     podman run --rm "$IMG" sh -c 'bootc --version; rpm -q kernel systemd; lsinitrd /usr/lib/modules/*/initramfs.img | grep -E "initramfs-setup|bootc-root-setup"'
 else
-    podman pull -q "$IMG" > /dev/null
+    for try in 1 2 3; do
+        podman pull -q "$IMG" > /dev/null && break
+        if [ "$try" = 3 ]; then exit 1; fi
+        sleep 30
+    done
 fi
 rm -f "$OUT"
 truncate -s 12G "$OUT"

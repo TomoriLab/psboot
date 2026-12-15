@@ -257,7 +257,12 @@ jobs:
         if: steps.fedora.outputs.cache-hit != 'true'
         run: |
           mkdir -p work/fedora/usr/lib
-          sudo podman pull -q "quay.io/fedora/fedora-bootc:$FEDORA"
+          # quay.io's CDN sometimes drops a blob midway.
+          for try in 1 2 3; do
+            sudo podman pull -q "quay.io/fedora/fedora-bootc:$FEDORA" && break
+            if [ "$try" = 3 ]; then exit 1; fi
+            sleep 30
+          done
           sudo cp -r "$(sudo podman image mount "quay.io/fedora/fedora-bootc:$FEDORA")/usr/lib/modules" work/fedora/usr/lib/
           sudo chown -R "$USER" work/fedora
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
