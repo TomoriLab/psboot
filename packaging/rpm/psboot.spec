@@ -8,7 +8,7 @@
 # Rusts besides srpm.sh's whose std crates (-Z build-std) it vendors too: EL's.
 %global std_rusts 1.97.1
 %global shortcommit %(c=%{commit}; echo ${c:0:7})
-%global date %(b=%{snapshot}; echo ${b:0:8}.${b:8:4})
+%global date %(b=%{snapshot}; echo ${b:0:12})
 # The images, plugins and static programs go in as psboot's build makes them: not stripped, no debuginfo.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
@@ -17,7 +17,7 @@
 %undefine _auto_set_build_flags
 
 Name:           psboot
-Version:        0.1.0^%{date}git%{shortcommit}
+Version:        0.1.0^%{date}g%{shortcommit}
 Release:        1%{?dist}
 Summary:        Boot loader that is a small Linux: boot menu, unified kernel images, plugins
 License:        Apache-2.0 AND GPL-2.0-only AND GPL-2.0-or-later AND BSD-3-Clause AND LGPL-2.1-only AND (MIT OR Apache-2.0)
@@ -131,5 +131,5 @@ ln -s psboot-%{_arch}.efi %{buildroot}%{_prefix}/lib/psboot/psboot.efi
 %{_prefix}/lib/psboot/
 
 %changelog
-* Tue Dec 15 2026 eseiker <285361+eseiker@users.noreply.github.com> - 0.1.0^20261215.0000git0000000-1
+* Tue Dec 15 2026 eseiker <285361+eseiker@users.noreply.github.com> - 0.1.0^202612150000g0000000-1
 - Snapshot builds of psboot's main branch.
