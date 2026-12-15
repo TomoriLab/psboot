@@ -16,7 +16,7 @@ use psboot_json::{Json, quote};
 pub const DIR: &str = "usr/lib/psboot/plugins";
 
 /// Raised when [`Host`] or what the lines say changes.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// What psboot hands a plugin as it starts it.
 #[repr(C)]
@@ -140,6 +140,9 @@ pub trait Plugin: Sync {
     fn prepare(&self, _b: &mut Boot) {}
     /// The kexec is next.
     fn stop(&self) {}
+    /// The kexec is now: psboot's root and the plugins' disks are unmounted, all is synced. Not when the root stays
+    /// mounted.
+    fn kexec(&self) {}
     /// On its own thread, from [`spawn`].
     fn thread(&self, _id: &str) {}
     /// `url` into the file `to` if it takes such URLs (https://): `max` bytes at most, `headers` to its host only.
@@ -171,6 +174,7 @@ pub enum Hook {
     Picked(Place, String),
     Prepare(Boot),
     Stop,
+    Kexec,
     Thread(String),
     Get { url: String, to: String, max: u64, headers: Vec<String> },
     Address(String),
@@ -495,6 +499,7 @@ impl Hook {
             Hook::Picked(p, id) => fields(&[("picked", fields(&[("place", q(p.name())), ("id", q(id))]))]),
             Hook::Prepare(b) => fields(&[("prepare", b.json())]),
             Hook::Stop => fields(&[("stop", "true".into())]),
+            Hook::Kexec => fields(&[("kexec", "true".into())]),
             Hook::Thread(id) => fields(&[("thread", q(id))]),
             Hook::Get { url, to, max, headers } => fields(&[("get", get_json(url, to, *max, headers))]),
             Hook::Address(t) => fields(&[("address", q(t))]),
@@ -521,6 +526,7 @@ impl Hook {
             "picked" => Hook::Picked(Place::from(&str_of(v, "place"))?, str_of(v, "id")),
             "prepare" => Hook::Prepare(Boot::from(v)),
             "stop" => Hook::Stop,
+            "kexec" => Hook::Kexec,
             "thread" => Hook::Thread(text()),
             "get" => {
                 let (url, to, max, headers) = get_from(v);
@@ -553,6 +559,7 @@ impl Hook {
                 return Answer::Boot(b);
             }
             Hook::Stop => p.stop(),
+            Hook::Kexec => p.kexec(),
             Hook::Thread(id) => p.thread(&id),
             Hook::Get { url, to, max, headers } => {
                 return match p.get(&url, &to, max, &headers) {

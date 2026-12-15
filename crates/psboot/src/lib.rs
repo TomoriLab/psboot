@@ -385,6 +385,10 @@ pub trait Plugin: Sync {
     /// The entry's kernel is loaded; the kexec is next.
     fn stop(&self) {}
 
+    /// The kexec is now: /mnt and what the plugins mounted are unmounted, all is synced. Not when /mnt stays
+    /// mounted.
+    fn kexec(&self) {}
+
     /// Restarts or shuts down the machine its own way: true when it took it, and then it returns only when that
     /// failed.
     fn power(&self, _p: Power) -> bool {
@@ -1142,7 +1146,8 @@ pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -
             bli::exec_time();
         }
     };
-    let err = kexec::exec(&loaded, &initrd, cmdline, b.stub.tree.as_deref(), &measured, &before).unwrap_err();
+    let last = || each(|p| p.kexec());
+    let err = kexec::exec(&loaded, &initrd, cmdline, b.stub.tree.as_deref(), &measured, &before, &last).unwrap_err();
     let unsigned = matches!(
         err.raw_os_error(),
         Some(libc::EPERM | libc::EKEYREJECTED | libc::ENOKEY | libc::EBADMSG | libc::ENODATA)

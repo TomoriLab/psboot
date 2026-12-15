@@ -18,6 +18,11 @@ const ESP: &str = "/proc/device-tree/chosen/asahi,efi-system-partition";
 /// The volume group iBoot started (the stub's), where m1n1 passes it on (aurora-silicon's).
 const STARTED: &str = "/proc/device-tree/chosen/apfs-preboot-uuid";
 const ALT_BOOT: &[u8] = b"alt-boot-volume";
+/// The driver of the USB-C ports' controllers, CD321x on a Mac. It has no shutdown: a start it is in the middle of
+/// at a kexec is cut halfway, and the next kernel may leave the port dead (the keyboard, trackpad or Ethernet adapter
+/// behind it). Unbound, the port's role is none, its dwc3 and PHY are reset and the next kernel starts them as at a
+/// boot; the power it negotiated stays.
+const PORTS: &str = "/sys/bus/i2c/drivers/tps6598x";
 
 #[derive(Clone)]
 struct Found {
@@ -83,6 +88,49 @@ impl host::Plugin for Apple {
         host::tell(&format!("Cannot start {}", f.group.name), &e);
         Picked::Nothing
     }
+
+    fn kexec(&self) {
+        if let Some(said) = release(PORTS) {
+            host::log(&format!("apple: {said}"));
+        }
+    }
+}
+
+/// Unbinds the Apple devices bound to the driver `d`, a /sys/bus/*/drivers/ directory; which, and how long it took.
+fn release(d: &str) -> Option<String> {
+    let fd = rustix::fs::open(d, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let mut dir = rustix::fs::Dir::read_from(&fd).ok()?;
+    let mut devices = Vec::new();
+    while let Some(Ok(e)) = dir.next() {
+        let n = e.file_name().to_string_lossy().to_string();
+        let apple = |c: Vec<u8>| c.split(|&b| b == 0).any(|c| c == b"apple,cd321x");
+        // Its devices are links, `module` too, which has no of_node.
+        if e.file_type() == rustix::fs::FileType::Symlink
+            && host::read_file(&format!("{d}/{n}/of_node/compatible"), 4096).is_ok_and(apple)
+        {
+            devices.push(n);
+        }
+    }
+    if devices.is_empty() {
+        return None;
+    }
+    devices.sort();
+    let t = seconds();
+    let unbind = |n: &String| {
+        let fd = rustix::fs::open(format!("{d}/unbind").as_str(), OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty());
+        match fd.and_then(|fd| rustix::io::write(&fd, n.as_bytes())) {
+            Ok(_) => n.clone(),
+            Err(e) => format!("{n} not ({e})"),
+        }
+    };
+    let done: Vec<String> = devices.iter().map(unbind).collect();
+    let driver = d.rsplit('/').next().unwrap_or(d);
+    Some(format!("{driver}: {} unbound before the kexec, in {:.2} s", done.join(", "), seconds() - t))
+}
+
+fn seconds() -> f64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
 }
 
 /// The stub of `esp`, for an m1n1 that does not say which it was: an APFS container right next to it on the disk (the Asahi installer puts it before; moved, it
@@ -329,6 +377,28 @@ mod tests {
             d[e + 16..e + 32].copy_from_slice(id);
         }
         d
+    }
+
+    #[test]
+    fn released() {
+        extern crate std;
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let at = std::env::temp_dir().join(format!("psboot-apple-released-{}", std::process::id()));
+        let (driver, devices) = (at.join("tps6598x"), at.join("devices"));
+        for (n, compatible) in [("0-0038", "apple,cd321x\0"), ("1-0038", "ti,tps6598x\0")] {
+            fs::create_dir_all(devices.join(n).join("of_node")).unwrap();
+            fs::write(devices.join(n).join("of_node/compatible"), compatible).unwrap();
+            fs::create_dir_all(&driver).unwrap();
+            symlink(devices.join(n), driver.join(n)).unwrap();
+        }
+        symlink(&devices, driver.join("module")).unwrap();
+        fs::write(driver.join("unbind"), "").unwrap();
+        let said = release(driver.to_str().unwrap()).unwrap();
+        assert!(said.starts_with("tps6598x: 0-0038 unbound before the kexec, in "), "{said}");
+        assert_eq!(fs::read_to_string(driver.join("unbind")).unwrap(), "0-0038", "the Mac's alone");
+        fs::remove_dir_all(&at).unwrap();
+        assert_eq!(release(driver.to_str().unwrap()), None, "no driver");
     }
 
     #[test]

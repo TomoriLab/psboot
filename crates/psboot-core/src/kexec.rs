@@ -163,7 +163,8 @@ fn locks(cmdline: &str) -> bool {
 }
 
 /// Does not return when it works. `tree`: the entry's own DeviceTree. `loaded` runs once the kernel is loaded
-/// (its error unloads it), then `before` once the root is unmounted.
+/// (its error unloads it), then `before` once the root is unmounted, then `last` once all is synced; not while the
+/// root stays mounted, whose disk `last` may take away (a USB drive behind a port it resets).
 pub fn exec(
     kernel: &Path,
     initrd: &Path,
@@ -171,6 +172,7 @@ pub fn exec(
     tree: Option<&[u8]>,
     loaded: &dyn Fn() -> io::Result<()>,
     before: &dyn Fn(),
+    last: &dyn Fn(),
 ) -> io::Result<()> {
     let l = Loader::pick(tree);
     l.load(kernel, initrd, cmdline)?;
@@ -178,16 +180,21 @@ pub fn exec(
         l.unload();
         return Err(e);
     }
+    let mut unmounted = true;
     if unsafe { libc::umount(crate::MNT_C.as_ptr()) } != 0 {
         let e = io::Error::last_os_error();
         // EINVAL: nothing is mounted there.
         if e.raw_os_error() != Some(libc::EINVAL) {
             crate::log!("{} stays mounted: {e}", crate::MNT);
+            unmounted = false;
         }
     }
     before();
     // The kexec reboot syncs nothing.
     unsafe { libc::sync() };
+    if unmounted {
+        last();
+    }
     Err(l.start())
 }
 

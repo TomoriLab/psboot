@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// The hooks only [`crate::run`] and [`crate::launch`] call, or the menu's screen, or [`crate::setup`], which
 /// unmounts /mnt: implemented below, so their signatures are pinned, but not called.
-const PINNED: [&str; 17] = [
+const PINNED: [&str; 18] = [
     "not_passed",
     "early",
     "home",
@@ -29,6 +29,7 @@ const PINNED: [&str; 17] = [
     "fetch",
     "prepare",
     "boot",
+    "kexec",
 ];
 
 static CALLED: Mutex<Vec<&'static str>> = Mutex::new(vec![]);
@@ -229,6 +230,10 @@ impl Plugin for Hooks {
 
     fn stop(&self) {
         called("stop");
+    }
+
+    fn kexec(&self) {
+        called("kexec");
     }
 
     fn power(&self, _p: Power) -> bool {

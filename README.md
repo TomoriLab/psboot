@@ -168,7 +168,8 @@ code (`crates/psboot-plugin`); under Secure Boot firmware, keymaps, programs and
 - `apple` (arm64): macOS and the other systems in an Apple Silicon Mac's boot picker, started by iBoot after a
   restart (asahi-bless's `--next`), when psboot came from m1n1; not psboot's own stub, which m1n1's
   `/chosen/apfs-preboot-uuid` names (aurora-silicon's m1n1 passes it on; Asahi's does not), else the small APFS
-  container next to the ESP
+  container next to the ESP; last before a kexec, it unbinds the Mac's USB-C ports for the next kernel to start them
+  anew
 - `uefi` (x86_64): U-Boot's UEFI for the entry when psboot was started without UEFI
 
 Network boot, what is trusted: an entry whose files come from an `https://` server that `psboot.url=`, an address

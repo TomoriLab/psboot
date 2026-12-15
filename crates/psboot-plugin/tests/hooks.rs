@@ -63,6 +63,10 @@ impl Plugin for Every {
         self.called("stop");
     }
 
+    fn kexec(&self) {
+        self.called("kexec");
+    }
+
     fn thread(&self, id: &str) {
         assert_eq!(id, "worker");
         self.called("thread");
@@ -100,6 +104,7 @@ fn method(h: &Hook) -> &'static str {
         Hook::Picked(..) => "picked",
         Hook::Prepare(_) => "prepare",
         Hook::Stop => "stop",
+        Hook::Kexec => "kexec",
         Hook::Thread(_) => "thread",
         Hook::Get { .. } => "get",
         Hook::Address(_) => "address",
@@ -133,6 +138,7 @@ fn every_hook_is_called_through_its_line() {
         (Hook::Picked(Place::Advanced, "rescan".into()), Answer::Rescan),
         (Hook::Prepare(boot.clone()), Answer::Boot(Boot { extra: vec!["prepared".into()], ..boot })),
         (Hook::Stop, Answer::Done),
+        (Hook::Kexec, Answer::Done),
         (Hook::Thread("worker".into()), Answer::Done),
         (get("https://a/b"), Answer::Size(7)),
         (get("https://a/missing"), Answer::Status(Status { code: 404, authenticate: None })),

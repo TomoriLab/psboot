@@ -227,6 +227,10 @@ impl crate::Plugin for Files {
             }
         }
     }
+
+    fn kexec(&self) {
+        all(|| Hook::Kexec);
+    }
 }
 
 /// Loads the shared objects in DIR that are not loaded yet.
