@@ -145,11 +145,18 @@ pub(crate) fn opts() -> Opts {
         false => all.split_whitespace().count() - psboot_core::kernel_cmdline().split_whitespace().count(),
         true => 0,
     };
+    let kernel = psboot_core::kernel_cmdline();
+    let at = match kexec::locked_down() {
+        true => all.split_whitespace().count().saturating_sub(kernel.split_whitespace().count()),
+        false => 0,
+    };
+    let stub = at..at + stub_added(&kernel, stub_added_var().as_deref());
     let mut dashes = false;
     for (n, arg) in all.split_whitespace().enumerate() {
         let (k, v) = psboot_core::config::key_value(arg);
         dashes |= arg == "--";
         match (own(k), v) {
+            _ if stub.contains(&n) => {}
             (Some("root"), Some(v)) => o.root = Some(v.into()),
             (Some("entry"), Some(v)) => o.entry = Some(v.into()),
             (Some("menu"), Some(v)) => o.menu = v.parse().ok().or(o.menu),
@@ -169,6 +176,24 @@ pub(crate) fn opts() -> Opts {
         }
     }
     o
+}
+
+/// How many words at the start of psboot's kernel command line psboot-stub added (`lockdown=integrity` under Secure
+/// Boot): those `added` names, when the line starts with them.
+fn stub_added(kernel: &str, added: Option<&str>) -> usize {
+    let added: Vec<&str> = added.unwrap_or_default().split_whitespace().collect();
+    match kernel.split_whitespace().take(added.len()).eq(added.iter().copied()) {
+        true => added.len(),
+        false => 0,
+    }
+}
+
+/// psboot-stub's StubOptionsAdded, set this boot: volatile, for boot and runtime services.
+fn stub_added_var() -> Option<String> {
+    use psboot_core::efivar::{PSBOOT, name, path};
+    let v = fs::read(path(&name("StubOptionsAdded", PSBOOT))).ok()?;
+    let text = v.strip_prefix(&6u32.to_le_bytes()[..])?.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c));
+    Some(String::from_utf16_lossy(&text.take_while(|&c| c != 0).collect::<Vec<_>>()))
 }
 
 /// `psboot.<key>=` that says where the boot comes from or goes: locked down, only the kernel's command line's.
@@ -1429,6 +1454,17 @@ mod tests {
         assert_eq!(p(false, false), (false, false, true, true, true));
         assert_eq!(p(true, true), (false, false, false, false, false), "locked down: no command line");
         assert_eq!(p(true, false), (false, false, false, false, false));
+    }
+
+    #[test]
+    fn the_stubs_words_are_not_passed_on() {
+        let added = Some("lockdown=integrity");
+        assert_eq!(stub_added("lockdown=integrity quiet psboot.menu=5", added), 1);
+        // A UKI's own .cmdline has it, not first, or it is the only one: the stub added nothing.
+        assert_eq!(stub_added("quiet lockdown=integrity", added), 0);
+        assert_eq!(stub_added("lockdown=integrity quiet", None), 0);
+        assert_eq!(stub_added("lockdown=integrity quiet", Some("")), 0);
+        assert_eq!(stub_added("lockdown=integrity", Some("lockdown=integrity nr_cpus=1")), 0);
     }
 
     #[test]

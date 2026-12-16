@@ -104,7 +104,9 @@ unsafe fn run(image: Handle, st: *const SystemTable, start: u64) -> Result<Statu
     step(4);
     let kli = unsafe { efi::protocol::<LoadedImageProtocol>(bs, kernel, &LoadedImageProtocol::GUID) };
     let kli = unsafe { &mut *kli.ok_or(Status::LOAD_ERROR)? };
-    let args = build_cmdline(this, given, sb, &addons, tree.spin, menu, dir);
+    let mut args = build_cmdline(this, given, sb, &addons, tree.spin, menu, dir);
+    let lockdown = efi::enforced(table) && !locks_down(args.line());
+    args.lockdown = unsafe { vars::added(table, lockdown.then_some(LOCKDOWN)) };
     unsafe { args.set(bs, kli) }?;
     if role == Role::Stub {
         let (image, params) = unsafe { measure::measure(bs, this, profile, tree.machine, &args) };
@@ -227,6 +229,7 @@ unsafe fn pick_devicetree<I: Iterator<Item = Pe<'static>>>(
 /// The kernel's arguments: `given`, else this image's .cmdline, then the addons', for CPUs on a spin table
 /// nr_cpus=1 (psboot keeps to one CPU, and the next kernel starts them), and for a key pressed at the firmware's
 /// console psboot's menu without a countdown; as the boot loader, the partition it was started from (`psboot.dir=`).
+/// Under Secure Boot [`LOCKDOWN`] first, where nothing locks the kernel down; not measured, as it follows from what is.
 pub struct Args<'a> {
     pub given: &'static [u16],
     own: &'static [u8],
@@ -234,7 +237,10 @@ pub struct Args<'a> {
     spin: bool,
     menu: bool,
     dir: Option<&'static [u8]>,
+    lockdown: bool,
 }
+
+const LOCKDOWN: &[u8] = b"lockdown=integrity";
 
 /// The option [`vars::dir_option`] gives, unless the arguments name the directory themselves.
 const DIR: &[u8] = b"psboot.dir=";
@@ -254,12 +260,26 @@ impl Args<'_> {
         addons.filter(|t| !t.is_empty()).chain(one).chain(menu).chain(dir)
     }
 
+    /// The arguments without [`LOCKDOWN`].
+    fn line(&self) -> impl Iterator<Item = u16> + '_ {
+        let first = self.given.iter().copied().chain(self.own.iter().map(|&b| b as u16));
+        first.chain(self.extra().flat_map(|t| once(b' ' as u16).chain(t.iter().map(|&b| b as u16))))
+    }
+
     /// As the kernel's load options.
     unsafe fn set(&self, bs: &BootServices, kli: &mut LoadedImageProtocol) -> Result<(), Status> {
-        let len = self.given.len() + self.own.len() + self.extra().map(|t| t.len() + 1).sum::<usize>();
+        let lead = if self.lockdown { LOCKDOWN.len() + 1 } else { 0 };
+        let len = lead + self.given.len() + self.own.len() + self.extra().map(|t| t.len() + 1).sum::<usize>();
         if len > 0 {
             let w = unsafe { core::slice::from_raw_parts_mut(pages(bs, (len + 1) * 2)? as *mut u16, len + 1) };
-            let n = arguments(w, self.given, self.own, self.extra());
+            for (w, &b) in w.iter_mut().zip(LOCKDOWN.iter().chain(b" ")).take(lead) {
+                *w = b as u16;
+            }
+            let n = match arguments(&mut w[lead..], self.given, self.own, self.extra()) {
+                0 => lead.saturating_sub(1),
+                n => lead + n,
+            };
+            w[n] = 0;
             kli.load_options = w.as_ptr() as *const c_void;
             kli.load_options_size = ((n + 1) * 2) as u32;
         }
@@ -280,7 +300,32 @@ fn build_cmdline<'a>(
     let cmdline = this.section(b".cmdline");
     let given = if sb && cmdline.is_some() { &[] } else { given };
     let own = if given.is_empty() { cmdline.map_or(&[][..], text) } else { &[] };
-    Args { given, own, addons, spin, menu, dir }
+    Args { given, own, addons, spin, menu, dir, lockdown: false }
+}
+
+/// Whether a kernel argument before any "--" locks the kernel down: such a word of its own, unquoted.
+fn locks_down(line: impl Iterator<Item = u16>) -> bool {
+    const LOCKS: [&[u8]; 2] = [b"lockdown=integrity", b"lockdown=confidentiality"];
+    let (mut word, mut n, mut quoted) = ([0u16; 24], 0, false);
+    for c in line.chain(once(b' ' as u16)) {
+        quoted ^= c == b'"' as u16;
+        if quoted || !(c < 0x80 && (c as u8 == 0x0b || (c as u8).is_ascii_whitespace())) {
+            if let Some(w) = word.get_mut(n) {
+                *w = c;
+            }
+            n += 1;
+            continue;
+        }
+        let is = |t: &[u8]| n == t.len() && word.iter().zip(t).all(|(&a, &b)| a == b as u16);
+        if is(b"--") {
+            return false;
+        }
+        if LOCKS.iter().any(|&t| is(t)) {
+            return true;
+        }
+        n = 0;
+    }
+    false
 }
 
 /// A section's text: up to its NUL, without the spaces around it.
@@ -355,4 +400,21 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
         }
     }
     loop {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lockdown_is_added_unless_an_argument_locks_down() {
+        let locks = |s: &str| locks_down(s.encode_utf16());
+        assert!(locks("quiet lockdown=integrity") && locks("lockdown=confidentiality\tquiet"));
+        assert!(!locks("") && !locks("quiet loglevel=3"));
+        // The kernel takes none of these as lockdown.
+        assert!(!locks("lockdown=none") && !locks("lockdown=integrityx") && !locks("xlockdown=integrity"));
+        assert!(!locks("a=\"b lockdown=integrity\"") && !locks("\"lockdown=integrity\""));
+        assert!(!locks("quiet -- lockdown=integrity"), "init's");
+        assert!(locks("lockdown=integrity -- x"));
+    }
 }

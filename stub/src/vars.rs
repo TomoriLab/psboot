@@ -183,6 +183,17 @@ pub unsafe fn starting(st: &SystemTable) {
     }
 }
 
+/// The words this stub added to the kernel's arguments, for psboot not to pass on: StubOptionsAdded under psboot's
+/// vendor GUID, removed first whatever its attributes. Whether it was set.
+pub unsafe fn added(st: &SystemTable, words: Option<&[u8]>) -> bool {
+    unsafe {
+        let rt = &*st.runtime_services;
+        let name = b"StubOptionsAdded\0".map(u16::from);
+        let _ = (rt.set_variable)(name.as_ptr(), &efi::PSBOOT, VariableAttributes::empty(), 0, null_mut());
+        words.is_some_and(|w| set_in(rt, &efi::PSBOOT, &name, Text::new().ascii(w).get(), true))
+    }
+}
+
 /// systemd's efivars.h. The loader's are psboot's, for LoaderFeatures when this stub is the boot loader; of the
 /// stub's, credentials, extensions and the SMBIOS command line are psboot's (crates/psboot-core/src/extras.rs).
 mod feature {

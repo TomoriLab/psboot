@@ -60,12 +60,30 @@ pub fn setup_mode(st: &SystemTable) -> bool {
     flag(st, &b"SetupMode\0".map(u16::from))
 }
 
+/// Whether the firmware enforces Secure Boot: SecureBoot is 1, or there but does not read, and SetupMode is not 1.
+pub fn enforced(st: &SystemTable) -> bool {
+    enforcing(byte(st, &b"SecureBoot\0".map(u16::from)), byte(st, &b"SetupMode\0".map(u16::from)))
+}
+
+fn enforcing(secure_boot: Result<u8, Status>, setup_mode: Result<u8, Status>) -> bool {
+    let on = match secure_boot {
+        Ok(v) => v == 1,
+        Err(s) => s != Status::NOT_FOUND,
+    };
+    on && setup_mode != Ok(1)
+}
+
 /// Whether the global variable `name` (with its NUL) is the byte 1.
 fn flag(st: &SystemTable, name: &[u16]) -> bool {
+    byte(st, name) == Ok(1)
+}
+
+/// The global variable `name` (with its NUL), one byte.
+fn byte(st: &SystemTable, name: &[u16]) -> Result<u8, Status> {
     let (mut v, mut n, mut attr) = (0u8, 1, Default::default());
     let rt = unsafe { &*st.runtime_services };
     let s = unsafe { (rt.get_variable)(name.as_ptr(), &VariableVendor::GLOBAL_VARIABLE.0, &mut attr, &mut n, &mut v) };
-    s == Status::SUCCESS && v == 1
+    ok(s).map(|()| v)
 }
 
 /// LocateHandleBuffer's, freed on drop.
@@ -114,4 +132,18 @@ pub fn le16(b: &[u8], at: usize) -> Option<u16> {
 
 pub fn le32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secure_boot_enforced() {
+        assert!(enforcing(Ok(1), Ok(0)) && enforcing(Ok(1), Err(Status::NOT_FOUND)));
+        assert!(!enforcing(Ok(1), Ok(1)), "setup mode");
+        assert!(!enforcing(Ok(0), Ok(0)) && !enforcing(Err(Status::NOT_FOUND), Ok(0)));
+        // There but not read: on.
+        assert!(enforcing(Err(Status::DEVICE_ERROR), Ok(0)) && enforcing(Err(Status::BUFFER_TOO_SMALL), Ok(0)));
+    }
 }
