@@ -96,9 +96,15 @@ pub(crate) fn lines(
     t.files(locked)
 }
 
-/// The files an entry's lines name, as a plugin's `fetch` takes them.
+/// The files an entry's lines name, as a plugin's `fetch` takes them: every one of an initrd line, the first of
+/// another, whose other words are the kernel's arguments.
 pub(crate) fn named(lines: &[String]) -> Vec<String> {
-    lines.iter().filter_map(|l| l.split_whitespace().nth(1)).map(String::from).collect()
+    let files = |l: &String| {
+        let mut words = l.split_whitespace();
+        let all = words.next() == Some("initrd");
+        words.take(if all { usize::MAX } else { 1 }).map(String::from).collect::<Vec<_>>()
+    };
+    lines.iter().flat_map(files).collect()
 }
 
 /// Tab in a line of one of the commands here: the commands, then the file after one, on `root`.
@@ -187,6 +193,8 @@ mod tests {
         let entry = [format!(" linux {}  quiet rw", k.display()), String::new(), format!("initrd {}", i.display())];
         assert_eq!(named(&entry), [k.display().to_string(), i.display().to_string()]);
         assert_eq!(lines(None, &entry, false), Ok((k, i, vec!["quiet".to_string(), "rw".into()])));
+        let two = ["uki /a.efi quiet".to_string(), "initrd /one.img  /two.img".into()];
+        assert_eq!(named(&two), ["/a.efi", "/one.img", "/two.img"]);
         for (bad, why) in [
             ("insmod evil", "insmod: only linux, initrd and uki here"),
             ("linux /no/kernel", "/no/kernel: no such file"),
