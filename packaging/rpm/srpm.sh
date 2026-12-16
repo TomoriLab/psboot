@@ -10,6 +10,13 @@ mkdir -p "$1"
 out=$(realpath "$1")
 commit=$(git rev-parse HEAD)
 build=$(TZ=UTC git log -1 --abbrev=12 --date=format-local:%Y%m%d%H%M%S --format=%cdg%h)
+# The last release is the workspace's version; at that release's own tag (v<version>) the package is the release.
+release=$(sed -n '/^\[workspace.package\]/,/^version/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+tagged=0
+for tag in $(git tag -l --points-at HEAD 'v[0-9]*'); do
+    [ "$tag" = "v$release" ] || { echo "srpm.sh: $tag is here, but the workspace is $release" >&2; exit 1; }
+    tagged=1
+done
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 git archive --prefix="psboot-$commit/" -o "$t/psboot-$commit.tar.gz" HEAD
@@ -34,5 +41,6 @@ curl -sSfL "https://github.com/thom311/libnl/releases/download/libnl$(echo "$n" 
 curl -sSfL "https://src.fedoraproject.org/repo/pkgs/musl/musl-$m.tar.gz/sha512/$(global musl_sha512)/musl-$m.tar.gz" \
     -o "$t/musl-$m.tar.gz"
 sed -e "s/^%global commit .*/%global commit $commit/" -e "s/^%global snapshot .*/%global snapshot $build/" \
+    -e "s/^%global base .*/%global base $release/" -e "s/^%global tagged .*/%global tagged $tagged/" \
     "$here/psboot.spec" > "$t/psboot.spec"
 rpmbuild -bs --define "_sourcedir $t" --define "_srcrpmdir $out" "$t/psboot.spec"

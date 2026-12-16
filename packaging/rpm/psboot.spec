@@ -1,6 +1,9 @@
-# packaging/rpm/srpm.sh fills commit and snapshot in from git.
+# packaging/rpm/srpm.sh fills these four in from git: the commit, its time and hash, the last release (the workspace's
+# version) and whether the commit is that release's own tag.
 %global commit 0000000000000000000000000000000000000000
 %global snapshot 19700101000000-g000000000000
+%global base 0.1.0
+%global tagged 0
 %global openssl 3.5.10
 %global libnl 3.12.0
 %global musl 1.2.6
@@ -17,7 +20,14 @@
 %undefine _auto_set_build_flags
 
 Name:           psboot
-Version:        0.1.0^%{date}g%{shortcommit}
+# A release is its own version, with no build id in psboot either; a commit after it sorts after it and before the next.
+%if %{tagged}
+Version:        %{base}
+%global build_id %{nil}
+%else
+Version:        %{base}^%{date}g%{shortcommit}
+%global build_id %{snapshot}
+%endif
 Release:        1%{?dist}
 Summary:        Boot loader that is a small Linux: boot menu, unified kernel images, plugins
 License:        Apache-2.0 AND GPL-2.0-only AND GPL-2.0-or-later AND BSD-3-Clause AND LGPL-2.1-only AND (MIT OR Apache-2.0)
@@ -82,7 +92,9 @@ offline = true
 EOT
 
 %build
-export CARGO_HOME=$PWD/.cargo-home PSBOOT_SOURCES=$PWD/sources PSBOOT_JOBS=%{_smp_build_ncpus} BUILD=%{snapshot}
+# No git above this tree names the build: a release has none.
+export CARGO_HOME=$PWD/.cargo-home PSBOOT_SOURCES=$PWD/sources PSBOOT_JOBS=%{_smp_build_ncpus} BUILD=%{build_id}
+export GIT_CEILING_DIRECTORIES=$PWD
 RUSTC_BOOTSTRAP=1 cargo metadata -q --locked --format-version 1 > /dev/null \
     --manifest-path "$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml" ||
     { echo "std's crates of $(rustc -V) are not vendored: add its version to std_rusts" >&2; exit 1; }

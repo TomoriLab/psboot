@@ -1,7 +1,7 @@
 name: rpm
 
 # packaging/rpm on Fedora as COPR builds it: the source RPM, then rpmbuild from it (cargo offline, PSBOOT_SOURCES).
-# Only for the packaging's own changes: COPR builds main on every push, which catches the rest.
+# Only for the packaging's own changes; COPR builds release tags. Before a release, run this by hand on main.
 on:
   pull_request:
     paths: [packaging/rpm/**, .copr/**, .github/workflows/rpm.yml]
