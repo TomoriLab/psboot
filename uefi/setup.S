@@ -38,7 +38,7 @@ lba:	.quad	0
 	.org 0x1f1
 	.byte 5				/* setup_sects */
 	.word 0				/* root_flags */
-	.long 0				/* syssize (mkbz.py) */
+	.long 0				/* syssize (psboot-build bzimage) */
 	.word 0, 0, 0			/* ram_size, vid_mode, root_dev */
 	.word 0xaa55
 	.byte 0xeb, start16 - 1f	/* 0x200 */
@@ -65,7 +65,7 @@ lba:	.quad	0
 	.long 0, 0			/* payload_offset, payload_length */
 	.quad 0				/* setup_data */
 	.quad 0x1000000			/* pref_address */
-	.long 0				/* init_size (mkbz.py) */
+	.long 0				/* init_size (psboot-build bzimage) */
 	.long 0, 0			/* handover_offset, kernel_info_offset */
 
 #define BP 0x1000			/* boot_params, relative to the setup segment */
