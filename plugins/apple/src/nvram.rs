@@ -57,8 +57,9 @@ struct Bank {
 }
 
 impl Bank {
+    /// Its size as its header has it, a bank at most.
     fn size(&self) -> usize {
-        le32(&self.header, 4) as usize
+        (le32(&self.header, 4) as usize).min(BANK)
     }
 
     fn generation(&self) -> u32 {
@@ -184,7 +185,8 @@ impl Nvram {
         let next = (self.live + 1) % self.banks.len();
         let mut moved = b.clone();
         moved.vars.retain(|v| v.state == ADDED);
-        moved.header[8..12].copy_from_slice(&(b.generation() + 1).to_le_bytes());
+        let newer = b.generation().checked_add(1).ok_or("the NVRAM has no newer generation left")?;
+        moved.header[8..12].copy_from_slice(&newer.to_le_bytes());
         moved.usable = moved.size();
         if moved.used() > moved.size() {
             return Err(full);
@@ -294,6 +296,19 @@ mod tests {
         let nv = Nvram::parse(&m.0).unwrap();
         assert_eq!((nv.live, nv.bank().generation(), m.1), (1, 4, 1));
         assert_eq!((nv.get(&COMMON, b"k"), nv.get(&SYSTEM, b"alt-boot-volume")), (Some(&b"v"[..]), Some(&b"x"[..])));
+    }
+
+    /// A size past the bank is the bank's; after the last generation nothing is written.
+    #[test]
+    fn header_values() {
+        let mut flash = full();
+        flash[4..12].fill(0xff);
+        let mut m = Mem(flash.clone(), 0, usize::MAX);
+        let mut nv = Nvram::parse(&m.0).unwrap();
+        assert_eq!(nv.bank().bytes().len(), BANK);
+        nv.set(&SYSTEM, b"alt-boot-volume", b"x");
+        assert!(nv.apply(&mut m).is_err());
+        assert!(m.0 == flash && m.1 == 0);
     }
 
     #[test]
