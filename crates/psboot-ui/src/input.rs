@@ -66,8 +66,8 @@ struct Dev {
     held: Held,
     kind: pointer::Kind,
     track: pointer::Track,
-    /// Its profile, of [`Inputs`]', when it is a game pad.
-    pad: Option<usize>,
+    /// Its profile, with the buttons it has, when it is a game pad.
+    pad: Option<pad::Profile>,
     stick: Option<pad::Stick>,
 }
 
@@ -248,7 +248,7 @@ impl Inputs {
 
     /// The profile of the pad that came last.
     pub(crate) fn pad(&self) -> Option<&pad::Profile> {
-        self.devs.iter().rev().find_map(|d| d.pad).map(|i| &self.profiles[i])
+        self.devs.iter().rev().find_map(|d| d.pad.as_ref())
     }
 
     /// Opens event devices it does not have yet; true when a pad was one of them. A keyboard or touchpad that
@@ -269,10 +269,11 @@ impl Inputs {
                     Some(c) => Held(c.1.clone()).still(&down),
                     None => Held::of(down),
                 };
-                let (kind, pad) = (pointer::kind(&f), pad::find(&self.profiles, &f));
-                let stick = pad.and_then(|_| pad::Stick::of(&f));
-                self.devs.push(Dev { path: p, kind, file: f, held, track: Default::default(), pad, stick });
+                let pad = pad::find(&self.profiles, &f).map(|i| self.profiles[i].having(&evdev::bits(&f, EV_KEY)));
+                let kind = pointer::kind(&f);
+                let stick = pad.as_ref().and_then(|_| pad::Stick::of(&f));
                 pads |= pad.is_some();
+                self.devs.push(Dev { path: p, kind, file: f, held, track: Default::default(), pad, stick });
             }
         }
         pads
@@ -299,7 +300,7 @@ impl Inputs {
             .map(|f| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 })
             .collect();
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait.as_millis() as _) };
-        let (mut out, mut acts, profiles, stale) = (vec![], vec![], &self.profiles, &mut self.stale);
+        let (mut out, mut acts, stale) = (vec![], vec![], &mut self.stale);
         self.devs.retain_mut(|d| {
             let mut b = [0u8; evdev::EVENT_SIZE * 64];
             // All it has: a touchpad sends more in a frame of the menu than one read takes.
@@ -323,8 +324,8 @@ impl Inputs {
                         f();
                     }
                     acts.extend(cur.event(d.kind, &mut d.track, ev));
-                    out.extend(match (d.pad, ev) {
-                        (Some(p), (EV_KEY, code, v)) => profiles[p].key(code).map(|c| (EV_KEY, c, v)),
+                    out.extend(match (&d.pad, ev) {
+                        (Some(p), (EV_KEY, code, v)) => p.key(code).map(|c| (EV_KEY, c, v)),
                         (Some(_), (EV_ABS, code @ (ABS_X | ABS_Y), v)) => {
                             d.stick.as_mut().and_then(|s| s.event(code, v))
                         }
