@@ -10,9 +10,9 @@ use std::sync::OnceLock;
 
 // The libc crate has no SYS_kexec_file_load for musl on arm64.
 #[cfg(target_arch = "aarch64")]
-const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
+pub(crate) const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
 #[cfg(not(target_arch = "aarch64"))]
-const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
+pub(crate) const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
 /// How the next kernel is loaded and started; [`Loader::pick`] chooses.
 pub enum Loader {
