@@ -293,14 +293,14 @@ pub fn frame(
     left: Option<f32>,
     notes: &[String],
     bar: Option<&BarAt>,
-    back: bool,
+    keys: u8,
 ) -> Layout {
     let s = c.scale();
     let (w, mid) = (c.w as f32, c.w as f32 / 2.0);
     cache.background(c, t);
     let mut top = 80.0 * s;
     // A menu to go back from has a name or a question of its own to show, whatever the theme draws; a bar has it.
-    if t.title || (back && bar.is_none()) {
+    if t.title || (keys & bind::BACK != 0 && bar.is_none()) {
         let step = 44.0 * s;
         let rows = centred(c, f, true, TITLE * s, mid, 90.0 * s, step, t.text, title, w * 0.6, 2);
         top = 140.0 * s + step * rows.saturating_sub(1) as f32;
@@ -324,7 +324,7 @@ pub fn frame(
 
     let foot = foot(c);
     let edit = items.get(sel).is_some_and(|i| i.edit);
-    let keys = bind::MENU.hints(if back { bind::BACK } else { 0 } | if edit { bind::EDIT } else { 0 });
+    let keys = bind::MENU.hints(keys | if edit { bind::EDIT } else { 0 });
     hints(c, f, cache, t, mid, foot, s, &keys);
     // The picked entry in full: its name in the row may be cut short. Its place is the same whichever is picked.
     let under = items.iter().map(|it| said(f, s, w, it).len()).max().unwrap_or(0);
@@ -1052,12 +1052,12 @@ mod tests {
                 (bar("Installing the image", None, "3.1 GB · 140 MB/s", 1.3), &notes[..]),
                 (bar("Writing the boot files", Some(1.0), "", 1.0), &notes[..3]),
             ] {
-                let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, notes, Some(&b), true);
+                let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, notes, Some(&b), bind::BACK);
                 cells.push(l.cells);
                 keep(&c, &format!(".bar{}{name}", cells.len()));
             }
             assert!(cells.iter().all(|c| *c == cells[0]));
-            let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], Some(&download), true);
+            let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], Some(&download), bind::BACK);
             let was = c.px.clone();
             let a = bar_again(&mut c, &mut f, &t, l.bar.as_ref().unwrap(), &download);
             assert!(c.px == was);
@@ -1065,7 +1065,7 @@ mod tests {
             let changed: Vec<usize> = (0..was.len()).filter(|&i| c.px[i] != was[i]).collect();
             let inside = |i: &usize| (a.x..a.x + a.w).contains(&(i % c.w)) && (a.y..a.y + a.h).contains(&(i / c.w));
             assert!(!changed.is_empty() && changed.iter().all(inside));
-            let without = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, true);
+            let without = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, bind::BACK);
             assert!(without.cells[0].is_some() && cells[0][0].is_some());
         }
     }
@@ -1088,14 +1088,14 @@ mod tests {
             .into();
         let head = "Delete partition 5 of nvme0n1 for good?";
         let top = |c: &Canvas| c.px[..c.w * 120].to_vec();
-        frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, false);
+        frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, bind::COMMANDS);
         let untitled = top(&c);
-        let picked = frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, true);
+        let picked = frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, bind::BACK);
         keep(&c, ".question");
         assert!(top(&c) != untitled);
         let rows = said(&mut f, 1.0, 1920.0, &items[1]);
         assert!(rows.len() > 1 && rows.join(" ") == items[1].root, "{rows:?}");
-        let other = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, true);
+        let other = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, bind::BACK);
         assert!(picked.cells == other.cells);
         // Under the answers, over the hints.
         let Rect { y, h, .. } = picked.cells[1].unwrap();
@@ -1143,7 +1143,19 @@ mod tests {
         .collect();
         let notes = ["Bluetooth: connected to Wireless Controller".to_string(), "Network: eth0: 192.168.7.20".into()];
         let (t, mut cache) = (theme(), Cache::default());
-        let l = frame(&mut c, &mut f, &mut cache, &t, "fedora-bootc", &items, 1, Some(5.0 / 8.0), &notes, None, false);
+        let l = frame(
+            &mut c,
+            &mut f,
+            &mut cache,
+            &t,
+            "fedora-bootc",
+            &items,
+            1,
+            Some(5.0 / 8.0),
+            &notes,
+            None,
+            bind::COMMANDS,
+        );
         // The ring drawn again alone is the frame's own; with less of it left, nothing outside its box changes.
         let (was, ring) = (c.px.clone(), l.ring.as_ref().unwrap());
         let a = self::ring(&mut c, &t, ring, 5.0 / 8.0);

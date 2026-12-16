@@ -1,5 +1,5 @@
 //! The boot menu.
-use crate::bind::Hot;
+use crate::bind::{self, Hot};
 use crate::evdev::{EV_KEY, KEY_LEFTSHIFT, KEY_RIGHTSHIFT};
 use crate::input::{Inputs, Key, Term, hot, key, term_hot, term_key};
 use crate::out::{Out, menu_tty};
@@ -115,6 +115,8 @@ pub struct Menu<'a> {
     pub bar: &'a dyn Fn() -> Option<Bar>,
     /// Esc returns [`Choice::Back`].
     pub back: bool,
+    /// `c` returns [`Choice::Shell`] in a menu with `back` too, as it does in every one without.
+    pub shell: bool,
     /// Asked each second: true ends the menu with [`Choice::News`], for one with other entries.
     pub news: &'a dyn Fn() -> bool,
     /// What a typed key does on what is picked, while the menu is up.
@@ -132,6 +134,7 @@ impl Default for Menu<'_> {
             notes: &Vec::new,
             bar: &|| None,
             back: false,
+            shell: false,
             news: &|| false,
             hot: &|_, _| Typed::Nothing,
         }
@@ -140,7 +143,9 @@ impl Default for Menu<'_> {
 
 /// Shows the entries until one is picked, or the menu's seconds go by without input.
 pub fn choose(menu: Menu) -> Choice {
-    let Menu { title, entries, tools, default, secs, notes, bar, back, news, hot: typed } = menu;
+    let Menu { title, entries, tools, default, secs, notes, bar, back, shell, news, hot: typed } = menu;
+    // What its hints say of its keys.
+    let state = if back { bind::BACK } else { 0 } | if shell || !back { bind::COMMANDS } else { 0 };
     let n = entries.len();
     let mut items = entries.to_vec();
     let pick = |i: usize| if i < n { Choice::Boot(i) } else { Choice::Tool(i - n) };
@@ -184,7 +189,7 @@ pub fn choose(menu: Menu) -> Choice {
                 let dt = eased_at.elapsed().as_secs_f32();
                 (eased, eased_at) = (said.map(|b| ease(eased.as_ref(), b, dt)), Instant::now());
                 let t = Instant::now();
-                out.draw(title, &items, sel, left.zip(part), &notes, eased.as_ref(), back, &cur);
+                out.draw(title, &items, sel, left.zip(part), &notes, eased.as_ref(), state, &cur);
                 debug!("menu drawn in {} ms", t.elapsed().as_millis());
                 drawn = has;
             }
@@ -259,7 +264,8 @@ pub fn choose(menu: Menu) -> Choice {
                 Key::First => sel = 0,
                 Key::Last => sel = items.len().saturating_sub(1),
                 Key::Boot => picked = Some(pick(sel)),
-                Key::Shell => picked = Some(Choice::Shell),
+                Key::Shell if state & bind::COMMANDS != 0 => picked = Some(Choice::Shell),
+                Key::Shell => {}
                 Key::Back if back => picked = Some(Choice::Back),
                 Key::Back => {}
                 Key::Edit if sel < n && items[sel].edit => picked = Some(Choice::Edit(sel)),

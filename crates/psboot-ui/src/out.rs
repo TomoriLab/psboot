@@ -84,7 +84,7 @@ fn text(
     left: Option<u64>,
     notes: &[String],
     bar: Option<&BarAt>,
-    back: bool,
+    keys: u8,
 ) -> String {
     let w = cols.saturating_sub(4).max(20);
     let above = if bar.is_some() { BAR_ROWS } else { 0 };
@@ -107,12 +107,15 @@ fn text(
     let or = |key: &str, act| or(pad, key, bind::MENU.on(act));
     let edit = items.get(sel).is_some_and(|i| i.edit).then(|| format!("   {}: edit", or("e", Key::Edit)));
     let (enter, edit) = (or("Enter", Key::Boot), edit.unwrap_or_default());
-    let keys = if back {
-        format!("Arrows: choose   {enter}: pick{edit}   {}: back", or("Esc", Key::Back))
-    } else {
-        format!("Arrows: choose   {enter}: boot{edit}   {}: commands", or("c", Key::Shell))
-    };
-    s += &fit(&format!("  {keys}"), cols);
+    let does = if keys & bind::BACK != 0 { "pick" } else { "boot" };
+    let mut hints = format!("Arrows: choose   {enter}: {does}{edit}");
+    if keys & bind::BACK != 0 {
+        hints += &format!("   {}: back", or("Esc", Key::Back));
+    }
+    if keys & bind::COMMANDS != 0 {
+        hints += &format!("   {}: commands", or("c", Key::Shell));
+    }
+    s += &fit(&format!("  {hints}"), cols);
     s += "\x1b[K\n\x1b[K\n";
     if let Some(l) = left {
         s += &format!("  Booting the highlighted entry in {l} s.");
@@ -297,7 +300,7 @@ impl Out {
         self.pic.as_ref().map_or(Cursor::new(0, 0), |p| Cursor::new(p.c.w, p.c.h).turned(p.turn))
     }
 
-    /// `left`: the countdown's seconds, and how much of it, of 1; `back`: Esc goes back.
+    /// `left`: the countdown's seconds, and how much of it, of 1; `keys`: [`bind::MENU`]'s state, but the picked entry's.
     pub(crate) fn draw(
         &mut self,
         title: &str,
@@ -306,18 +309,18 @@ impl Out {
         left: Option<(u64, f32)>,
         notes: &[String],
         bar: Option<&BarAt>,
-        back: bool,
+        keys: u8,
         cur: &Cursor,
     ) {
         match &mut self.pic {
             Some(p) => {
                 let (c, f, cache, t) = (&mut p.c, &mut p.f, &mut p.cache, &p.theme);
-                p.layout = look::frame(c, f, cache, t, title, items, sel, left.map(|l| l.1), notes, bar, back);
+                p.layout = look::frame(c, f, cache, t, title, items, sel, left.map(|l| l.1), notes, bar, keys);
                 self.fresh(cur);
             }
             None => {
                 let s =
-                    text(size(&self.tty), self.pad.as_ref(), title, items, sel, left.map(|l| l.0), notes, bar, back);
+                    text(size(&self.tty), self.pad.as_ref(), title, items, sel, left.map(|l| l.0), notes, bar, keys);
                 let _ = self.tty.write_all(s.as_bytes());
             }
         }
@@ -653,6 +656,18 @@ mod tests {
         assert!(moving.iter().all(|m| m.len() == moving[0].len()));
     }
 
+    /// The keys it names are the ones the menu takes: `c` only where it is the command line's.
+    #[test]
+    fn the_menus_keys_in_text() {
+        let keys = |state| {
+            let s = text((25, 80), None, "psboot", &[Item::default()], 0, None, &[], None, state);
+            s.lines().find(|l| l.contains("Arrows")).unwrap().trim().trim_end_matches("\x1b[K").to_string()
+        };
+        assert_eq!(keys(bind::COMMANDS), "Arrows: choose   Enter: boot   c: commands");
+        assert_eq!(keys(bind::BACK), "Arrows: choose   Enter: pick   Esc: back");
+        assert_eq!(keys(bind::BACK | bind::COMMANDS), "Arrows: choose   Enter: pick   Esc: back   c: commands");
+    }
+
     /// The row Cancel is on, whatever the bar says and however much of it there is.
     #[test]
     fn cancel_stays_in_its_row() {
@@ -661,7 +676,7 @@ mod tests {
             Item { title: "Log".into(), ..Default::default() },
         ];
         let row = |b: &BarAt| {
-            let s = text((25, 80), None, "Installing Fedora on SSD", &items, 0, None, &[], Some(b), true);
+            let s = text((25, 80), None, "Installing Fedora on SSD", &items, 0, None, &[], Some(b), bind::BACK);
             s.split('\n').position(|l| l.contains("Cancel")).unwrap()
         };
         let long = "a step that says a lot more than the screen has room for, ".repeat(4);
