@@ -302,6 +302,8 @@ fn b64(v: Option<&str>) -> io::Result<Vec<u8>> {
 
 fn unlock2(j: &Json, f: &File, pass: &[u8], sectors: u64, dev: &Path) -> io::Result<Option<dm::Target>> {
     let slots = j.obj("keyslots").ok_or_else(|| bad("keyslots"))?;
+    // A keyslot that cannot be tried (its Argon2 wants more memory than there is) is passed over for the next.
+    let mut failed = None;
     // LUKS2 has 32 at most.
     for (id, s) in order(slots).into_iter().take(32) {
         if s.str("type") != Some("luks2") {
@@ -313,12 +315,18 @@ fn unlock2(j: &Json, f: &File, pass: &[u8], sectors: u64, dev: &Path) -> io::Res
         else {
             continue;
         };
-        let mk = keyslot(s, f, pass)?;
+        let mk = match keyslot(s, f, pass) {
+            Ok(mk) => mk,
+            Err(e) => {
+                failed.get_or_insert(io::Error::other(format!("keyslot {id}: {e}")));
+                continue;
+            }
+        };
         if is_key(digest, &mk)? {
             return segment(j, digest, &mk, sectors, dev).map(Some);
         }
     }
-    Ok(None)
+    failed.map_or(Ok(None), Err)
 }
 
 /// The keyslots as cryptsetup tries them: priority 2 (prefer) before 1 (normal, the default), each by number (in
@@ -738,6 +746,16 @@ mod tests {
             let t = with(at, Some(good)).unwrap().expect(at);
             assert_eq!((t.len, t.params), (len, want), "{at} {good}");
         }
+
+        // A keyslot whose Argon2 asks for more memory than there is does not keep the next from opening.
+        let heavy = r#""keyslots": {"0": {"type": "luks2", "area": {"key_size": 64}, "kdf": {"type": "argon2id",
+            "salt": "", "memory": 1099511627776, "time": 1, "cpus": 1}}, "1""#;
+        let two =
+            header.replace(r#""keyslots": {"0""#, heavy).replace(r#""keyslots": ["0"]"#, r#""keyslots": ["0", "1"]"#);
+        let two = Json::parse(&two).unwrap();
+        assert!(unlock(&two).unwrap().is_some());
+        let e = unlock2(&two, &f, b"other", 2048, &img).err().unwrap();
+        assert_eq!(e.to_string(), "keyslot 0: LUKS header: memory");
 
         // A keyslot or a segment is the one its digest names, whatever the name; of keyslots, the first 32.
         let named = |slot: &str, by: &str, more: usize| {
