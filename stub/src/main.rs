@@ -106,7 +106,8 @@ unsafe fn run(image: Handle, st: *const SystemTable, start: u64) -> Result<Statu
     let kli = unsafe { &mut *kli.ok_or(Status::LOAD_ERROR)? };
     let mut args = build_cmdline(this, given, sb, &addons, tree.spin, menu, dir);
     let lockdown = efi::enforced(table) && !locks_down(args.line());
-    args.lockdown = unsafe { vars::added(table, lockdown.then_some(LOCKDOWN)) };
+    let named = unsafe { vars::added(table, lead(lockdown, args.spin)) };
+    args.lockdown = lockdown && named;
     unsafe { args.set(bs, kli) }?;
     if role == Role::Stub {
         let (image, params) = unsafe { measure::measure(bs, this, profile, tree.machine, &args) };
@@ -226,10 +227,10 @@ unsafe fn pick_devicetree<I: Iterator<Item = Pe<'static>>>(
     Tree { firmware, machine, installed, spin }
 }
 
-/// The kernel's arguments: `given`, else this image's .cmdline, then the addons', for CPUs on a spin table
-/// nr_cpus=1 (psboot keeps to one CPU, and the next kernel starts them), and for a key pressed at the firmware's
-/// console psboot's menu without a countdown; as the boot loader, the partition it was started from (`psboot.dir=`).
-/// Under Secure Boot [`LOCKDOWN`] first, where nothing locks the kernel down; not measured, as it follows from what is.
+/// The kernel's arguments: `given`, else this image's .cmdline, then the addons', and for a key pressed at the
+/// firmware's console psboot's menu without a countdown; as the boot loader, the partition it was started from
+/// (`psboot.dir=`). First go the words [`lead`] names: under Secure Boot [`LOCKDOWN`], where nothing locks the kernel
+/// down, and for CPUs on a spin table [`ONE_CPU`] (psboot keeps to one CPU, and the next kernel starts them).
 pub struct Args<'a> {
     pub given: &'static [u16],
     own: &'static [u8],
@@ -241,13 +242,32 @@ pub struct Args<'a> {
 }
 
 const LOCKDOWN: &[u8] = b"lockdown=integrity";
+const ONE_CPU: &[u8] = b"nr_cpus=1";
+
+/// The words that go first on the line, as StubOptionsAdded names them for psboot not to pass on. A `--` in the
+/// arguments cannot make them init's there.
+fn lead(lockdown: bool, spin: bool) -> Option<&'static [u8]> {
+    match (lockdown, spin) {
+        (true, true) => Some(b"lockdown=integrity nr_cpus=1"),
+        (true, false) => Some(LOCKDOWN),
+        (false, true) => Some(ONE_CPU),
+        (false, false) => None,
+    }
+}
 
 /// The option [`vars::dir_option`] gives, unless the arguments name the directory themselves.
 const DIR: &[u8] = b"psboot.dir=";
 
 impl Args<'_> {
+    /// The words after `given` or `own` as measured. The measurement keeps [`ONE_CPU`] after the addons' words, so
+    /// PCR 12 values stay the same across stub versions.
     pub fn extra(&self) -> impl Iterator<Item = &'static [u8]> + '_ {
-        let one = self.spin.then_some(&b"nr_cpus=1"[..]);
+        self.after(self.spin)
+    }
+
+    /// The words after `given` or `own`, with [`ONE_CPU`] after the addons' words if `one`.
+    fn after(&self, one: bool) -> impl Iterator<Item = &'static [u8]> + '_ {
+        let one = one.then_some(ONE_CPU);
         let menu = self.menu.then_some(&b"psboot.menu=18446744073709551615"[..]);
         let addons = self.addons.iter().filter_map(|b| section(b, b".cmdline")).map(text);
         let named = |t: &[u8]| t.windows(DIR.len()).any(|w| w == DIR);
@@ -266,20 +286,34 @@ impl Args<'_> {
         first.chain(self.extra().flat_map(|t| once(b' ' as u16).chain(t.iter().map(|&b| b as u16))))
     }
 
+    /// How many characters the kernel's load options are at most, without their NUL.
+    fn len(&self) -> usize {
+        let lead = lead(self.lockdown, self.spin).map_or(0, |l| l.len() + 1);
+        lead + self.given.len() + self.own.len() + self.after(false).map(|t| t.len() + 1).sum::<usize>()
+    }
+
+    /// The kernel's load options in `w`, which is [`Args::len`] and one long, a NUL after them. Returns how many
+    /// characters they are.
+    fn write(&self, w: &mut [u16]) -> usize {
+        let first = lead(self.lockdown, self.spin).unwrap_or_default();
+        let lead = if first.is_empty() { 0 } else { first.len() + 1 };
+        for (w, &b) in w.iter_mut().zip(first.iter().chain(b" ")).take(lead) {
+            *w = b as u16;
+        }
+        let n = match arguments(&mut w[lead..], self.given, self.own, self.after(false)) {
+            0 => lead.saturating_sub(1),
+            n => lead + n,
+        };
+        w[n] = 0;
+        n
+    }
+
     /// As the kernel's load options.
     unsafe fn set(&self, bs: &BootServices, kli: &mut LoadedImageProtocol) -> Result<(), Status> {
-        let lead = if self.lockdown { LOCKDOWN.len() + 1 } else { 0 };
-        let len = lead + self.given.len() + self.own.len() + self.extra().map(|t| t.len() + 1).sum::<usize>();
+        let len = self.len();
         if len > 0 {
             let w = unsafe { core::slice::from_raw_parts_mut(pages(bs, (len + 1) * 2)? as *mut u16, len + 1) };
-            for (w, &b) in w.iter_mut().zip(LOCKDOWN.iter().chain(b" ")).take(lead) {
-                *w = b as u16;
-            }
-            let n = match arguments(&mut w[lead..], self.given, self.own, self.extra()) {
-                0 => lead.saturating_sub(1),
-                n => lead + n,
-            };
-            w[n] = 0;
+            let n = self.write(w);
             kli.load_options = w.as_ptr() as *const c_void;
             kli.load_options_size = ((n + 1) * 2) as u32;
         }
@@ -416,5 +450,26 @@ mod tests {
         assert!(!locks("a=\"b lockdown=integrity\"") && !locks("\"lockdown=integrity\""));
         assert!(!locks("quiet -- lockdown=integrity"), "init's");
         assert!(locks("lockdown=integrity -- x"));
+    }
+
+    #[test]
+    fn added_words_go_first_as_the_variable_names_them() {
+        assert_eq!(lead(true, true), Some(&[LOCKDOWN, b" ", ONE_CPU].concat()[..]));
+        assert_eq!((lead(true, false), lead(false, true), lead(false, false)), (Some(LOCKDOWN), Some(ONE_CPU), None));
+        let line = |given: &str, lockdown, spin, menu| {
+            let given: &'static [u16] = Vec::leak(given.encode_utf16().collect());
+            let args = Args { given, own: b"", addons: &addon::NONE, spin, menu, dir: None, lockdown };
+            let mut w = vec![0xffff; args.len() + 1];
+            let n = args.write(&mut w);
+            assert_eq!(w[n], 0);
+            let measured: Vec<_> = args.extra().map(|t| String::from_utf8_lossy(t).into_owned()).collect();
+            (String::from_utf16_lossy(&w[..n]), measured.join(" "))
+        };
+        let (l, m) = line("quiet -- x", true, true, true);
+        assert_eq!(l, "lockdown=integrity nr_cpus=1 quiet -- x psboot.menu=18446744073709551615");
+        assert_eq!(m, "nr_cpus=1 psboot.menu=18446744073709551615");
+        assert_eq!(line("quiet", false, true, false).0, "nr_cpus=1 quiet");
+        assert_eq!(line("", true, false, false).0, "lockdown=integrity");
+        assert_eq!(line("", false, false, false).0, "");
     }
 }

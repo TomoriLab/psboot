@@ -78,7 +78,8 @@ and `save` write it, and `psbootctl config`), then the EFI variable `PsbootOptio
 there is none); later ones win. Other words are kernel arguments for every entry it boots, by design: its own
 command line's too (a loader's `cmdline.txt`, say), and under Secure Boot only those; a signed UKI with a command
 line of its own takes none then, as with systemd-stub. Under Secure Boot psboot-stub adds `lockdown=integrity` to
-psboot's own kernel command line when nothing there locks the kernel down; that word is not passed on. Its directory is one, as GRUB's prefix: `psboot/` at the
+psboot's own kernel command line when nothing there locks the kernel down, and on an arm64 machine whose CPUs wait on
+a spin table it adds `nr_cpus=1`; those words are not passed on, but the same words of your own are. Its directory is one, as GRUB's prefix: `psboot/` at the
 top of the partition `psboot.efi` was started from, wherever on it the `.efi` is (`psboot.dir=` names another);
 psboot reads its config, plugins, themes and `connection.json` only there. Options for the next boot only, from Linux:
 

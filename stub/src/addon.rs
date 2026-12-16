@@ -22,6 +22,9 @@ pub struct Addons {
     n: usize,
 }
 
+#[cfg(test)]
+pub const NONE: Addons = Addons { image: [&[]; MAX], n: 0 };
+
 impl Addons {
     pub fn iter(&self) -> impl Iterator<Item = &'static [u8]> + '_ {
         self.image[..self.n].iter().copied()
