@@ -68,18 +68,18 @@ fn pick_in(status: &Json) -> Option<Deployment> {
 /// (its root is `root`, its command line `cmdline`). None with no entry of a deployment to go by.
 pub fn by_entries(top: &Path, sysroot: &Path, root: &Path, cmdline: &str) -> Option<(Deployment, bool)> {
     let options = Root(top).entries().first()?.1.options.join(" ");
-    let d = match bls::Deployment::of(&options)? {
-        bls::Deployment::Ostree(link) => {
+    let d = match crate::Deployment::of(&options)? {
+        crate::Deployment::Ostree(link) => {
             Deployment::Ostree(fs::canonicalize(sysroot.join(link.trim_start_matches('/'))).ok()?)
         }
-        bls::Deployment::Composefs(v) => composefs(&v)?,
+        crate::Deployment::Composefs(v) => composefs(&v)?,
     };
     let running = match &d {
         Deployment::Ostree(p) => {
             let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
             id(p).is_some() && id(p) == id(root)
         }
-        Deployment::Composefs(v) => bls::Deployment::of(cmdline) == Some(bls::Deployment::Composefs(v.clone())),
+        Deployment::Composefs(v) => crate::Deployment::of(cmdline) == Some(crate::Deployment::Composefs(v.clone())),
     };
     Some((d, running))
 }

@@ -7,8 +7,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["core"]
+# The Layout for psboot, mounting, and the next and count modules, which need psboot-core.
+core = ["dep:libc", "dep:psboot-core", "dep:psboot-json"]
+
 [dependencies]
-libc.workspace = true
-psboot-core.workspace = true
-psboot-formats.workspace = true
-psboot-json.workspace = true
+libc = { workspace = true, optional = true }
+psboot-core = { workspace = true, optional = true }
+psboot-json = { workspace = true, optional = true }

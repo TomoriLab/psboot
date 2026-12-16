@@ -1,30 +1,43 @@
 //! bootc's systems. ostree: an entry's tree is the deployment its ostree= links to, whose name stays after
 //! updates. composefs: composefs= or composefs.digest= names the image, which is the id; the tree is the image
 //! itself, its files' data in the repository's objects.
+//!
+//! Without the `core` feature the crate has only what reads text (Deployment, origin and the kernel arguments)
+//! and does not need psboot-core, for a program that has none (psboot-ps5's payload).
+#[cfg(feature = "core")]
 use psboot_core::bls::Layout;
+#[cfg(feature = "core")]
 use psboot_core::disk::{mount_ro, umount};
+#[cfg(feature = "core")]
 use std::ffi::{CStr, OsStr};
+#[cfg(feature = "core")]
 use std::fs;
+#[cfg(feature = "core")]
 use std::io;
+#[cfg(feature = "core")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// What an entry of bootc's boots, and the container image an origin file names. psboot-formats keeps them for
-/// psboot-ps5's payload, which has no psboot-core; other users name them from here.
-pub use psboot_formats::{bls::Deployment, origin};
+mod deployment;
+pub use deployment::Deployment;
+#[cfg(feature = "core")]
 pub mod count;
+#[cfg(feature = "core")]
 pub mod next;
+pub mod origin;
 
 pub struct Bootc;
 
 /// Kernel arguments of a system that booted this way that are no other entry's to get.
 pub const NOT_PASSED: &[&str] = &["ostree", "composefs", "composefs.digest"];
 
+#[cfg(feature = "core")]
 fn arg<'a>(args: &[&'a str], key: &str) -> Option<&'a str> {
     args.iter().find_map(|a| a.strip_prefix(key))
 }
 
 /// The digest of a composefs entry's image.
+#[cfg(feature = "core")]
 fn image(args: &[&str]) -> Option<String> {
     match Deployment::of(&args.join(" "))? {
         // A file name in composefs/images: hexadecimal, as composefs names its images.
@@ -50,6 +63,7 @@ pub fn var(args: &[impl AsRef<str>]) -> Option<PathBuf> {
     }
 }
 
+#[cfg(feature = "core")]
 impl Layout for Bootc {
     fn id(&self, root: &Path, args: &[&str]) -> Option<String> {
         let deployment = arg(args, "ostree=")
@@ -82,15 +96,19 @@ impl Layout for Bootc {
 }
 
 /// Where an entry's EROFS image is mounted, and its tree, the image with its files' data.
+#[cfg(feature = "core")]
 const IMAGE: &CStr = c"/tmp/psboot-image";
+#[cfg(feature = "core")]
 const IMAGE_TREE: &CStr = c"/tmp/psboot-image-tree";
 
+#[cfg(feature = "core")]
 fn text(c: &CStr) -> &Path {
     Path::new(OsStr::from_bytes(c.to_bytes()))
 }
 
 /// Calls `read` with the tree of `image` on the root at `top`, mounted as composefs mounts it: an overlay of the
 /// image whose files' data are in the directory `data`.
+#[cfg(feature = "core")]
 fn read_image(top: &Path, image: &str, data: &str, read: &mut dyn FnMut(&Path)) -> io::Result<()> {
     for d in [IMAGE, IMAGE_TREE] {
         fs::create_dir_all(text(d)).ok();
@@ -114,6 +132,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(feature = "core")]
     fn ids_and_trees() {
         let d = std::env::temp_dir().join(format!("psboot-bootc-{}", std::process::id()));
         fs::create_dir_all(d.join("ostree/boot.1/os/abc")).unwrap();
@@ -137,6 +156,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "core")]
     fn read_trees() {
         let (top, mut n) = (Path::new("/nonexistent"), 0);
         assert!(Bootc.read_tree(top, &["ostree=/ostree/boot.1/os/abc/0"], &mut |_| n += 1).is_none());
@@ -162,6 +182,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "core")]
     fn composefs() {
         let d = std::env::temp_dir().join(format!("psboot-bootc-cfs-{}", std::process::id()));
         fs::create_dir_all(d.join("composefs/images")).unwrap();

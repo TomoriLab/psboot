@@ -4,7 +4,7 @@
 //! systemd-bless-boot can't: it leaves kexec boots alone, and ostree's entries are on the root, not an ESP.
 //! A platform names its own state files in a [`Counter`].
 use crate::next::{self, Deployment, Next};
-use psboot_core::bls::{self, Root, counter};
+use psboot_core::bls::{Root, counter};
 use psboot_core::log;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -40,13 +40,13 @@ pub fn tries_of(option: Option<String>, file: Option<String>) -> u32 {
 
 /// Whether entry options boot `d`: ostree= links, under /sysroot, to its checkout; composefs= is its digest.
 fn boots(options: &str, d: &Deployment, sysroot: &Path) -> bool {
-    match (bls::Deployment::of(options), d) {
-        (Some(bls::Deployment::Ostree(link)), Deployment::Ostree(root)) => {
+    match (crate::Deployment::of(options), d) {
+        (Some(crate::Deployment::Ostree(link)), Deployment::Ostree(root)) => {
             let real = |p: &Path| fs::canonicalize(p).ok();
             let link = real(&sysroot.join(link.trim_start_matches('/')));
             link.is_some() && link == real(root)
         }
-        (Some(bls::Deployment::Composefs(v)), Deployment::Composefs(w)) => &v == w,
+        (Some(crate::Deployment::Composefs(v)), Deployment::Composefs(w)) => &v == w,
         _ => false,
     }
 }
@@ -135,11 +135,11 @@ pub fn add_tries_in(
 
 /// The type 1 entries with a counter: the name without one, the deployment it boots, and the file.
 pub fn counting(top: &Path, sysroot: &Path) -> Vec<(PathBuf, String, PathBuf)> {
-    let id = |options: &str| match bls::Deployment::of(options)? {
-        bls::Deployment::Ostree(link) => {
+    let id = |options: &str| match crate::Deployment::of(options)? {
+        crate::Deployment::Ostree(link) => {
             Deployment::Ostree(fs::canonicalize(sysroot.join(link.trim_start_matches('/'))).ok()?).id()
         }
-        bls::Deployment::Composefs(v) => Some(v),
+        crate::Deployment::Composefs(v) => Some(v),
     };
     let entries = Root(top).entries().into_iter().filter(|(f, _)| f.extension().is_some_and(|x| x == "conf"));
     entries.filter_map(|(f, e)| Some((good(&f)?, id(&e.options.join(" "))?, f))).collect()
