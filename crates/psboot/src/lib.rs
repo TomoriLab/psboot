@@ -1222,6 +1222,7 @@ pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -
     let staged =
         |f: &Path, name| measure::staged(f, name).unwrap_or_else(|e| failed_boot(format!("{}: {e}", f.display())));
     let (loaded, initrd) = (staged(kernel, "staged-kernel"), staged(initrd, "staged-initrd"));
+    let loaded = checked(b, loaded);
     let measured = || b.stub.loaded(&loaded, &initrd, cmdline);
     let before = || {
         late_key();
@@ -1254,6 +1255,25 @@ pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -
         ));
     }
     failed_boot(format!("kexec failed for {}: {err}", b.file.display()))
+}
+
+/// `kernel` as kexec is to load it. Under Secure Boot a kernel that could not be locked down checks no signature,
+/// so psboot checks it as the firmware would, and kexec loads the copy checked; a UKI was checked whole already.
+fn checked(b: &Boot, kernel: PathBuf) -> PathBuf {
+    if !policy().locked || b.stub.is_uki() || kexec::kernel_locked_down() {
+        return kernel;
+    }
+    let refused = |e: String| -> ! { failed_boot(format!("Secure Boot refused {}: {e}", kernel.display())) };
+    let read = psboot_core::open_file(&kernel, 0).and_then(|f| psboot_core::read_all(f, psboot_core::room()));
+    let image = read.unwrap_or_else(|e| refused(e.to_string()));
+    if let Err(e) = psboot_sig::pe::verify(&image) {
+        refused(format!("{e} (the kernel is not locked down: psboot checks what it boots)"));
+    }
+    let to = Path::new(psboot_core::SCRATCH).join("checked-kernel");
+    fs::create_dir_all(psboot_core::SCRATCH)
+        .and_then(|()| fs::write(&to, &image))
+        .unwrap_or_else(|e| refused(e.to_string()));
+    to
 }
 
 /// The archive `initrd` over `root`. It is unpacked whole in `staged` first, a new directory on `root`'s file system,

@@ -64,6 +64,11 @@ impl Stub {
         Stub { steps: PLUGIN_UKI, uki: Some(u), sealed: false, tree: None }
     }
 
+    /// It boots a UKI, which locked down was checked whole.
+    pub fn is_uki(&self) -> bool {
+        self.uki.is_some()
+    }
+
     /// A kernel typed or handed over by a plugin.
     #[cfg_attr(not(any(feature = "commands", feature = "plugins", feature = "live")), allow(dead_code))]
     pub fn other() -> Stub {

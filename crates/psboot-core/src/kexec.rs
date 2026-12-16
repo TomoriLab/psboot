@@ -141,6 +141,11 @@ pub fn lock_down() {
     }
 }
 
+/// Whether the running kernel is locked down itself, so that kexec checks a kernel's signature.
+pub fn kernel_locked_down() -> bool {
+    read_lockdown()
+}
+
 fn lockdown_file() -> PathBuf {
     const AT: &CStr = c"/sys/kernel/security";
     let p = Path::new(crate::text(AT)).join("lockdown");
