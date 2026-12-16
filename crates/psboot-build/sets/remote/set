@@ -1,0 +1,2 @@
+# psboot.remote=1's SSH server: dropbear (build/dropbear.sh), dropbearkey too by that name.
+bin DROPBEAR usr/sbin/dropbear

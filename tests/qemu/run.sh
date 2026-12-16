@@ -49,8 +49,10 @@ run() { # <name> <what the serial log must show at the end> <extra kernel argume
     else
         boot=(-kernel "$KERNEL" -initrd "${INITRD:-$W/psboot.img}" -append "$cmdline")
     fi
-    # NET=<URL>: a NIC whose DHCP server gives that as the boot file; the wifi run has no NIC.
-    [ -z "${NET:-}" ] || disks+=(-nic "user,model=virtio-net-pci,bootfile=$NET${TFTP:+,tftp=$TFTP}")
+    # NET=<URL>: a NIC whose DHCP server gives that as the boot file; FWD=<port>: one whose port 22 is the host's
+    # <port>; the wifi run has no NIC.
+    [ -z "${NET:-}${FWD:-}" ] ||
+        disks+=(-nic "user,model=virtio-net-pci${NET:+,bootfile=$NET}${TFTP:+,tftp=$TFTP}${FWD:+,hostfwd=tcp:127.0.0.1:$FWD-:22}")
     [[ "$args" != *psboot-test.wifi* ]] || disks+=(-nic none)
     # TPM=1: a TPM 2.0 (swtpm), cleared each run.
     if [ -n "${TPM:-}" ]; then

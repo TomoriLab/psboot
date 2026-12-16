@@ -41,3 +41,6 @@ pub const WPA_CLIENT: &str = "/run/psboot-wpa-";
 /// An initrd that boots on psboot's kernel, unpacked: on the file system of /, which its files then move over.
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 pub const SWITCH: &str = "/psboot-switch";
+/// The remote shell's host key and the keys it lets in.
+#[cfg(feature = "remote")]
+pub const REMOTE: &str = "/run/psboot-remote";

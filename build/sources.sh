@@ -1,7 +1,7 @@
 #!/bin/sh
 # What the build downloads, into <dir>, for builds without network (PSBOOT_SOURCES=<dir>): the kernel and its signed
-# checksums, hostap's wpa_supplicant and hostapd, U-Boot at uefi/u-boot.rev, and the libunwind build/musl.sh
-# builds when rust-src has none. Checked where they are used.
+# checksums, hostap's wpa_supplicant and hostapd, dropbear at build/dropbear.sh's REV, U-Boot at uefi/u-boot.rev,
+# and the libunwind build/musl.sh builds when rust-src has none. Checked where they are used.
 # Usage: build/sources.sh <dir>
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,3 +24,6 @@ trap 'rm -rf "$t"' EXIT
 git init -q "$t"
 git -C "$t" fetch -q --depth 1 https://github.com/u-boot/u-boot "$rev"
 git -C "$t" archive --prefix="u-boot-$rev/" -o "$out/u-boot-$rev.tar.gz" "$rev"
+d=$(sed -n 's/^REV=//p' "$here/build/dropbear.sh")
+git -C "$t" fetch -q --depth 1 https://github.com/mkj/dropbear "$d"
+git -C "$t" archive --prefix="dropbear-$d/" -o "$out/dropbear-$d.tar.gz" "$d"

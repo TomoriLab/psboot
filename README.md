@@ -81,7 +81,8 @@ line of its own takes none then, as with systemd-stub. Under Secure Boot psboot-
 psboot's own kernel command line when nothing there locks the kernel down, and on an arm64 machine whose CPUs wait on
 a spin table it adds `nr_cpus=1`; those words are not passed on, but the same words of your own are. Its directory is one, as GRUB's prefix: `psboot/` at the
 top of the partition `psboot.efi` was started from, wherever on it the `.efi` is (`psboot.dir=` names another);
-psboot reads its config, plugins, themes and `connection.json` only there. Options for the next boot only, from Linux:
+psboot reads its config, plugins, themes, `connection.json` and `authorized_keys` only there. Options for the next
+boot only, from Linux:
 
 ```sh
 sudo psbootctl once psboot.entry=fedora.conf quiet
@@ -125,6 +126,7 @@ ask first, as they restart into their own boot loader; picked by those ids or th
 | `psboot.keymap=` | keyboard layout: `us` (default); `de`, `fr`, `gb`, `es`, `it`, `dvorak` from the `keymap` plugin |
 | `psboot.url=` | a list of BLS entry files for network boot (without it, PXE) |
 | `psboot.handoff=vsock:<port>` | a host boots the entry (psboot in a browser) |
+| `psboot.remote=1` | an SSH server on the network into the command line's shell (the `remote` plugin): `ssh root@<address>` with a key in `authorized_keys` in its directory, no password; its host key is made in memory at each start, its fingerprint behind the corner's Remote shell icon; not under Secure Boot or with `editor no` |
 | `psboot.uefi=0` | boot without U-Boot's UEFI |
 | `psboot.uefi.entry=` | the entry for this boot, as `psboot.entry=`, on `uboot-shim`'s command line: it sets LoaderEntryOneShot |
 | `psboot.quiet=0` | its messages on the console and drivers' as the kernel's `loglevel` has them, and over the boot logo (`psboot.logo_log`) all of both. By default they are only in the kernel's log, so the boot logo stays alone until the menu and after it to the kexec; on the console again for a shell or a failure; kernel command line only |
@@ -168,6 +170,7 @@ code (`crates/psboot-plugin`); under Secure Boot firmware, keymaps, programs and
   networks handed to psboot, the Network menu or the wired icon opened (before that the icon shows only the cable),
   or a download (an entry's `uki-url`, "Install Linux…", a container image)
 - `wifi`: the same over Wi-Fi
+- `remote`: dropbear for `psboot.remote=1`; files come and go through it as `ssh root@<address> cat <file> > <file>`
 - `https`: `https://` URLs, checked against Mozilla's roots and `/etc/psboot/certs/*.pem`
 - `files`: a file browser that boots a kernel, UKI, BLS entry file or ISO image
 - `bootc`: a bootc container image from its registry, run in memory, its files labelled from its own SELinux policy
@@ -262,7 +265,8 @@ second on those that change `web/`, `crates/`, `Cargo.toml`, `Cargo.lock` or CI 
 [Apache-2.0](LICENSE). The menu's font is [Inter](https://rsms.me/inter/) (`crates/psboot-ui/fonts`, OFL-1.1), the log's
 over the boot logo [Terminus Font](https://terminus-font.sourceforge.net/) (`crates/psboot-ui/fonts/terminus`,
 OFL-1.1). The release's files and the images on ghcr.io also carry Linux (GPL-2.0-only: kernel.org's release in
-`kernel/version`, unmodified, with `kernel/<arch>.config`) and BusyBox (GPL-2.0, Ubuntu's source package).
+`kernel/version`, unmodified, with `kernel/<arch>.config`) and BusyBox (GPL-2.0, Ubuntu's source package); the
+remote plugin Dropbear (MIT, parts BSD-2-Clause and public domain: its `LICENSE` at `build/dropbear.sh`'s commit).
 unkernel's SDK is MIT and its kernel GPL-2.0. The logo's Tux is Larry Ewing's, drawn in vector by Garrett LeSage
 ([garrett/Tux](https://github.com/garrett/Tux), CC0) and flattened. The word psboot of uboot-shim's BGRT
 (`crates/psboot-logo/bgrt.svg`) is in Terminus Font Bold (OFL-1.1), psboot-ui's 10x18, its pixels as squares, "ps"

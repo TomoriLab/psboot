@@ -97,6 +97,40 @@ if [ "$ARCH" != aarch64 ] && group misc && have "wifi, wifi-menu" HOSTAP; then
         run wifi-menu "PSBOOT-QEMU-FINAL.*psboot-test=wifi-[12]" "psboot.root=LABEL=kroot psboot-test.wifi=menu"
     said wifi-menu | grep -aE "psboot: (Wi-Fi|network|Passphrase)"
 fi
+if [ "$ARCH" != aarch64 ] && group misc && have remote PSBOOT_OUT; then
+    # psboot.remote=1: the remote plugin from the ESP; ssh in with the key in its authorized_keys, not with another,
+    # in a terminal, and the host key the one psboot shows. A line the shell writes to the console takes the menu on.
+    ssh-keygen -q -t ed25519 -N '' -f "$W/remote-key" && ssh-keygen -q -t ed25519 -N '' -f "$W/other-key"
+    mcopy -i "$W/esp.img" "$PSBOOT_OUT/psboot-$ARCH-remote.psb" ::/psboot/plugins/
+    mcopy -i "$W/esp.img" "$W/remote-key.pub" ::/psboot/authorized_keys
+    port=$((20000 + RANDOM % 10000))
+    remote() { # <key> <command> [<ssh option>...]
+        ssh -F none -i "$1" -p "$port" -o UserKnownHostsFile="$W/known" -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30 "${@:3}" root@127.0.0.1 "$2"
+    }
+    (
+        for _ in $(seq 300); do grep -aq "psboot: remote: SSH on port 22" "$W/serial" 2> /dev/null && break; sleep 1; done
+        # Once DHCP gave the address; a terminal, as for a shell, whose input does not end at once (dropbear hangs
+        # it up then).
+        for _ in $(seq 60); do
+            remote "$W/remote-key" "tty; cat /proc/cmdline" -tt < <(sleep 30) > "$W/remote.out" 2> /dev/null && break
+            sleep 2
+        done
+        ! remote "$W/other-key" true 2> /dev/null &&
+            remote "$W/remote-key" "echo \"psboot: remote test \$(id -u)\" > /dev/console"
+    ) &
+    BG+=($!)
+    FWD=$port STEPS="psboot: remote test 0:ret" run remote "PSBOOT-QEMU-FINAL.*psboot-test=final" \
+        "psboot.root=LABEL=kroot psboot.dir=LABEL=KESP psboot.remote=1 psboot.menu=200"
+    mdel -i "$W/esp.img" "::/psboot/plugins/psboot-$ARCH-remote.psb" ::/psboot/authorized_keys
+    host=$(ssh-keygen -lf "$W/known" | awk '{print $2}')
+    if ! { told remote "psboot: remote: SSH on port 22, host key $host" && grep -q "psboot.remote=1" "$W/remote.out" &&
+        grep -q "^/dev/pts/" "$W/remote.out"; }; then
+        echo "remote: not in with the key, or another host key"
+        grep -a "psboot: remote" "$OUT/remote.log"
+        exit 1
+    fi
+fi
 if [ "$ARCH" != aarch64 ] && group uefi && have "uefi, uefi-kms, efi, windows, wim, chain, setup" OVMF; then
     # fb0 and KMS both find virtio-gpu's output unlit after it took over from the firmware's.
     EFI_SHELL=1 FW=uefi run uefi "PSBOOT-QEMU-FINAL.*psboot-test=final" "psboot.root=LABEL=kroot"

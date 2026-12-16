@@ -22,6 +22,8 @@ mod network;
 #[cfg(feature = "plugins")]
 mod plugins;
 mod program;
+#[cfg(feature = "remote")]
+mod remote;
 mod scratch;
 #[cfg(feature = "plugins")]
 mod so;
@@ -655,6 +657,8 @@ pub fn builtin() -> Vec<&'static dyn Plugin> {
         &wifi::WIFI,
         #[cfg(feature = "commands")]
         &commands::Commands,
+        #[cfg(feature = "remote")]
+        &remote::REMOTE,
         #[cfg(feature = "handoff")]
         &handoff::Handoff,
         #[cfg(feature = "uefi")]

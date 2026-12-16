@@ -7,6 +7,7 @@
 # Usage: build/psboot.sh x86_64|aarch64 <kernel-out> <out>
 #   WITH=<set>,...     the sets in psboot-<arch>.efi's initramfs, default bt,keymap,net,pad,wifi
 #   HOSTAP=<dir>       build/hostap.sh's wpa_supplicant and hostapd, built there unless both are; default: a scratch one
+#   DROPBEAR_DIR=<dir> build/dropbear.sh's dropbear, built there unless it is; default: a scratch one
 #   UBOOT_SHIM=<file>  uefi/build.sh's (KEPT= as it takes it), made there: on the ESP, and on x86_64 the uefi plugin's
 #   BUILD=<build>      the UKIs' version, as psboot-build takes it, and psboot's own (its menu's v); default: the
 #                      checkout's commit by its time, 20261214050521g78a93b37ae51
@@ -27,7 +28,7 @@ mkdir -p "$3"
 out=$(realpath "$3")
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-hostap=$(realpath -m "${HOSTAP:-$t/hostap}")
+hostap=$(realpath -m "${HOSTAP:-$t/hostap}") dropbear=$(realpath -m "${DROPBEAR_DIR:-$t/dropbear}")
 shim=${UBOOT_SHIM:+$(realpath -m "$UBOOT_SHIM")}
 [ -z "${KEPT:-}" ] || KEPT=$(realpath -m "$KEPT")
 cd "$(dirname "$0")/.."
@@ -41,6 +42,7 @@ sh build/rust.sh "$arch"
 if [ ! -e "$hostap/wpa_supplicant" ] || [ ! -e "$hostap/hostapd" ]; then
     bash build/hostap.sh "$hostap"
 fi
+[ -e "$dropbear/dropbear" ] || bash build/dropbear.sh "$dropbear"
 # A target's std: rustup's, else (a distribution's Rust without it) core and alloc built from rust-src.
 std() {
     ! command -v rustup > /dev/null || rustup target add "$1" >&2
@@ -65,7 +67,8 @@ export ARCH="$arch" WITH
 export PSBOOT_FILES="$g/libpsboot_files.so" PSBOOT_BOOTC="$g/libpsboot_bootc.so" PSBOOT_HTTPS="$g/libpsboot_https.so" \
     PSBOOT_WINDOWS="$g/libpsboot_windows.so" PSBOOT_LIVE="$r/psboot-live" PSBOOTCTL="$r/psbootctl" \
     PSBOOT_WINPE="${d:-winpe/target}/$arch-pc-windows-msvc/release/psboot-winpe.exe" \
-    STUB="${d:-stub/target}/$arch-unknown-uefi/release/psboot-stub.efi" WPA_SUPPLICANT="$hostap/wpa_supplicant"
+    STUB="${d:-stub/target}/$arch-unknown-uefi/release/psboot-stub.efi" WPA_SUPPLICANT="$hostap/wpa_supplicant" \
+    DROPBEAR="$dropbear/dropbear"
 if [ "$arch" = aarch64 ]; then
     export PSBOOT_APPLE="$g/libpsboot_apple.so"
 else
