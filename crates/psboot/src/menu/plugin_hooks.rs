@@ -277,7 +277,7 @@ fn every_hook() {
     assert!(came(&late) && late.borrow()[0].dev == Path::new("/run/hooks"));
     // Behind the menu: a look each second with the devices made, and nothing unlocked, which may ask on the screen;
     // no note while it looks or at the end of the wait: the log has both.
-    let search = crate::Search::new(Duration::ZERO, std::time::Instant::now());
+    let search = crate::search::Search::new(Duration::ZERO, std::time::Instant::now());
     let none = vec!["/dev/psboot-hooks-none".to_string()];
     super::behind(crate::Behind { specs: none, search, what: "psboot.root=none not".into(), wait: Duration::ZERO });
     assert!(super::notes().iter().all(|n| !n.contains("psboot.root")));
