@@ -15,8 +15,32 @@ use psboot_json::{Json, quote};
 /// Where plugins are, under the initramfs' root.
 pub const DIR: &str = "usr/lib/psboot/plugins";
 
-/// Raised when [`Host`] or what the lines say changes.
-pub const VERSION: u32 = 5;
+/// Raised when [`Host`] or what the lines say changes: [`MAJOR`] in the low 16 bits, [`MINOR`] in the high ones, so
+/// the plain 5 of older plugins is 5.0.
+pub const VERSION: u32 = version(MAJOR, MINOR);
+
+/// Raised when a plugin made before could no longer work: [`Host`] or a line changes or goes away.
+pub const MAJOR: u32 = 5;
+
+/// Raised when psboot learns new lines or hooks; a plugin made for an older minor never sends or needs them.
+pub const MINOR: u32 = 0;
+
+/// The version that `major` and `minor` make.
+pub const fn version(major: u32, minor: u32) -> u32 {
+    (major & 0xffff) | minor << 16
+}
+
+/// The major and minor of version `v`.
+pub const fn split(v: u32) -> (u32, u32) {
+    (v & 0xffff, v >> 16)
+}
+
+/// Whether psboot of version `host` runs a plugin made for `plugin`: the same major, and no newer minor, since such a
+/// plugin may send lines that psboot does not know.
+pub const fn fits(host: u32, plugin: u32) -> bool {
+    let ((hm, hn), (pm, pn)) = (split(host), split(plugin));
+    hm == pm && pn <= hn
+}
 
 /// What psboot hands a plugin as it starts it.
 #[repr(C)]
@@ -1147,6 +1171,18 @@ mod tests {
         assert!(read_file(p, 1).is_err());
         let args = console_arguments("root=x console=tty0 quiet console=ttyS0,115200 xconsole=y");
         assert_eq!(args, ["console=tty0", "console=ttyS0,115200"]);
+    }
+
+    #[test]
+    fn versions() {
+        assert_eq!(VERSION, 5);
+        assert_eq!(split(5), (5, 0));
+        assert_eq!(split(version(5, 2)), (5, 2));
+        assert!(fits(version(5, 2), 5));
+        assert!(fits(version(5, 2), version(5, 2)));
+        assert!(!fits(5, version(5, 1)));
+        assert!(!fits(version(6, 0), 5));
+        assert!(!fits(5, 4));
     }
 
     #[test]

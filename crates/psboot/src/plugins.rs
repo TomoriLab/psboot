@@ -252,7 +252,7 @@ fn load() {
                 (std::mem::transmute::<usize, Start>(s), std::mem::transmute::<usize, HookFn>(h))
             },
             Ok(_) => {
-                log!("plugin {name}.so: not a psboot plugin of version {VERSION}");
+                log!("plugin {name}.so: not a psboot plugin");
                 continue;
             }
             Err(e) => {
@@ -264,8 +264,10 @@ fn load() {
         *STARTING.lock().unwrap() = Some(name.clone());
         let v = inside(k, false, || unsafe { start(&HOST) });
         *STARTING.lock().unwrap() = None;
-        if v != VERSION {
-            log!("plugin {name}.so: made for psboot's plugin version {v}, not {VERSION}");
+        if !abi::fits(VERSION, v) {
+            let ((m, n), (hm, hn)) = (abi::split(v), abi::split(VERSION));
+            let why = if m == hm { "a newer psboot" } else { "another psboot" };
+            log!("plugin {name}.so: made for plugin version {m}.{n}, needs {why} (this one has {hm}.{hn})");
             continue;
         }
         PLUGINS.lock().unwrap().push(Object { name: name.clone(), hook });
