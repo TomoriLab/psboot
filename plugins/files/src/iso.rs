@@ -27,8 +27,9 @@ pub struct Entry {
     pub options: String,
 }
 
-pub fn is_iso(p: &str) -> bool {
-    name(p).to_lowercase().ends_with(".iso") && head(p, 0x8006).get(0x8001..0x8006) == Some(b"CD001")
+/// Whether the file at `p`, listed as `n`, is an ISO image.
+pub fn is_iso(n: &str, p: &str) -> bool {
+    n.to_lowercase().ends_with(".iso") && head(p, 0x8006).get(0x8001..0x8006) == Some(b"CD001")
 }
 
 /// Every .iso on the disks, three folders deep at most, and the disks ISO images were written to, to boot one.
@@ -53,7 +54,7 @@ pub fn images() {
             continue;
         }
         let mut at = vec![];
-        find(&top, 0, &mut at);
+        find(&top, &top, 0, &mut at);
         found.extend(at.into_iter().map(|p| (d.clone(), top.clone(), p)));
     }
     if found.is_empty() {
@@ -84,18 +85,21 @@ pub fn images() {
     }
 }
 
-fn find(dir: &str, depth: u32, out: &mut Vec<String>) {
+/// The ISO images in `dir` and below, on the file system mounted on `top`: where they are on it, so that no link
+/// leads out of it.
+fn find(top: &str, dir: &str, depth: u32, out: &mut Vec<String>) {
     for n in list(dir).into_iter().filter(|n| !n.starts_with('.')) {
-        let p = join(dir, &n);
+        let Some(p) = inside(top, &join(dir, &n)) else { continue };
         if is_dir(&p) {
             if depth < 3 {
-                find(&p, depth + 1, out);
+                find(top, &p, depth + 1, out);
             }
-        } else if is_iso(&p) {
+        } else if is_iso(&n, &p) {
             out.push(p);
         }
     }
     out.sort();
+    out.dedup();
 }
 
 /// The image `iso` on `d`, mounted on `top` (`d` itself for an empty `iso`): its menu, then the arguments of the
@@ -256,6 +260,39 @@ mod tests {
         );
         assert_eq!(with_iso("boot=live findiso=/x.iso", "/d.iso", "u"), "boot=live findiso=/x.iso");
         assert_eq!(with_iso("quiet", "/d.iso", "u"), "quiet");
+    }
+
+    /// A link that leads out of the file system is listed, but is no folder to go down into and is not read; a device
+    /// is not opened.
+    #[test]
+    fn links_out() {
+        let dir = std::env::temp_dir().join(format!("psboot-links-{}", std::process::id()));
+        let out = std::env::temp_dir().join(format!("psboot-links-out-{}", std::process::id()));
+        let d = dir.to_str().unwrap();
+        std::fs::create_dir_all(dir.join("isos")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let mut iso = vec![0u8; 0x8006];
+        iso[0x8001..].copy_from_slice(b"CD001");
+        std::fs::write(dir.join("isos/i.iso"), &iso).unwrap();
+        std::fs::write(out.join("o.iso"), &iso).unwrap();
+        // Up and out as the kernel follows it; a link from the top stays in: it is the file system's own.
+        let up = format!("../{}", out.file_name().unwrap().to_str().unwrap());
+        for (to, link) in [(up.as_str(), "out"), ("isos", "in"), ("/isos", "top"), ("/dev/null", "null")] {
+            std::os::unix::fs::symlink(to, dir.join(link)).unwrap();
+        }
+        assert!(is_dir(&join(d, "out")) && is_iso("o.iso", &join(d, "out/o.iso")));
+        let seen: Vec<_> =
+            listed(d, d).into_iter().map(|(p, at, k)| (name(&p).to_string(), at, k == Kind::Dir)).collect();
+        let isos = Some(join(d, "isos"));
+        let want = [("in", isos.clone(), true), ("isos", isos.clone(), true), ("top", isos, true)];
+        let want = want.into_iter().chain([("null", None, false), ("out", None, false)]);
+        assert_eq!(seen, want.map(|(n, at, dir)| (n.to_string(), at, dir)).collect::<Vec<_>>());
+        let mut found = vec![];
+        find(d, d, 0, &mut found);
+        assert_eq!(found, [join(d, "isos/i.iso")]);
+        assert!(open("/dev/null").is_none() && open(&join(d, "isos/i.iso")).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(out).unwrap();
     }
 
     #[test]

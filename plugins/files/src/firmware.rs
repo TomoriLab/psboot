@@ -4,7 +4,7 @@ use psboot_efiboot::{self as efi, Chain, VARS, Vars, block, extents};
 
 /// The image's EFI boot loader, mounted on `mnt`, in whatever case its names are.
 fn loader(mnt: &str) -> Option<String> {
-    efi::find_any_case(mnt, efi::REMOVABLE_LOADER).filter(|p| is_file(p))
+    efi::find_any_case(mnt, efi::REMOVABLE_LOADER).and_then(|p| inside(mnt, &p)).filter(|p| is_file(p))
 }
 
 /// Whether the image mounted on `mnt` is Windows' installer, which the windows plugin starts here.
