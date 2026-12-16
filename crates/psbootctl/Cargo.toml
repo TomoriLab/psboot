@@ -11,4 +11,5 @@ publish.workspace = true
 libc.workspace = true
 psboot-blk.workspace = true
 psboot-core.workspace = true
+psboot-formats.workspace = true
 sha2 = "0.11"

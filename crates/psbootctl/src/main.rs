@@ -186,7 +186,7 @@ fn refresh_self(efi: &[u8]) {
     if me.starts_with("/usr") && !me.starts_with("/usr/local") {
         return;
     }
-    let Ok(Some(gz)) = uki::section(&mut Cursor::new(efi), 0, uki::CTL, 64 << 20) else { return };
+    let Ok(Some(gz)) = uki::section(&mut Cursor::new(efi), 0, psboot_formats::pe::CTL, 64 << 20) else { return };
     let (z, tmp) = (me.with_file_name(".psbootctl.gz"), me.with_file_name(".psbootctl.new"));
     let r = fs::write(&z, &gz).and_then(|()| gunzip(&z, &tmp));
     let _ = fs::remove_file(&z);

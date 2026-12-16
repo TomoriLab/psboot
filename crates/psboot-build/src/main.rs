@@ -598,7 +598,7 @@ fn signing(key: &str, cert: &str) -> Result<Option<(String, String)>> {
     }
 }
 
-/// PSBOOTCTL= gzipped, for the UKI's [`psboot_core::uki::CTL`] section.
+/// PSBOOTCTL= gzipped, for the UKI's [`psboot_formats::pe::CTL`] section.
 fn psbootctl() -> Result<Option<Vec<u8>>> {
     let c = env("PSBOOTCTL");
     if c.is_empty() {
@@ -643,9 +643,9 @@ fn uki(
         parts.extend([(".uname", kver.as_bytes()), (".sbat", SBAT.as_bytes())]);
         parts.extend([(".initrd", &initrd[..]), (".linux", &linux[..])]);
         if let Some(c) = &ctl {
-            parts.push((psboot_core::uki::CTL, c));
+            parts.push((psboot_formats::pe::CTL, c));
         }
-        let b = psboot_core::uki::build(&read(Path::new(&stub))?, &parts).map_err(|e| format!("{stub}: {e}"))?;
+        let b = psboot_formats::pe::build(&read(Path::new(&stub))?, &parts).map_err(|e| format!("{stub}: {e}"))?;
         return fs::write(to, b).map_err(|e| format!("{}: {e}", to.display()));
     }
     let mut u = Command::new("ukify");
@@ -663,7 +663,7 @@ fn uki(
     if let Some(c) = &ctl {
         let gz = dir.join("psbctl.gz");
         fs::write(&gz, c).map_err(|e| format!("{}: {e}", gz.display()))?;
-        u.arg(format!("--section={}:@{}", psboot_core::uki::CTL, gz.display()));
+        u.arg(format!("--section={}:@{}", psboot_formats::pe::CTL, gz.display()));
     }
     if let Some((key, cert)) = keys {
         u.args(["--secureboot-private-key", key, "--secureboot-certificate", cert]);
@@ -827,7 +827,7 @@ fn uki_of(stub: &str, out: &str, args: &[&str]) -> Result {
     let parts = sections(args)?;
     let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
     let b = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
-    let b = psboot_core::uki::build(&b, &parts).map_err(|e| format!("{stub}: {e}"))?;
+    let b = psboot_formats::pe::build(&b, &parts).map_err(|e| format!("{stub}: {e}"))?;
     fs::write(out, b).map_err(|e| format!("{out}: {e}"))
 }
 
