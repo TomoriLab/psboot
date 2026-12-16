@@ -168,8 +168,10 @@ fn console() -> Option<fn()> {
 }
 
 fn shell() -> Pick {
-    if let Some(open) = console() {
-        open();
+    match console() {
+        Some(open) => open(),
+        None if policy().locked => log!("Secure Boot: no command line"),
+        None => {}
     }
     Pick::Again
 }

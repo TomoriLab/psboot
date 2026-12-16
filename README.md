@@ -68,7 +68,7 @@ name beside it.
 its version, only from `EFI/BOOT`.
 
 In the menu `e` edits an entry for one boot and `c` opens a command line (`help`); under Secure Boot there is no
-editor or shell. systemd-boot's keys work too (`h` lists them): `d`/`D` keep the entry as the default and `t`/`T` the
+editor, command line or shell. systemd-boot's keys work too (`h` lists them): `d`/`D` keep the entry as the default and `t`/`T` the
 countdown in EFI variables.
 
 ## Options

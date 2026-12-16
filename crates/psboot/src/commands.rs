@@ -58,9 +58,7 @@ const KEYS: &str = "GRUB's keys edit the line: Ctrl-a, Ctrl-e, Ctrl-b, Ctrl-f mo
 Ctrl-u, Ctrl-w cut, Ctrl-y puts back, Ctrl-p and Ctrl-n are Up and Down. In the menu e edits an entry as linux and \
 initrd (or uki) lines: Ctrl-x or F10 boots it, Ctrl-c or F2 comes here, Esc leaves.
 
-Under Secure Boot only the menu's entries boot, as they are: linux, initrd, uki, boot, insmod, sh and lines \
-that are not psboot's are refused, and set takes psboot's options only. loader.conf's `editor no` turns off e and \
-this command line.";
+Under Secure Boot, and with loader.conf's `editor no`, there is no e and no command line.";
 
 const NO_SHELL: &str = "Secure Boot: no shell, only psboot's commands (help)";
 
@@ -109,9 +107,12 @@ enum Done {
 
 /// Commands typed until Esc or `exit`.
 fn run() {
+    let (mut t, allowed) = (Typed::default(), policy());
+    if !allowed.console {
+        return;
+    }
     let mut con = ui::Console::open(title());
     con.print(NOTE);
-    let (mut t, allowed) = (Typed::default(), policy());
     log!("Command?");
     while let Some(cmd) = con.read(&|before| complete(&t, before)) {
         let cmd = cmd.trim();

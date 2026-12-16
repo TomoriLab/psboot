@@ -60,7 +60,7 @@ pub fn fail(msg: impl std::fmt::Display) -> ! {
 }
 
 /// What may change what boots. Locked down (Secure Boot) kexec takes only signed kernels, which boot as they
-/// are; loader.conf's `editor no` takes the editor and the command line away, as in systemd-boot.
+/// are, and there is no editor or command line; loader.conf's `editor no` takes those two away, as in systemd-boot.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Policy {
     pub locked: bool,
@@ -79,7 +79,14 @@ pub(crate) struct Policy {
 impl Policy {
     pub const fn new(locked: bool, editor: bool) -> Policy {
         let free = !locked;
-        Policy { locked, edit: editor && free, console: editor, shell: free, extra_args: free, typed_boot: free }
+        Policy {
+            locked,
+            edit: editor && free,
+            console: editor && free,
+            shell: free,
+            extra_args: free,
+            typed_boot: free,
+        }
     }
 }
 
@@ -978,7 +985,7 @@ pub fn run(title: &'static str, plugins: Vec<&'static dyn Plugin>) -> ! {
     let o = opts();
     kexec::lock_down();
     if policy().locked {
-        log!("locked down (Secure Boot): kexec boots only signed kernels, and there is no shell");
+        log!("locked down (Secure Boot): kexec boots only signed kernels, and there is no shell or command line");
     }
     // A menu psboot.menu= asks for loads its drivers while the root is looked for; the hidden one when it comes.
     let mut screen = (o.menu.is_some() && !no_menu(&o)).then(|| ui::start(|| load_modules("menu")));
@@ -1395,7 +1402,7 @@ mod tests {
         };
         assert_eq!(p(false, true), (true, true, true, true, true));
         assert_eq!(p(false, false), (false, false, true, true, true));
-        assert_eq!(p(true, true), (false, true, false, false, false));
+        assert_eq!(p(true, true), (false, false, false, false, false), "locked down: no command line");
         assert_eq!(p(true, false), (false, false, false, false, false));
     }
 

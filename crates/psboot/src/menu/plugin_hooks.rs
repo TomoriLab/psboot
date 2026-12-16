@@ -289,6 +289,9 @@ fn every_hook() {
     if crate::policy().console {
         console().expect("the plugin's command line")();
         assert!(OPENED.load(Ordering::Relaxed));
+    } else {
+        // Locked down there is none, the plugin's either.
+        assert!(console().is_none() && crate::plugins().iter().any(|p| p.console().is_some()));
     }
     crate::stop();
     assert_eq!(times("stop"), 1);
