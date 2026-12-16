@@ -1,8 +1,9 @@
 //! The menu's command line (C), a console as GRUB's: psboot's commands ([`COMMANDS`]), under GRUB's names where
 //! it has them, else sh's.
+use crate::boot::launch;
 use crate::opts::Policy;
 use crate::typed::{self, Typed};
-use crate::{Boot, Picked, Place, Plugin, Power, disk, fail, launch, log, mount, policy, title, ui};
+use crate::{Boot, Picked, Place, Plugin, Power, disk, fail, log, mount, policy, title, ui};
 use psboot_blk::probe::probe;
 use psboot_blk::root::{Disks, Sysfs};
 use psboot_core::{MNT, config};

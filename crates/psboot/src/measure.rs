@@ -54,7 +54,7 @@ pub fn no_driver() -> bool {
     !tpm::there() && firmware_tpm()
 }
 
-/// An initrd that boots on psboot's kernel without kexec ([`crate::switch`]), measured into PCR 9 as the kernel's
+/// An initrd that boots on psboot's kernel without kexec ([`crate::boot::switch`]), measured into PCR 9 as the kernel's
 /// EFI stub measures one: the copy measured, which is the one to unpack. When that fails PCR 9 gets the error
 /// separator; when even that fails, an error.
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]

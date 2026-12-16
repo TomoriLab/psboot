@@ -221,7 +221,7 @@ fn boot(t: &Try) -> String {
             let (dev, spec, id, extra, trusted) = (PathBuf::new(), String::new(), String::new(), vec![], false);
             let file = kernel.clone();
             let stub = Stub::other();
-            crate::launch(Boot { dev, spec, id, title, kernel, initrd, options, extra, file, trusted, stub })
+            crate::boot::launch(Boot { dev, spec, id, title, kernel, initrd, options, extra, file, trusted, stub })
         }
         Err(e) => {
             let _ = fs::remove_dir_all(&dir);

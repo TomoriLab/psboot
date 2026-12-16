@@ -1,6 +1,7 @@
 //! The entry booted with UEFI ([`psboot_efi`]), unless psboot.uefi=0: through U-Boot behind a shim, the
 //! entry on an ESP image.
-use crate::{Boot, MNT, Plugin, exec_boot, log, scratch};
+use crate::boot::exec_boot;
+use crate::{Boot, MNT, Plugin, log, scratch};
 use psboot_efi as efi;
 use std::path::Path;
 

@@ -1,0 +1,487 @@
+#[cfg(feature = "net")]
+use crate::network;
+use crate::search::SETTLED;
+use crate::stub::Stub;
+use crate::{MNT, Opts, Root, Want, bli, bls, disk, each, fail, kexec, log, measure, menu, modules};
+use crate::{Power, plugins, policy, power, program, scratch, stop, ui};
+use std::fs;
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, exit};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+/// The entry picked, about to be kexec'd.
+pub struct Boot {
+    pub dev: PathBuf,
+    /// How psboot.root= names the root.
+    pub spec: String,
+    pub id: String,
+    pub title: String,
+    pub kernel: PathBuf,
+    pub initrd: PathBuf,
+    /// The entry's own, then `extra`; or as edited in the menu.
+    pub options: Vec<String>,
+    /// Kernel arguments from the boot loader's command line and the plugins.
+    pub extra: Vec<String>,
+    /// Named in errors: the entry's file.
+    pub file: PathBuf,
+    /// A disk's entry as it is, a signed UKI when locked down: what it boots may have secrets, the LUKS
+    /// passphrases. Not one typed, edited, from a network or handed over by a plugin.
+    #[cfg_attr(not(feature = "luks"), allow(dead_code))]
+    pub(crate) trusted: bool,
+    pub(crate) stub: Stub,
+}
+
+/// How long a kexec waits at most for the devices to have [`SETTLED`] when `psboot.kexec_device_timeout=` does not say.
+const KEXEC_DEVICE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// A kernel, its initramfs and its arguments.
+pub(crate) type Files = (PathBuf, PathBuf, Vec<String>);
+
+/// Root `dev` mounted on /mnt, its entries, and the one whose file [`bls::loader_id`] names `name`: no other.
+/// Of two by that name, the one with psboot's `id`.
+pub(crate) fn entry_on(dev: &Path, name: &str, id: &str) -> Result<(Vec<(PathBuf, bls::Entry)>, usize), String> {
+    mount(dev).map_err(|e| format!("cannot mount {}: {e}", dev.display()))?;
+    let list = bls::mounted().entries();
+    let named = |(p, e): &(PathBuf, bls::Entry)| bls::loader_id(p, e) == name;
+    let same = |(p, e): &(PathBuf, bls::Entry)| bls::mounted().entry_id(p, e) == id;
+    match list.iter().position(|x| named(x) && same(x)).or_else(|| list.iter().position(named)) {
+        Some(at) => Ok((list, at)),
+        None => {
+            disk::umount(psboot_core::MNT_C);
+            Err(format!("{name} is no longer on {}", dev.display()))
+        }
+    }
+}
+
+/// Root `dev` mounted on /mnt, its entries, and the first one that one of `wants` names as psboot.entry= does
+/// ([`bls::named`]), with tries left where it is to be good; else the first.
+pub(crate) fn picked_on(dev: &Path, wants: &[Want]) -> (Vec<(PathBuf, bls::Entry)>, usize) {
+    mount(dev).unwrap_or_else(|e| failed_boot(format!("cannot mount {}: {e}", dev.display())));
+    let list = bls::mounted().entries();
+    if list.is_empty() {
+        failed_boot(format!("no BLS entries on {}", dev.display()));
+    }
+    let local = disk::Kind::of(dev) == disk::Kind::Disk;
+    let at = |w: &Want| {
+        let named = |(p, e): &(PathBuf, bls::Entry)| {
+            bls::named(&bls::mounted().entry_id(p, e), &bls::loader_id(p, e), &w.name)
+                && !(w.good && e.tries.is_some_and(|t| t.0 == 0))
+                && !(local && e.missing)
+        };
+        list.iter().position(named)
+    };
+    let at = wants.iter().find_map(at).unwrap_or_else(|| {
+        if let Some(w) = wants.first() {
+            log!("no BLS entry {}; booting the default one", w.name);
+        }
+        0
+    });
+    (list, at)
+}
+
+/// The hidden menu was not asked for as psboot started: a key held when the entry is about to start still shows it
+/// ([`late_key_menu`]).
+pub(crate) static LATE: AtomicBool = AtomicBool::new(false);
+
+/// A keyboard that came after [`held`] looked (USB ones after a warm reboot, a Mac's seconds late) and a key held on
+/// it: psboot again, with the boot menu.
+fn late_key_menu() {
+    if !LATE.load(Ordering::Relaxed) || !ui::key_down() {
+        return;
+    }
+    log!("a key is held: the boot menu");
+    fs::write(scratch::AGAIN, "").ok();
+    stop();
+    let mut args = std::env::args_os();
+    let name = args.next().unwrap_or_else(|| "psboot".into());
+    let e = Command::new("/proc/self/exe").arg0(name).args(args).exec();
+    fail(format!("cannot start psboot again: {e}"))
+}
+
+/// Waits until the devices have [`SETTLED`], [`kexec_device_timeout`] at most: a kexec in the middle of a device's
+/// start (a USB-C port's and the adapter behind it, the built-in keyboard's) leaves it half set up to the next
+/// kernel, which may not bring it up then.
+fn device_wait() {
+    let most = kexec_device_timeout(psboot_core::option("kexec_device_timeout").as_deref());
+    let end = Instant::now() + most;
+    if !modules::settled(SETTLED) && !most.is_zero() {
+        log!("devices are still coming: the kexec waits for them, {} s at most", most.as_secs());
+    }
+    while !modules::settled(SETTLED) && Instant::now() < end {
+        sleep(Duration::from_millis(50));
+    }
+}
+
+/// `psboot.kexec_device_timeout=` in seconds, else [`KEXEC_DEVICE_TIMEOUT`].
+fn kexec_device_timeout(v: Option<&str>) -> Duration {
+    v.and_then(|v| v.parse().ok()).map_or(KEXEC_DEVICE_TIMEOUT, Duration::from_secs)
+}
+
+/// Boots the entry chosen, on its root on /mnt.
+pub(crate) fn boot_entry(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> ! {
+    bli::report(&c.list, &menu::item_ids(), &c.list[c.at]);
+    launch(chosen(o, roots, args, c).unwrap_or_else(|e| failed_boot(e)))
+}
+
+/// What the entry chosen boots, its files fetched and read. An EFI program is started here: its error is why not.
+fn chosen(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> Result<Boot, String> {
+    let (conf, e) = &c.list[c.at];
+    let dev = c.dev;
+    if e.program {
+        let file = e.efi.as_deref().and_then(|f| bls::mounted().resolve(f));
+        let Some(file) = file.as_deref().and_then(|f| f.strip_prefix(MNT).ok()) else {
+            return Err(format!("EFI program of {} not found", conf.display()));
+        };
+        let (title, file) = (bls::title(conf, e), file.to_string_lossy());
+        return Err(program::start(&title, &dev, Path::new(MNT), &file, &e.options.join(" ")));
+    }
+    if let Some(look) = &c.look {
+        ui::logo_entry(look);
+    }
+    // Locked down, a UKI is verified whole below; a Type #1 entry's initrd and arguments are not.
+    let from_disk = disk::Kind::of(&dev) == disk::Kind::Disk && e.uki_url.is_none();
+    let trusted = c.edited.is_none() && from_disk && (!policy().locked || bls::mounted().uki_file(e).is_some());
+    let e = &uki_url(e.clone())?;
+    let (kernel, initrd, options, extra, stub) = match c.edited {
+        Some((kernel, initrd, options)) => (kernel, initrd, options, vec![], Stub::entry(None)),
+        None => {
+            for p in plugins() {
+                p.fetch(&dev, &bls::entry_files(e))?;
+            }
+            let uki = bls::mounted().uki_file(e);
+            let image =
+                uki.as_deref().map(|u| measure::staged(u, "uki.efi").map_err(|err| format!("{}: {err}", u.display())));
+            let image = image.transpose()?;
+            let read = &bls::Entry { file: image.clone().or_else(|| e.file.clone()), ..e.clone() };
+            let (kernel, initrd, own) = match uki.as_deref().zip(image.as_deref()).filter(|_| policy().locked) {
+                Some((u, i)) => signed(u, i, e.profile),
+                None => {
+                    bls::mounted().boot_files(conf, read, Path::new(psboot_core::SCRATCH)).map(|(k, i)| (k, i, None))
+                }
+            }?;
+            let mut stub = Stub::entry(uki.zip(image).map(|(u, i)| (u, i, e.profile)));
+            stub.sealed = own.is_some();
+            stub.tree = devicetree(read)?;
+            let (initrd, own) = stub.files(initrd, own.unwrap_or_else(|| bls::options(e)));
+            let (options, extra) = if stub.sealed { (own, vec![]) } else { arguments(o, args, &dev, own) };
+            (kernel, initrd, options, extra, stub)
+        }
+    };
+    let spec = roots.iter().find(|r| r.dev == dev).map_or_else(|| dev.display().to_string(), |r| r.spec.clone());
+    let (id, title) = (bls::mounted().entry_id(conf, e), bls::title(conf, e));
+    Ok(Boot { spec, id, title, dev, kernel, initrd, options, extra, file: conf.clone(), trusted, stub })
+}
+
+/// The entry's own DeviceTree for the next kernel, as systemd-boot installs one: its `devicetree`, which must
+/// be there, else its UKI's .dtb. Only arm64 kernels take one, through kexec_load, which lockdown refuses.
+fn devicetree(e: &bls::Entry) -> Result<Option<Vec<u8>>, String> {
+    let taken = cfg!(target_arch = "aarch64") && !policy().locked;
+    let tree = match (&e.devicetree, bls::mounted().uki_file(e)) {
+        (Some(_), _) if !taken => {
+            log!("the entry's devicetree is left out: only arm64 kernels take one, and not when locked down");
+            None
+        }
+        (Some(p), _) => {
+            let file = bls::mounted().resolve(p).ok_or_else(|| io::Error::other("not found"));
+            let tree = file.and_then(|f| psboot_core::read_file(f, psboot_core::uki::DTB_MAX));
+            Some(tree.map_err(|err| format!("devicetree {p}: {err}"))?)
+        }
+        (None, Some(u)) if taken => psboot_core::uki::dtb(&u, e.profile, psboot_core::chid::Machine::this())
+            .unwrap_or_else(|err| {
+                log!("{}: its DeviceTree: {err}; booting with the firmware's", u.display());
+                None
+            }),
+        _ => None,
+    };
+    if tree.is_some() && !e.overlays.is_empty() {
+        log!("the entry's devicetree-overlay is left out: psboot does not apply overlays");
+    }
+    Ok(tree)
+}
+
+/// An entry's `uki-url` fetched to a file, which it then boots.
+fn uki_url(e: bls::Entry) -> Result<bls::Entry, String> {
+    let Some(url) = e.uki_url.clone() else { return Ok(e) };
+    #[cfg(feature = "net")]
+    {
+        let to = Path::new(psboot_core::SCRATCH).join("uki-url.efi");
+        log!("fetching {url}");
+        network::fetch(&url, &to)?;
+        Ok(bls::Entry { file: Some(to), ..e })
+    }
+    #[cfg(not(feature = "net"))]
+    Err(format!("{url}: psboot is built without the network"))
+}
+
+/// A UKI as the firmware starts one under Secure Boot: its kernel and initrd when a Secure Boot key signed it,
+/// and its own command line when it has one, which systemd-stub then takes in place of the entry's options.
+fn signed(uki: &Path, image: &Path, profile: u32) -> Result<(PathBuf, PathBuf, Option<Vec<String>>), String> {
+    let at = |e: io::Error| format!("{}: {e}", uki.display());
+    // Read once: what is checked is what boots.
+    let b = psboot_core::open_file(image, 0).and_then(|f| psboot_core::read_all(f, psboot_core::room())).map_err(at)?;
+    psboot_sig::pe::verify(&b)
+        .and_then(|()| psboot_sig::sbat::verify(&b))
+        .map_err(|e| format!("Secure Boot refused {}: {e}", uki.display()))?;
+    let mut f = io::Cursor::new(&b);
+    let own = psboot_core::uki::info_at(&mut f, profile).map_err(at)?.cmdline;
+    let (kernel, initrd) = psboot_core::uki::split_at(&mut f, Path::new(psboot_core::SCRATCH), profile).map_err(at)?;
+    Ok((kernel, initrd, (!own.is_empty()).then(|| own.split_whitespace().map(String::from).collect())))
+}
+
+/// Boots `b`: the plugins change it, one may boot it its own way, else it is kexec'd.
+pub(crate) fn launch(mut b: Boot) -> ! {
+    bli::forget_counted();
+    if let Some(a) = b.stub.before(&b.dev, &b.file) {
+        add(&mut b.options, [a.clone()]);
+        b.extra.push(a);
+    }
+    let more = bli::one_shot_args().to_vec();
+    each(|p| p.prepare(&mut b));
+    add(&mut b.options, more);
+    log!("booting {}", b.title);
+    if !b.extra.is_empty() {
+        log!("extra kernel arguments: {}", b.extra.join(" "));
+    }
+    each(|p| p.boot(&b));
+    exec_boot(&b, &b.kernel, &b.initrd, &b.options.join(" "))
+}
+
+/// Kexecs `b` as these files, which a plugin may have made of its own.
+pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -> ! {
+    // Not through a shim, whose U-Boot starts the entry's kernel only later.
+    let own = kernel == b.kernel;
+    let staged =
+        |f: &Path, name| measure::staged(f, name).unwrap_or_else(|e| failed_boot(format!("{}: {e}", f.display())));
+    let (loaded, initrd) = (staged(kernel, "staged-kernel"), staged(initrd, "staged-initrd"));
+    let loaded = checked(b, loaded);
+    let measured = || b.stub.loaded(&loaded, &initrd, cmdline);
+    let before = || {
+        late_key_menu();
+        device_wait();
+        stop();
+        if own {
+            bli::exec_time();
+        }
+    };
+    let let_go = std::cell::Cell::new(false);
+    let last = || {
+        let_go.set(true);
+        each(|p| p.kexec())
+    };
+    let err = kexec::exec(&loaded, &initrd, cmdline, b.stub.tree.as_deref(), &measured, &before, &last).unwrap_err();
+    // What a plugin let go of for the kexec (a Mac's USB-C ports) no menu has again.
+    if let_go.get() {
+        let because = "the plugins let go of the machine for the kexec";
+        restart(format!("kexec failed for {}: {err}", b.file.display()), because);
+    }
+    let unsigned = matches!(
+        err.raw_os_error(),
+        Some(libc::EPERM | libc::EKEYREJECTED | libc::ENOKEY | libc::EBADMSG | libc::ENODATA)
+    );
+    if unsigned && policy().locked {
+        failed_boot(format!(
+            "kexec refused {} ({err}): the kernel is locked down (Secure Boot) and loads only kernels signed by \
+             a key it trusts: built in, in the firmware's db, or in shim's MOK list",
+            kernel.display()
+        ));
+    }
+    failed_boot(format!("kexec failed for {}: {err}", b.file.display()))
+}
+
+/// `kernel` as kexec is to load it. Under Secure Boot a kernel that could not be locked down checks no signature,
+/// so psboot checks it as the firmware would, and kexec loads the copy checked; a UKI was checked whole already.
+fn checked(b: &Boot, kernel: PathBuf) -> PathBuf {
+    if !policy().locked || b.stub.is_uki() || kexec::kernel_locked_down() {
+        return kernel;
+    }
+    let refused = |e: String| -> ! { failed_boot(format!("Secure Boot refused {}: {e}", kernel.display())) };
+    let read = psboot_core::open_file(&kernel, 0).and_then(|f| psboot_core::read_all(f, psboot_core::room()));
+    let image = read.unwrap_or_else(|e| refused(e.to_string()));
+    if let Err(e) = psboot_sig::pe::verify(&image) {
+        refused(format!("{e} (the kernel is not locked down: psboot checks what it boots)"));
+    }
+    let to = Path::new(psboot_core::SCRATCH).join("checked-kernel");
+    fs::create_dir_all(psboot_core::SCRATCH)
+        .and_then(|()| fs::write(&to, &image))
+        .unwrap_or_else(|e| refused(e.to_string()));
+    to
+}
+
+/// The archive `initrd` over `root`. It is unpacked whole in `staged` first, a new directory on `root`'s file system,
+/// so that one that does not unpack (no archive, no memory left for it) leaves `root` as it was; then its files are
+/// moved over `root`'s.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+fn unpack_over(initrd: &Path, root: &Path, staged: &Path) -> io::Result<()> {
+    let _ = fs::remove_dir_all(staged);
+    let moved = fs::create_dir_all(staged)
+        .and_then(|()| psboot_core::cpio::unpack_file(initrd, staged))
+        .and_then(|()| move_over(staged, root, false))
+        .and_then(|()| move_over(staged, root, true));
+    let _ = fs::remove_dir_all(staged);
+    moved
+}
+
+/// Moves what is in `from` over what is in `to` when `go`, else only says whether all of it can go there. A
+/// directory goes into the one there, through `to`'s own links as an unpack there would; a file or a link takes
+/// the place of one.
+fn move_over(from: &Path, to: &Path, go: bool) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let refused = |at: &Path, why: &str| io::Error::other(format!("{}: {why}", at.display()));
+    let one_fs = fs::metadata(from)?.dev() == fs::metadata(to)?.dev();
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        match (e.file_type()?.is_dir(), fs::symlink_metadata(&dst).ok()) {
+            (true, Some(_)) if dst.is_dir() => move_over(&src, &dst, go)?,
+            (true, Some(_)) => return Err(refused(&dst, "not a directory")),
+            (false, Some(there)) if there.is_dir() => return Err(refused(&dst, "a directory")),
+            _ if !one_fs => return Err(refused(&dst, "on another file system")),
+            _ if go => fs::rename(&src, &dst)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Boots the archive `initrd` on the kernel that runs, without kexec: its files over psboot's initramfs, then its
+/// /init as the first process, with no mount of psboot's but /dev, /proc and /sys. psboot is that process, or the
+/// one that started psboot said in PSBOOT_SWITCH which exit status has it start /init in its own place (psboot-build's
+/// /init does). Returns why not.
+pub(crate) fn switch(title: &str, initrd: &Path) -> String {
+    let code: Option<i32> = std::env::var("PSBOOT_SWITCH").ok().and_then(|c| c.parse().ok());
+    if std::process::id() != 1 && code.is_none() {
+        return "psboot's kernel runs only what psboot is the first process of, or its /init's PSBOOT_SWITCH".into();
+    }
+    log!("booting {title} on psboot's kernel");
+    late_key_menu();
+    let measured = match measure::switched(initrd) {
+        Ok(m) => m,
+        Err(e) => return format!("{}: {e}", initrd.display()),
+    };
+    if let Err(e) = unpack_over(&measured, Path::new("/"), Path::new(scratch::SWITCH)) {
+        return format!("{}: {e}", initrd.display());
+    }
+    let _ = fs::remove_file(initrd);
+    let _ = fs::remove_file(measured);
+    stop();
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mut points: Vec<&str> = mounts.lines().filter_map(|l| l.split(' ').nth(4)).collect();
+    let kept =
+        |p: &str| p == "/" || ["/dev", "/proc", "/sys"].iter().any(|k| p == *k || p.starts_with(&format!("{k}/")));
+    points.retain(|p| !kept(p));
+    // Mounts under others first.
+    points.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    for p in points {
+        let _ = std::ffi::CString::new(p).map(|c| unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) });
+    }
+    unsafe { libc::sync() };
+    if let Some(c) = code.filter(|_| std::process::id() != 1) {
+        exit(c);
+    }
+    let e = Command::new("/init").exec();
+    failed_boot(format!("/init: {e}"))
+}
+
+/// The entry did not start, for `why`: back to the menu, or the restart loader.conf's reboot-on-error asks
+/// for, after 5 s as systemd-boot's.
+pub(crate) fn failed_boot(why: String) -> ! {
+    fs::write(scratch::AGAIN, "").ok();
+    if !bli::restart_on_error() {
+        fail(why);
+    }
+    restart(why, "loader.conf: reboot-on-error")
+}
+
+/// Restarts the machine after 5 s, with `why` and `because` on the console until then.
+fn restart(why: String, because: &str) -> ! {
+    ui::quiet(false);
+    log!("{why}");
+    log!("restarting in 5s ({because})");
+    sleep(Duration::from_secs(5));
+    fail(power(Power::Restart))
+}
+
+/// Read-only, its journal replayed; without that on a read-only device (LVM, LUKS), which cannot, and when the
+/// system hibernated ([`disk::hibernated`]).
+pub(crate) fn mount(dev: &Path) -> io::Result<()> {
+    disk::mount(dev, libc::MS_RDONLY).or_else(|_| disk::peek(dev))
+}
+
+/// `more` at the end of the kernel's arguments in `options`: before a `--`, after which they are init's.
+fn add(options: &mut Vec<String>, more: impl IntoIterator<Item = String>) {
+    let at = options.iter().position(|a| a == "--").unwrap_or(options.len());
+    options.splice(at..at, more);
+}
+
+/// The entry's kernel arguments, and after them the extra ones: from the boot
+/// loader's command line, the plugins' `args`, and root= if none.
+pub(crate) fn arguments(o: &Opts, args: &[String], dev: &Path, mut options: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let key = psboot_core::config::key;
+    let given = |a: &String| o.pass.iter().any(|x| key(x) == key(a));
+    let mut extra = vec![];
+    for a in o.pass.iter().chain(args.iter().filter(|a| !given(a))) {
+        if !options.contains(a) && !extra.contains(a) {
+            extra.push(a.clone());
+        }
+    }
+    if !options.iter().chain(&extra).any(|a| a.starts_with("root=")) {
+        extra.extend(disk::gpt_auto_root(dev));
+    }
+    add(&mut options, extra.iter().cloned());
+    (options, extra)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_kexec_device_timeout_as_the_option_says() {
+        assert_eq!(kexec_device_timeout(None), Duration::from_secs(3));
+        assert_eq!(kexec_device_timeout(Some("10")), Duration::from_secs(10));
+        assert_eq!(kexec_device_timeout(Some("0")), Duration::ZERO);
+        assert_eq!(kexec_device_timeout(Some("x")), Duration::from_secs(3));
+    }
+
+    #[test]
+    fn extra_arguments_stay_the_kernels() {
+        let s = |w: &[&str]| w.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let o = Opts { pass: s(&["quiet", "root=/dev/x"]), ..Default::default() };
+        let (options, extra) = arguments(&o, &s(&["a=1", "quiet"]), Path::new("/"), s(&["ro", "--", "single"]));
+        assert_eq!(extra, ["quiet", "root=/dev/x", "a=1"]);
+        assert_eq!(options, ["ro", "quiet", "root=/dev/x", "a=1", "--", "single"]);
+        let mut options = s(&["ro"]);
+        add(&mut options, s(&["psboot.counted=u:/x"]));
+        assert_eq!(options, ["ro", "psboot.counted=u:/x"]);
+    }
+
+    #[test]
+    fn an_initrd_that_does_not_unpack_leaves_the_root() {
+        use psboot_core::cpio::{Entry, FILE, write};
+        let d = std::env::temp_dir().join(format!("psboot-switch-{}", std::process::id()));
+        let (root, initrd, staged) = (d.join("root"), d.join("initrd"), d.join("root/staged"));
+        fs::create_dir_all(root.join("usr/lib")).unwrap();
+        std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
+        fs::write(root.join("init"), "old").unwrap();
+        let file = |name, data| Entry::new(name, FILE | 0o755, data);
+        // What is no archive after its first file, and a file where the root has a directory.
+        let mut cut = write([file("init", b"new")]).unwrap();
+        cut.extend([b'x'; 128]);
+        for bad in [cut, write([file("init", b"new"), file("usr", b"")]).unwrap()] {
+            fs::write(&initrd, bad).unwrap();
+            assert!(unpack_over(&initrd, &root, &staged).is_err());
+            assert_eq!(fs::read(root.join("init")).unwrap(), b"old");
+            assert!(!staged.exists());
+        }
+        fs::write(&initrd, write([file("init", b"new"), file("lib/m", b"m"), file("etc/x", b"x")]).unwrap()).unwrap();
+        unpack_over(&initrd, &root, &staged).unwrap();
+        let read = |f: &str| fs::read(root.join(f)).unwrap();
+        assert_eq!((read("init"), read("usr/lib/m"), read("etc/x")), (b"new".to_vec(), b"m".to_vec(), b"x".to_vec()));
+        assert!(!staged.exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+}

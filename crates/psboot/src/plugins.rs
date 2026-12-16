@@ -1,6 +1,7 @@
 //! Plugins in `.psb` files ([`psboot_psb`]) from psboot's directory: drivers and firmware, and shared objects
 //! ([`psboot_plugin`]) loaded into psboot that get its hooks, show what they ask for and hand over what to boot.
-use crate::{Boot, Picked, Place, Root, launch, log, title, ui};
+use crate::boot::launch;
+use crate::{Boot, Picked, Place, Root, log, title, ui};
 use crate::{scratch, so};
 use psboot_blk::probe::probe;
 use psboot_blk::root::{Disks, Sysfs};
@@ -633,7 +634,7 @@ fn boot(title: String, kernel: &str, initrd: &str, cmdline: &str, root: &str) ->
         return crate::typed::REFUSED.into();
     }
     if kernel == abi::RUNNING {
-        return crate::switch(&title, Path::new(initrd));
+        return crate::boot::switch(&title, Path::new(initrd));
     }
     let given = match own_or(kernel) {
         Ok(g) => g,

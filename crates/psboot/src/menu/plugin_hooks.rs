@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// The hooks only [`crate::run`] and [`crate::launch`] call, or the menu's screen, or [`crate::setup`], which
+/// The hooks only [`crate::run`] and [`crate::boot::launch`] call, or the menu's screen, or [`crate::setup`], which
 /// unmounts /mnt: implemented below, so their signatures are pinned, but not called.
 const PINNED: [&str; 18] = [
     "not_passed",
