@@ -228,6 +228,12 @@ impl Inputs {
         Inputs { carried: vec![], ..Inputs::resumed(term) }
     }
 
+    /// A screen's, with the serial console's keys too when that is the console: whoever is at it answers what
+    /// the screen asks, as in the menu.
+    pub(crate) fn every() -> Inputs {
+        Inputs::new(serial().then(Term::open).flatten())
+    }
+
     /// The menu's, which may go on from one that ended for news: a key pressed in that one and held on repeats here.
     pub(crate) fn resumed(term: Option<Term>) -> Inputs {
         keymap::load();

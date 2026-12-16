@@ -47,7 +47,7 @@ fn clicked(out: &mut Out, cur: &Cursor, acts: &[Act]) -> Option<usize> {
 pub fn tell(title: &str, label: &str, note: &str) {
     log!("{label}");
     let Some(mut out) = OnScreen::open() else { return };
-    let mut inputs = Inputs::new(None);
+    let mut inputs = Inputs::every();
     let mut cur = out.cursor();
     let ok = |&(kind, code, v): &(u16, u16, i32)| kind == EV_KEY && v == 1 && bind::TELL.event(kind, code, v).is_some();
     let mut shown = false;
@@ -58,7 +58,8 @@ pub fn tell(title: &str, label: &str, note: &str) {
             shown = true;
         }
         let (events, acts) = inputs.events(Duration::from_millis(100), &mut cur);
-        if events.iter().any(ok) || clicked(&mut out, &cur, &acts).is_some() {
+        let typed = inputs.term().into_iter().any(|k| bind::TELL.term(k).is_some());
+        if events.iter().any(ok) || typed || clicked(&mut out, &cur, &acts).is_some() {
             break;
         }
     }
@@ -79,7 +80,7 @@ pub fn confirm_to(title: &str, label: &str, note: &str, verb: &str) -> bool {
         None => OpenOptions::new().write(true).open(CONSOLE).ok().map(Out::text),
     };
     let Some(out) = screen.as_deref_mut().or(console.as_mut()) else { return false };
-    let mut inputs = Inputs::new(serial().then(Term::open).flatten());
+    let mut inputs = Inputs::every();
     let mut cur = out.cursor();
     let mut shown = false;
     let yes = loop {
@@ -132,7 +133,7 @@ fn page(title: &str, head: &str, text: &str, top: bool) {
         }
         return;
     };
-    let mut inputs = Inputs::new(None);
+    let mut inputs = Inputs::every();
     let mut cur = out.cursor();
     let (mut first, mut dirty, mut per) = (if top { 0 } else { usize::MAX }, true, 1);
     'read: loop {
@@ -144,7 +145,9 @@ fn page(title: &str, head: &str, text: &str, top: bool) {
         dirty |= out.pad(inputs.pad());
         let (events, acts) = inputs.events(Duration::from_millis(100), &mut cur);
         let done = clicked(&mut out, &cur, &acts).and_then(|i| bind::READ.hint(0, i)).filter(|a| *a == Read::Done);
-        for act in events.into_iter().filter_map(|(kind, code, v)| bind::READ.event(kind, code, v)).chain(done) {
+        let typed = inputs.term().into_iter().filter_map(|k| bind::READ.term(k));
+        let keys = events.into_iter().filter_map(|(kind, code, v)| bind::READ.event(kind, code, v));
+        for act in keys.chain(typed).chain(done) {
             let before = first;
             match act {
                 Read::Done => break 'read,
