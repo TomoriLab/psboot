@@ -280,8 +280,11 @@ unsafe extern "system" fn start() -> ! {
             log.say("psboot: no ISO or winpeshl.exe after the program");
             ExitProcess(1)
         };
-        let iso: &[u16] = core::slice::from_raw_parts(path.as_ptr() as *const u16, path.len() / 2);
-        log.line(&[wide("psboot: ISO ").s(), iso]);
+        let mut iso = Wide::new();
+        for c in path.chunks_exact(2) {
+            iso.push(&[u16::from_le_bytes([c[0], c[1]])]);
+        }
+        log.line(&[wide("psboot: ISO ").s(), iso.s()]);
         // The real one where it was, this one aside.
         let mut aside = Wide::new();
         aside.push(me.s()).ascii(".psboot");
@@ -296,7 +299,7 @@ unsafe extern "system" fn start() -> ! {
                 ExitProcess(1)
             }
         }
-        match find(iso, size, &log) {
+        match find(iso.s(), size, &log) {
             None => log.say("psboot: the ISO is on no drive"),
             Some(at) => match mount(&at) {
                 Ok(()) => log.line(&[wide("psboot: mounted ").s(), at.s()]),
