@@ -2,7 +2,11 @@
 //! updates. composefs: composefs= or composefs.digest= names the image, which is the id; the tree is the image
 //! itself, its files' data in the repository's objects.
 use psboot_core::bls::{Deployment, Layout};
+use psboot_core::disk::{mount_ro, umount};
+use std::ffi::{CStr, OsStr};
 use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 pub struct Bootc;
@@ -59,11 +63,44 @@ impl Layout for Bootc {
         image(args).map(|d| (format!("composefs/images/{d}"), "composefs/objects".into()))
     }
 
+    fn read_tree(&self, top: &Path, args: &[&str], read: &mut dyn FnMut(&Path)) -> Option<io::Result<()>> {
+        let (image, data) = self.image(args)?;
+        Some(read_image(top, &image, &data, read))
+    }
+
     /// ostree's deployments. composefs' are EROFS images, and its state/deploy holds only their /etc.
     fn trees(&self, top: &Path) -> Vec<PathBuf> {
         let dirs = |p: PathBuf| fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
         dirs(top.join("ostree/deploy")).into_iter().flat_map(|os| dirs(os.join("deploy"))).collect()
     }
+}
+
+/// Where an entry's EROFS image is mounted, and its tree, the image with its files' data.
+const IMAGE: &CStr = c"/tmp/psboot-image";
+const IMAGE_TREE: &CStr = c"/tmp/psboot-image-tree";
+
+fn text(c: &CStr) -> &Path {
+    Path::new(OsStr::from_bytes(c.to_bytes()))
+}
+
+/// Calls `read` with the tree of `image` on the root at `top`, mounted as composefs mounts it: an overlay of the
+/// image whose files' data are in the directory `data`.
+fn read_image(top: &Path, image: &str, data: &str, read: &mut dyn FnMut(&Path)) -> io::Result<()> {
+    for d in [IMAGE, IMAGE_TREE] {
+        fs::create_dir_all(text(d)).ok();
+    }
+    let options =
+        format!("lowerdir={}::{},metacopy=on,redirect_dir=on", text(IMAGE).display(), top.join(data).display());
+    let erofs = mount_ro(&top.join(image).to_string_lossy(), IMAGE, c"erofs", None);
+    let tree = erofs
+        .and_then(|()| mount_ro("composefs", IMAGE_TREE, c"overlay", Some(&options)).inspect_err(|_| umount(IMAGE)));
+    if let Err(e) = tree {
+        return Err(io::Error::new(e.kind(), format!("{image}: not mounted ({e})")));
+    }
+    read(text(IMAGE_TREE));
+    umount(IMAGE_TREE);
+    umount(IMAGE);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -91,6 +128,15 @@ mod tests {
         fs::create_dir_all(d.join("ostree/deploy/fedora/deploy/abc.0")).unwrap();
         assert_eq!(Bootc.trees(&d), [d.join("ostree/deploy/fedora/deploy/abc.0")]);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn read_trees() {
+        let (top, mut n) = (Path::new("/nonexistent"), 0);
+        assert!(Bootc.read_tree(top, &["ostree=/ostree/boot.1/os/abc/0"], &mut |_| n += 1).is_none());
+        let e = Bootc.read_tree(top, &["composefs=fed"], &mut |_| n += 1).unwrap().unwrap_err();
+        assert!(e.to_string().starts_with("composefs/images/fed: not mounted ("), "{e}");
+        assert_eq!(n, 0);
     }
 
     #[test]

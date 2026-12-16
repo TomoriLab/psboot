@@ -355,7 +355,7 @@ fn look(e: &bls::Entry, dev: &Path, seen: &mut Looks) -> icon::Look {
     let released = tree.as_deref().is_some_and(icon::has_release);
     let other = (!released).then(|| arg("root=").and_then(node)).flatten().filter(|d| d != dev);
     let tree = tree.unwrap_or_else(|| MNT.into());
-    let Some(d) = other else { return look_on(Path::new(MNT), rel.as_deref(), image.as_ref(), uki) };
+    let Some(d) = other else { return look_on(Path::new(MNT), rel.as_deref(), &opts, uki) };
     let subvol = arg("rootflags=").and_then(|f| f.split(',').find_map(|o| o.strip_prefix("subvol=")));
     // A root's entries mostly name the one tree: it is mounted and read once.
     let named = rel.clone().or_else(|| image.as_ref().map(|i| i.0.clone()));
@@ -372,7 +372,7 @@ fn look(e: &bls::Entry, dev: &Path, seen: &mut Looks) -> icon::Look {
         umount(OTHER);
         return icon::look(&tree, uki);
     };
-    let l = look_on(&top, rel.as_deref(), image.as_ref(), uki);
+    let l = look_on(&top, rel.as_deref(), &opts, uki);
     umount(OTHER);
     seen.insert(key, l.clone());
     l
@@ -385,35 +385,29 @@ fn tree_on(top: &Path, rel: Option<&str>) -> Option<PathBuf> {
     crate::rooted::real(top, rel).inspect_err(|e| crate::debug!("{}: {rel}: {e}", top.display())).ok()
 }
 
-/// Where an entry's EROFS image is mounted, and its tree, the image with its files' data.
-const IMAGE: &CStr = c"/tmp/psboot-image";
-const IMAGE_TREE: &CStr = c"/tmp/psboot-image-tree";
-
-/// How the entry's tree on the root at `top` looks: `rel` ([`bls::tree_of`]), else `image` ([`bls::image_of`])
-/// mounted as composefs mounts it, an overlay of the image whose data are in the other directory; else the root.
-fn look_on(top: &Path, rel: Option<&str>, image: Option<&(String, String)>, uki: Option<&str>) -> icon::Look {
-    let (None, Some((image, data))) = (rel, image) else {
-        return icon::look(&tree_on(top, rel).unwrap_or_else(|| top.into()), uki);
+/// How the entry's tree on the root at `top` looks: `rel` ([`bls::tree_of`]), else the tree a layout mounts
+/// ([`bls::read_tree`]); else the root.
+fn look_on(top: &Path, rel: Option<&str>, args: &[String], uki: Option<&str>) -> icon::Look {
+    let mut look = None;
+    let mounted = match rel {
+        None => bls::read_tree(top, args, &mut |tree| look = Some(icon::look(tree, uki))),
+        Some(_) => None,
     };
-    for d in [IMAGE, IMAGE_TREE] {
-        fs::create_dir_all(text(d)).ok();
+    match (mounted, look) {
+        (None, _) => icon::look(&tree_on(top, rel).unwrap_or_else(|| top.into()), uki),
+        (Some(Err(e)), _) => {
+            log!("{e}; its look is the root's");
+            icon::look(top, uki)
+        }
+        (Some(Ok(())), l) => l.unwrap_or_else(|| icon::look(top, uki)),
     }
-    let options = format!("lowerdir={}::{},metacopy=on,redirect_dir=on", text(IMAGE), top.join(data).display());
-    let erofs = c(&top.join(image).to_string_lossy())
-        .and_then(|i| sys_mount(Some(&i), IMAGE, Some(c"erofs"), libc::MS_RDONLY | KEPT, None));
-    let tree = erofs.and_then(|()| {
-        let options = c(&options)?;
-        sys_mount(Some(c"composefs"), IMAGE_TREE, Some(c"overlay"), libc::MS_RDONLY | KEPT, Some(&options))
-            .inspect_err(|_| umount(IMAGE))
-    });
-    if let Err(e) = tree {
-        log!("{image}: not mounted ({e}); its look is the root's");
-        return icon::look(top, uki);
-    }
-    let l = icon::look(Path::new(text(IMAGE_TREE)), uki);
-    umount(IMAGE_TREE);
-    umount(IMAGE);
-    l
+}
+
+/// Mounts the file system `kind` from `src` on `at` read-only, with nothing on it run ([`KEPT`]). A [`bls::Layout`]
+/// uses it to mount an entry's tree.
+pub fn mount_ro(src: &str, at: &CStr, kind: &CStr, data: Option<&str>) -> io::Result<()> {
+    let data = data.map(c).transpose()?;
+    sys_mount(Some(&c(src)?), at, Some(kind), libc::MS_RDONLY | KEPT, data.as_deref())
 }
 
 /// On every file system of a disk: nothing on it is run, and its device nodes are not psboot's.

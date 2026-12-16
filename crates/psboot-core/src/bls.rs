@@ -402,6 +402,11 @@ pub trait Layout: Sync {
     fn trees(&self, _top: &Path) -> Vec<PathBuf> {
         vec![]
     }
+    /// Calls `read` with the entry's tree on the root at `top` when the layout must mount the tree to read it, and
+    /// unmounts the tree after. None when the tree is a directory or the layout does not know the entry.
+    fn read_tree(&self, _top: &Path, _args: &[&str], _read: &mut dyn FnMut(&Path)) -> Option<io::Result<()>> {
+        None
+    }
 }
 
 static LAYOUTS: Mutex<Vec<&'static dyn Layout>> = Mutex::new(Vec::new());
@@ -429,6 +434,13 @@ pub fn tree_of(args: &[String]) -> Option<String> {
 pub fn image_of(args: &[String]) -> Option<(String, String)> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     layout(|l| l.image(&args))
+}
+
+/// [`Layout::read_tree`] of the first layout that mounts the entry's tree.
+pub fn read_tree(top: &Path, args: &[String], read: &mut dyn FnMut(&Path)) -> Option<io::Result<()>> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let layouts = LAYOUTS.lock().unwrap().clone();
+    layouts.iter().find_map(|l| l.read_tree(top, &args, read))
 }
 
 pub fn title(conf: &Path, e: &Entry) -> String {
