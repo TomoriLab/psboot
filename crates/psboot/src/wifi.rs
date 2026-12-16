@@ -67,9 +67,12 @@ pub struct Wifi {
     running: Mutex<Vec<Run>>,
     /// Its thread is looking for the interfaces.
     starting: AtomicBool,
+    /// [`Plugin::stop`] ran: what starts after it is stopped too.
+    stopped: AtomicBool,
 }
 
-pub static WIFI: Wifi = Wifi { running: Mutex::new(vec![]), starting: AtomicBool::new(false) };
+pub static WIFI: Wifi =
+    Wifi { running: Mutex::new(vec![]), starting: AtomicBool::new(false), stopped: AtomicBool::new(false) };
 
 /// The networks in a connection.json: `{"networks": [{"ssid": .., "psk": ..}]}` (no psk: open).
 fn known(text: &str) -> Vec<Known> {
@@ -316,6 +319,9 @@ impl Wifi {
                 Err(e) => log!("Wi-Fi: {e}"),
             }
         }
+        if self.stopped.load(Ordering::Relaxed) {
+            return self.stop();
+        }
         // It makes its control socket once it has the interface; the icon is there from then.
         let end = Instant::now() + SOCKET_WAIT;
         loop {
@@ -513,11 +519,14 @@ impl Plugin for Wifi {
         }
     }
 
+    /// Its configuration goes too: it has the networks' passphrases, and what boots next on this kernel keeps /run.
     fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
         for mut r in self.running.lock().unwrap().drain(..) {
             unsafe { libc::kill(r.child.id() as i32, libc::SIGTERM) };
             let _ = r.child.wait();
         }
+        let _ = fs::remove_file(scratch::WIFI_CONF);
     }
 }
 
