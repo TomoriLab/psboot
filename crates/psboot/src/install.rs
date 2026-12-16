@@ -82,6 +82,18 @@ pub trait Installer: Sync {
         let _ = (drive, n, name, esp);
         Err("the installer removes nothing".into())
     }
+    /// What is wrong with `drive`'s partition table that [`Installer::repair`] puts right, as a sentence without its
+    /// full stop; None, the default, where nothing is.
+    fn damaged(&self, drive: &Drive) -> Option<String> {
+        let _ = drive;
+        None
+    }
+    /// Starts the repair of the partition table of `drive` (the kernel's name), which writes nothing else: its log
+    /// as [`Installer::start`]'s.
+    fn repair(&self, drive: &str) -> Result<Child, String> {
+        let _ = drive;
+        Err("the installer repairs nothing".into())
+    }
     /// The host it updates psboot's own boot files from ([`Installer::update`]); None, the default, for one that
     /// does not.
     fn updates_from(&self) -> Option<&str> {
@@ -289,6 +301,8 @@ pub(crate) struct Shown<'a> {
     pub out: Option<&'static str>,
     /// Where the new partition goes, for an installer that installs in free space ([`Installer::room`]).
     pub room: Option<Room>,
+    /// What of its partition table is repaired first ([`Installer::damaged`]).
+    pub damaged: Option<String>,
 }
 
 /// The installer's targets of `found`'s drives: not the drive psboot was started from unless the installer installs
@@ -308,7 +322,7 @@ pub(crate) fn targets<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Shown<'a>>
         } else {
             None
         };
-        v.push(Shown { target: t, drive, out, room });
+        v.push(Shown { target: t, drive, out, room, damaged: i.damaged(drive) });
     }
     v
 }
@@ -366,9 +380,33 @@ pub(crate) fn about(s: &Shown) -> String {
             free::place(s.drive, r)
         ),
     };
-    match s.out {
-        Some(why) => format!("{line}. Not this one: {why}"),
-        None => line,
+    match (s.out, &s.damaged) {
+        (Some(why), _) => format!("{line}. Not this one: {why}"),
+        (None, Some(_)) => format!("{line}. Its partition table is repaired first"),
+        (None, None) => line,
+    }
+}
+
+/// The partition table of `drive` repaired once agreed to, where the installer finds a copy of it damaged: whether
+/// it is whole, or was. The partitions are the ones psboot read, from the whole copy.
+pub(crate) fn repaired(s: &mut dyn Screens, i: &dyn Installer, drive: &Drive) -> bool {
+    let Some(why) = i.damaged(drive) else { return true };
+    let name = model(drive);
+    let what = format!(
+        "{why}: a write of it was cut short. The damaged copy is written again from the whole one. The partitions \
+         stay as they are, and nothing else on the drive changes. Until then the drive is not changed."
+    );
+    let confirm = [line("Back", "", "advanced"), line("Repair the partition table", what, "warning")];
+    if s.choose(&format!("Repair {name} first?"), &confirm, 0) != Some(1) {
+        return false;
+    }
+    log!("repair: the partition table of {}", drive.name);
+    match i.repair(&drive.name) {
+        Ok(child) => run_child(s, i, child, &format!("Repairing the partition table of {name}"), Doing::Repair),
+        Err(e) => {
+            s.tell("The installer did not start", &e);
+            false
+        }
     }
 }
 
@@ -596,6 +634,9 @@ fn after_image(
         let lines: Vec<Line> = usable.iter().map(|t| line(model(t.drive), about(t), "disk")).collect();
         let n = s.choose(&format!("Install {} on", image.name), &lines, 0)?;
         let t = usable[n];
+        if t.damaged.is_some() && !repaired(s, i, t.drive) {
+            continue;
+        }
         // In free space: how much of it.
         let gib = match &t.room {
             None => None,
@@ -858,6 +899,7 @@ pub(crate) enum Doing {
     Install,
     Store,
     Remove,
+    Repair,
     /// Looking for an update, and the update.
     Check,
     Update,
@@ -869,6 +911,7 @@ impl Doing {
         match self {
             Doing::Install | Doing::Store => "Getting ready",
             Doing::Remove => "Removing",
+            Doing::Repair => "Repairing",
             Doing::Check => "Looking for an update",
             Doing::Update => "Updating",
         }
@@ -879,6 +922,7 @@ impl Doing {
             Doing::Install => "install",
             Doing::Store => "download",
             Doing::Remove => "removal",
+            Doing::Repair => "repair",
             Doing::Check => "check",
             Doing::Update => "update",
         }
@@ -906,6 +950,7 @@ pub(crate) fn watched(
     let note = match doing {
         Doing::Install | Doing::Remove => "It stops after the step it is in.",
         Doing::Store => "It stops before it reads on; what it saved so far is not offered.",
+        Doing::Repair => "It writes at once: it is done before it can be stopped.",
         Doing::Check => "It stops before it reads on.",
         Doing::Update => "It stops before it writes; once it writes, it writes every file.",
     };

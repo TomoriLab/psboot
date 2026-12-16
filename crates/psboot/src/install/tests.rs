@@ -127,6 +127,9 @@ pub(crate) struct StandIn {
     /// psboot-install's targets in free space, and its remove: what was removed (drive, partition, its name).
     pub free: bool,
     pub removed: Mutex<Vec<Removed>>,
+    /// The drive whose partition table has a damaged copy, until it is repaired; the drives repaired.
+    pub damaged: Mutex<Option<String>>,
+    pub repaired: Mutex<Vec<String>>,
     /// psboot-install's update: its host, the check's script, and the updates started (ESP, check, network).
     pub updates_from: Option<&'static str>,
     pub check: String,
@@ -208,6 +211,17 @@ impl Installer for StandIn {
 
     fn remove(&self, drive: &str, n: u32, name: &str, esp: Option<&str>) -> Result<Child, String> {
         self.removed.lock().unwrap().push((drive.into(), n, name.into(), esp.map(String::from)));
+        self.child()
+    }
+
+    fn damaged(&self, drive: &Drive) -> Option<String> {
+        let damaged = self.damaged.lock().unwrap();
+        damaged.as_ref().filter(|d| **d == drive.name).map(|_| "The copy at its end is damaged".to_string())
+    }
+
+    fn repair(&self, drive: &str) -> Result<Child, String> {
+        self.repaired.lock().unwrap().push(drive.into());
+        self.damaged.lock().unwrap().take();
         self.child()
     }
 
@@ -893,6 +907,30 @@ fn an_install_in_free_space() {
     );
 }
 
+/// A drive whose partition table a cut write left with a damaged copy: said in its line; picked, the repair is
+/// offered and, once done, the install goes on. Back leaves it as it is.
+#[test]
+fn a_damaged_partition_table_is_repaired_first() {
+    let damaged = Mutex::new(Some("sda".to_string()));
+    let i = StandIn { script: "echo psboot-install: done".into(), free: true, damaged, ..Default::default() };
+    let f = Found { drives: free_drives(), catalog: Some(Ok(catalog_json('b').into_bytes())), ..Found::default() };
+    // bluefin; sda, Back on the repair; sda, repaired; all of it; ext4; ostree; install; Boot it.
+    let keys = [Some(1), Some(1), Some(0), Some(1), Some(1), Some(0), Some(0), Some(0), Some(1), Some(0)];
+    let (o, k) = walk(&keys, &i, f);
+    assert_eq!(o, Outcome::Boot);
+    assert_eq!(*i.repaired.lock().unwrap(), ["sda"]);
+    k.saw(&[
+        "sda | Drive, 275 GB: 168 GB free after partition 2 (Linux). Its partition table is repaired first",
+        "Repair sda first? [0]: Back | ; Repair the partition table | The copy at its end is damaged: a write of it \
+         was cut short. The damaged copy is written again from the whole one.",
+        "Install bluefin on [0]",
+        "Repair sda first? [0]",
+        "watch Repairing the partition table of sda: psboot-install: done",
+        "Size of the new partition [0]",
+        "watch Installing bluefin on sda: psboot-install: done",
+    ]);
+}
+
 /// On a Mac: the confirmation says between which partitions it goes and which number changes.
 #[test]
 fn an_install_on_a_mac() {
@@ -1007,6 +1045,13 @@ fn removed_from_the_menu() {
         "Delete partition 5 of nvme0n1 for good? [0]",
         "watch Removing fedora on nvme0n1: psboot-install: deleted",
     ]);
+    // A damaged copy of the drive's partition table: repaired first, once agreed to.
+    *i.damaged.lock().unwrap() = Some("nvme0n1".into());
+    let mut k = Keys::new(&[Some(0), Some(0), Some(0), Some(1), Some(0), None]);
+    assert_eq!(free::remove_flow(&mut k, &i, &look(d.clone()), &system, &none), Outcome::Nothing);
+    k.saw(&["Remove [0]", "Repair nvme0n1 first? [0]", "Remove [0]", "Repair nvme0n1 first? [0]", "watch Repairing"]);
+    k.saw(&["watch Repairing", "Remove fedora on nvme0n1? [0]"]);
+    assert_eq!((i.repaired.lock().unwrap().len(), i.removed.lock().unwrap().len()), (1, 1));
     // One that fails: the drives are read again.
     let failing = StandIn { script: "exit 1".into(), free: true, ..Default::default() };
     let mut k = Keys::new(&[Some(0), Some(1), Some(1)]);

@@ -7,7 +7,7 @@ use crate::log;
 use crate::stores::{part_node, with_store};
 use psboot_blk::drives::{Partition, Table};
 use psboot_blk::free::{self as room, MARK};
-use psboot_blk::gpt::Entry;
+use psboot_blk::gpt::{self, Damaged, Entry};
 use psboot_core::bls;
 use psboot_images::installer::{self, CANCEL, COMMAND, CONF, FREE, LIST};
 use psboot_images::settings::{self, Backend, Filesystem, SharedEsp, get};
@@ -71,6 +71,20 @@ pub(crate) fn room_on(d: &Drive) -> Result<Room, String> {
     let s = d.sector.max(1);
     let usable = (d.usable.0 / s, (d.usable.1 / s).saturating_sub(1));
     room::room(s, usable, d.slots, &entries(d))
+}
+
+/// Which copy of `d`'s GPT a write that was cut short left damaged, where the other is whole and psboot-install's
+/// repair writes it again from that one (psboot_blk::gpt::damaged).
+pub(crate) fn damaged_on(d: &Drive) -> Option<String> {
+    if d.table != Table::Gpt {
+        return None;
+    }
+    let f = fs::File::open(format!("/dev/{}", d.name)).ok()?;
+    let (bad, whole) = match gpt::damaged(&f, d.sector.max(1))? {
+        Damaged::Primary => ("start", "end"),
+        Damaged::Backup => ("end", "start"),
+    };
+    Some(format!("The copy of its partition table at the drive's {bad} is damaged, the one at its {whole} is whole"))
 }
 
 /// Where `r` is on `d`, in words: "between partition 4 (EFI system) and partition 5 (Apple recovery)".
@@ -295,6 +309,14 @@ impl Installer for Free {
         spawn(&args)
     }
 
+    fn damaged(&self, drive: &Drive) -> Option<String> {
+        damaged_on(drive)
+    }
+
+    fn repair(&self, drive: &str) -> Result<Child, String> {
+        spawn(&["repair", drive, "-y"])
+    }
+
     /// update='s host.
     fn updates_from(&self) -> Option<&str> {
         let rest = self.update?.strip_prefix("https://")?;
@@ -400,6 +422,9 @@ pub(crate) fn remove_flow(
         let lines: Vec<Line> = all.iter().map(|o| line(our_title(o), our_about(o), "disk")).collect();
         let Some(n) = s.choose("Remove", &lines, 0) else { return Outcome::Nothing };
         let o = &all[n];
+        if !super::repaired(s, i, o.drive) {
+            continue;
+        }
         let (p, drive) = (o.part, model(o.drive));
         let then = renumbered(o.drive, p.n, false);
         let confirm = [

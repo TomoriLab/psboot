@@ -22,6 +22,8 @@ Usage:
                                  delete partition N of DRIVE (sda, /dev/nvme0n1) and all on it, when this
                                  installer made it (its GPT name starts with psboot:); the partitions after
                                  it get a number one lower
+  psboot-install repair DRIVE    write the copy of DRIVE's partition table that a write cut short left damaged
+                                 again from its other copy; the partitions stay as they are
   psboot-install store IMAGE --to DRIVE [--live]
                                  store IMAGE and the installer runtime in the image store (psboot/images/) on
                                  DRIVE, a FAT, exFAT or ext4 partition or the directory one is mounted on, for an
@@ -147,6 +149,7 @@ fn main() {
             Ok(n) => free::remove(drive, n, a.name.as_deref(), a.esp.as_deref(), a.yes),
             Err(_) => usage_error(&format!("{n}: not a partition number")),
         },
+        ["repair", drive] => free::repair(drive, a.yes),
         ["method", ref args @ ..] if !args.is_empty() => method::run(args),
         ["auto", root] => auto::run(root),
         ["update"] => match &a.esp {

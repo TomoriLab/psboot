@@ -971,3 +971,29 @@ fn partitions_kept_read_only_on_a_loop_device() {
     drop(l);
     let _ = fs::remove_file(&img);
 }
+
+/// A table one of whose copies a cut write left damaged is refused with how to repair it; repaired, it is as the
+/// tools made it, and takes a partition.
+#[test]
+fn a_damaged_copy_is_repaired() {
+    generic();
+    let (img, f) = pc_512("repair");
+    let disk = img.to_str().unwrap();
+    let before = fs::read(&img).unwrap();
+    let last = 64 * MIB / 512 - 1;
+    for (lba, hint) in [
+        (last, "the copy of its partition table at its end is damaged; psboot-install repair"),
+        (1, "the copy of its partition table at its start is damaged; psboot-install repair"),
+    ] {
+        f.write_all_at(b"X", lba * 512 + 40).unwrap();
+        assert!(plan(&f, 512, None, "fedora").is_err());
+        let e = remove(disk, 2, None, None, true).unwrap_err();
+        assert!(e.contains("; not changing it: ") && e.contains(hint), "{e}");
+        repair(disk, true).unwrap();
+        verified(&img, 512);
+        assert_eq!(fs::read(&img).unwrap(), before);
+    }
+    assert!(repair(disk, true).unwrap_err().ends_with("nothing to repair"));
+    plan(&f, 512, None, "fedora").unwrap();
+    let _ = fs::remove_file(&img);
+}
