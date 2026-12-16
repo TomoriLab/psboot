@@ -7,7 +7,7 @@ use psboot_images::registry::MANIFEST_ACCEPT;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use ureq::http::Response;
 
@@ -18,10 +18,11 @@ pub(crate) const STALL: Duration = Duration::from_secs(if cfg!(test) { 2 } else 
 pub(crate) fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
-        let mut c = ureq::Agent::config_builder()
+        let c = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .timeout_per_read(Some(STALL));
+        let mut tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider());
         if let Some(pem) = test_ca() {
             let certs = ureq::tls::parse_pem(&pem)
                 .filter_map(|i| match i {
@@ -29,11 +30,22 @@ pub(crate) fn agent() -> &'static ureq::Agent {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::new_with_certs(&certs)).build();
-            c = c.tls_config(tls);
+            tls = tls.root_certs(ureq::tls::RootCerts::new_with_certs(&certs));
         }
-        c.build().into()
+        c.tls_config(tls.build()).build().into()
     })
+}
+
+/// The cryptography of every TLS connection made here: the feature's.
+#[cfg(feature = "aws-lc-rs")]
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+#[cfg(not(feature = "aws-lc-rs"))]
+#[allow(deprecated)]
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
 }
 
 /// The tests' certificate authority, in PEM (PSBOOT_REGISTRY_CA), in place of webpki's roots.

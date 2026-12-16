@@ -529,6 +529,7 @@ mod tests {
         // An ESP that had a nightly zip takes a later build of any kind.
         assert!(uki::newer("0.1.0+20261209000000-g123", "0.1.0+nightly.20261208000000-gabc"));
         assert!(uki::newer("0.1.1~20261201000000g123", "0.1.0+nightly.20261208000000-gabc"));
+        assert!(uki::newer("0.1.1+20261201000000g123", "0.1.1~20261208000000gabc"));
     }
 
     #[test]

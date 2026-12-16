@@ -10,7 +10,8 @@
 #   DROPBEAR_DIR=<dir> build/dropbear.sh's dropbear, built there unless it is; default: a scratch one
 #   UBOOT_SHIM=<file>  uefi/build.sh's (KEPT= as it takes it), made there: on the ESP, and on x86_64 the uefi plugin's
 #   BUILD=<build>      the UKIs' version, as psboot-build takes it, and psboot's own (its menu's v); default: the
-#                      checkout's commit by its time, 20261214050521g78a93b37ae51
+#                      checkout's commit by its time, 202612140505g78a93b3, and none at the release's tag
+#                      (v<version>) or outside git
 #   PSBOOT_WITH=, PSBOOT_HOSTAP=, PSBOOT_BUILD_ID=  as WITH=, HOSTAP=, BUILD=, which they win over
 # psboot-build's other inputs pass through.
 set -eu
@@ -35,8 +36,11 @@ cd "$(dirname "$0")/.."
 d=${CARGO_TARGET_DIR:-}
 r=${d:-target}/$arch-unknown-linux-musl/release g=${d:-plugins/target}/$arch-unknown-linux-gnu/release
 
-[ -n "${BUILD:-}" ] ||
-    BUILD=$(TZ=UTC git log -1 --abbrev=12 --date=format-local:%Y%m%d%H%M%S --format=%cdg%h 2>/dev/null) || BUILD=''
+# The release's own tag (v<the workspace's version>) on HEAD makes it the release, with no build id.
+release=$(sed -n '/^\[workspace.package\]/,/^version/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+if [ -z "${BUILD:-}" ] && ! git tag -l --points-at HEAD "v$release" 2>/dev/null | grep -q .; then
+    BUILD=$(TZ=UTC git log -1 --abbrev=7 --date=format-local:%Y%m%d%H%M --format=%cdg%h 2>/dev/null) || BUILD=''
+fi
 export BUILD
 sh build/rust.sh "$arch"
 if [ ! -e "$hostap/wpa_supplicant" ] || [ ! -e "$hostap/hostapd" ]; then

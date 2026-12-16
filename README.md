@@ -44,6 +44,10 @@ request's from this repository: its head commit's, and `pr-<n>`), hold, for x86_
 | `psboot-install-<arch>` | static psboot-install, psboot's own installer, which puts a system in a drive's free space (`PSBOOT_INSTALLER`, the install set's, beside the platform's config, `PSBOOT_INSTALLER_CONF`), for platform repositories (ghcr.io only) |
 | `psboot-rootfs.tar` | the units an OS image unpacks at its `/` ([`crates/psbootctl/rootfs/`](crates/psbootctl/rootfs/); ghcr.io only) |
 
+A release is tagged `v<version>`, and its [release page](https://github.com/psboot-dev/psboot/releases) has the
+nightly release's files. A build between releases has the version `<release>+<time>g<hash>`, such as
+`0.1.1+202612160500gabcdef0`, which `psbootctl update` takes as newer than that release and older than the next.
+
 ## Install
 
 To try it, unpack `psboot-x86_64.zip` onto a FAT USB drive, or copy `psboot-x86_64.efi` there as

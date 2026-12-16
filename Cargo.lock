@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "psboot"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "psboot-blk",
@@ -734,11 +734,11 @@ dependencies = [
 
 [[package]]
 name = "psboot-blk"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psboot-bootc-layout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "psboot-core",
@@ -747,18 +747,18 @@ dependencies = [
 
 [[package]]
 name = "psboot-bootcfg"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psboot-bt"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "psboot-build"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "psboot-core",
@@ -770,18 +770,18 @@ dependencies = [
 
 [[package]]
 name = "psboot-chain"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psboot-clock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustls",
 ]
 
 [[package]]
 name = "psboot-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "libc",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-dm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "argon2",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-efi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fatfs",
  "libc",
@@ -822,11 +822,11 @@ dependencies = [
 
 [[package]]
 name = "psboot-formats"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psboot-images"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "psboot-json",
  "sha2",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-install"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "psboot-blk",
@@ -853,11 +853,11 @@ dependencies = [
 
 [[package]]
 name = "psboot-json"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psboot-live"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "psboot-core",
@@ -867,11 +867,11 @@ dependencies = [
 
 [[package]]
 name = "psboot-logo"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psboot-net"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "psboot-url",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "psboot-json",
  "rustix",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-psb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "psboot-core",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-registry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "psboot-clock",
  "psboot-images",
@@ -910,11 +910,11 @@ dependencies = [
 
 [[package]]
 name = "psboot-selinux"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psboot-sig"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "psboot-core",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-squashfs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "miniz_oxide 0.8.9",
  "ruzstd",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-test"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "png",
  "psboot-core",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "psboot-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "drm",
  "fontdue",
@@ -956,15 +956,15 @@ dependencies = [
 
 [[package]]
 name = "psboot-url"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psboot-wim"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "psbootctl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "psboot-blk",
@@ -1077,6 +1077,7 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

@@ -272,24 +272,22 @@ pub fn split_at(f: &mut (impl Read + Seek), dir: &Path, n: u32) -> io::Result<(P
     Ok((kernel, initrd))
 }
 
-/// The section with a psboot.efi's version, text such as `0.1.1~20261208005747g1ce357a1b2c3` ([`version`]):
+/// The section with a psboot.efi's version, text such as `0.1.1+202612080057g1ce357a` ([`version`]):
 /// `psbootctl update` puts in only a newer one ([`newer`]). Without it, the version is psboot-stub's.
 pub const VERSION: &str = ".psbver";
 
 /// A psboot's version: `release`, the last release's (the crate's); for a build between releases, `build` after the
-/// next patch release's `~`, which sorts it before that release and after this one.
+/// release and a `+`, which sorts it after that release and before the next one.
 pub fn version(release: &str, build: &str) -> String {
     if build.is_empty() {
         return release.into();
     }
-    match release.rsplit_once('.').and_then(|(head, patch)| Some((head, patch.parse::<u64>().ok()?))) {
-        Some((head, patch)) => format!("{head}.{}~{build}", patch + 1),
-        None => format!("{release}+{build}"),
-    }
+    format!("{release}+{build}")
 }
 
-/// Whether psboot version `a` is newer than `b` in UAPI version order. Builds before 0.1.1 had `+` after their
-/// release and some `nightly.` after that, which says nothing about their order.
+/// Whether psboot version `a` is newer than `b` in UAPI version order. Some builds before 0.1.1 had `nightly.` after
+/// the `+`, which says nothing about their order. Builds just before 0.1.1 were `0.1.1~<build>`, which sorts before
+/// 0.1.1.
 pub fn newer(a: &str, b: &str) -> bool {
     let plain = |v: &str| v.replacen("+nightly.", "+", 1);
     psboot_formats::bls::vercmp(&plain(a), &plain(b)).is_gt()
@@ -303,13 +301,23 @@ pub(crate) mod tests {
     #[test]
     fn versions() {
         assert_eq!(version("0.1.0", ""), "0.1.0");
-        assert_eq!(version("0.1.0", "20261216120000gabc"), "0.1.1~20261216120000gabc");
-        assert_eq!(version("0.1.9", "x"), "0.1.10~x");
+        assert_eq!(version("0.1.1", "202612160500gabcdef0"), "0.1.1+202612160500gabcdef0");
+        assert_eq!(version("0.1.9", "x"), "0.1.9+x");
         assert_eq!(version("1", "x"), "1+x");
-        let (nightly, plain) = ("0.1.0+nightly.20261216000000-gabc", "0.1.0+20261215000000-gfff");
-        let (new, release, next) = ("0.1.1~20261217000000g123", "0.1.0", "0.1.1");
         // Oldest first: each is newer than all before it.
-        let order = ["", release, plain, nightly, "0.1.0+20261216100000-gabc", new, "0.1.1~20261218000000g0", next];
+        let order = [
+            "",
+            "0.1.0",
+            "0.1.0+20261215000000-gfff",
+            "0.1.0+nightly.20261216000000-gabc",
+            "0.1.0+20261216100000-gabc",
+            "0.1.1~20261217000000g123",
+            "0.1.1~20261218000000g0",
+            "0.1.1",
+            "0.1.1+202612160500gabcdef0",
+            "0.1.1+202612190000g0000000",
+            "0.1.2",
+        ];
         for (i, a) in order.iter().enumerate() {
             for (j, b) in order.iter().enumerate() {
                 assert_eq!(newer(a, b), i > j, "{a} {b}");

@@ -3,7 +3,6 @@
 //! clock of such a machine is its build's time, when a certificate issued since is not valid yet.
 use crate::registry::{agent, test_roots};
 use psboot_clock::{NotYetValid, date_header};
-use rustls::crypto::CryptoProvider;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
 use std::io::{ErrorKind, Read, Write};
@@ -61,9 +60,7 @@ fn over_tls(method: &str, uri: &Uri, roots: RootCertStore) -> Result<String, Str
     let authority = uri.authority().ok_or("no host")?;
     let (host, port) = (authority.host(), authority.port_u16().unwrap_or(443));
     let target = uri.path_and_query().map_or("/", |p| p.as_str());
-    let provider = CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    let provider = crate::registry::provider();
     let verifier = NotYetValid::new(roots, provider.clone())?;
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -144,7 +141,7 @@ mod tests {
         let dir = certs();
         let cert = |n: &str| CertificateDer::from_pem_file(dir.join(n)).unwrap();
         let key = PrivateKeyDer::from_pem_file(dir.join("leaf.key")).unwrap();
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = crate::registry::provider();
         let config = rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions();
         let config =
             Arc::new(config.unwrap().with_no_client_auth().with_single_cert(vec![cert("leaf.pem")], key).unwrap());
@@ -177,7 +174,10 @@ mod tests {
         assert!(e.contains("UnknownIssuer"), "{e}");
         // As every other connection checks it: not valid yet.
         let ca = ureq::tls::Certificate::from_der(&cert("ca.pem")).to_owned();
-        let usual = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::new_with_certs(&[ca])).build();
+        let usual = ureq::tls::TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(crate::registry::provider())
+            .root_certs(ureq::tls::RootCerts::new_with_certs(&[ca]))
+            .build();
         let agent: ureq::Agent = ureq::Agent::config_builder().tls_config(usual).proxy(None).build().into();
         let e = agent.get(uri.to_string()).call().unwrap_err().to_string();
         assert!(e.contains("not valid yet"), "{e}");

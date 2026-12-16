@@ -124,7 +124,7 @@ jobs:
       - name: psboot for PCs and boards, on its kernel
         run: |
           # psboot.efi's version, by which psbootctl update orders them: the commit's time, not the clock's.
-          BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --abbrev=12 --format=%cdg%h)"
+          BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M --abbrev=7 --format=%cdg%h)"
           export BUILD
           HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh x86_64 work/psboot-kernel work/psboot
           sh build/install.sh x86_64
@@ -308,7 +308,7 @@ jobs:
         run: git ls-files -z | xargs -0 touch -c
       - name: psboot for PCs and boards, on its kernel
         run: |
-          BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --abbrev=12 --format=%cdg%h)"
+          BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M --abbrev=7 --format=%cdg%h)"
           export BUILD
           HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh aarch64 work/psboot-kernel work/psboot
           sh build/install.sh aarch64

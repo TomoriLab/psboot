@@ -9,6 +9,10 @@ publish.workspace = true
 
 # What it depends on builds for psboot-ps5's payload too, which is not for Linux.
 [features]
+default = ["aws-lc-rs"]
+# The cryptography of its TLS connections, one of the two: aws-lc-rs, or ring where aws-lc does not build (the payload).
+aws-lc-rs = ["rustls/aws-lc-rs"]
+ring = ["rustls/ring"]
 # test_hook reads the environment: the tests' stand-ins for a registry (PSBOOT_REGISTRY, PSBOOT_REGISTRY_CA) and
 # paths.
 test-hooks = []
@@ -16,10 +20,11 @@ test-hooks = []
 [dependencies]
 psboot-clock = { path = "../psboot-clock" }
 psboot-images.workspace = true
-# What ureq is built on: for the one connection that asks a server its time (psboot-clock).
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
+# What ureq is built on: ureq and the connection that asks a server its time (psboot-clock) get the feature's
+# cryptography, not ureq's own default.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 ruzstd = "0.9.1"
 serde_json.workspace = true
 # 3.5: timeout_per_read.
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 webpki-roots = { version = "1", default-features = false }
