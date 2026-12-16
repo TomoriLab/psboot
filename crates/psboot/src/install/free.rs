@@ -213,15 +213,19 @@ pub(crate) fn shared_esp(
     }
 }
 
-/// The backends for a root in free space on `d`: ostree, and composefs where its boot files can go on `esp`,
-/// psboot's ESP; else why not.
+/// The backends for a root in free space on `d`. A backend that keeps its boot files on an ESP
+/// ([`Backend::uses_esp`]) has why `esp`, psboot's ESP, cannot take them, when it cannot.
 pub(crate) fn backends_on(
     d: &Drive,
     esp: Option<&str>,
     read: &dyn Fn(&str) -> Result<SharedEsp, String>,
 ) -> Vec<(Backend, Option<String>)> {
-    let composefs = shared_esp(d, esp, read).and_then(|s| s.refused());
-    vec![(Backend::Ostree, None), (Backend::Composefs, composefs.err())]
+    let mut shared = None;
+    let mut why = |b: Backend| {
+        let s = b.uses_esp().then(|| shared.get_or_insert_with(|| shared_esp(d, esp, read).and_then(|s| s.refused())));
+        s.and_then(|s| s.clone().err())
+    };
+    Backend::ALL.map(|b| (b, why(b))).to_vec()
 }
 
 /// What is on the ESP `esp`, read-only: where it is mounted, and, where nowhere, its entries, loader.conf and room.
@@ -286,7 +290,8 @@ impl Installer for Free {
         room_on(drive).ok()
     }
 
-    /// ostree, and composefs where psboot-install would put its boot files on psboot's ESP ([`backends_on`]).
+    /// Every backend. A backend that keeps its boot files on an ESP is offered where psboot-install can put them on
+    /// psboot's ESP ([`backends_on`]).
     fn backends(&self, _fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
         backends_on(drive, esp, &read_esp)
     }

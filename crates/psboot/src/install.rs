@@ -684,7 +684,7 @@ fn after_image(
         };
         let Some(fs) = pick(s, "File system", &i.filesystems(), |f| f.name) else { continue };
         let Some(backend) = pick_backend(s, &i.backends(fs, t.drive, found.esp.as_deref())) else { continue };
-        // In free space, composefs's boot files go on psboot's ESP.
+        // In free space, a backend that keeps its boot files on an ESP puts them on psboot's.
         let esp = found.esp.as_deref().filter(|_| t.room.is_some() && backend.uses_esp());
         let (head, confirm) = match &t.room {
             None => {
