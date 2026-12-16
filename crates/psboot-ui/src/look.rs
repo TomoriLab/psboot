@@ -532,7 +532,7 @@ fn layout(width: f32, icon: f32, n: usize, top: f32, bottom: f32, sel: usize) ->
     }
     let (k, cols, rows, shown) = fit;
     let (cw, ch) = (CELL.0 * icon * k, CELL.1 * icon * k);
-    let first = (sel / cols).saturating_sub(shown - 1).min(rows - shown);
+    let first = (sel / cols).saturating_sub(shown.saturating_sub(1)).min(rows - shown);
     // A little above the middle, as the eye expects.
     let y0 = top + (room.1 - shown as f32 * ch) * 0.42;
     let cells = (0..n)
@@ -908,6 +908,11 @@ mod tests {
         let many = layout(1920.0, 150.0, 80, 80.0, 900.0, 79);
         assert!(many.cells[79].is_some() && many.cells[0].is_none());
         assert_eq!((Layout::default().step(0, true), Layout::default().step(0, false)), (0, 0));
+        // Nothing to show.
+        assert!(layout(1920.0, 150.0, 0, 80.0, 900.0, 0).cells.is_empty());
+        let (mut c, mut f, mut cache) = (Canvas::new(640, 480), Fonts::new(), Cache::default());
+        let none = frame(&mut c, &mut f, &mut cache, &Theme::default(), "psboot", &[], 0, None, &[], None, bind::BACK);
+        assert_eq!((none.cells.len(), none.hit(320.0, 240.0), none.step(0, true)), (0, None, 0));
     }
 
     #[test]

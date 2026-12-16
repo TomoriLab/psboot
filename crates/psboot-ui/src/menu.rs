@@ -263,7 +263,8 @@ pub fn choose(menu: Menu) -> Choice {
                 Key::Right => sel = (sel + 1).min(items.len().saturating_sub(1)),
                 Key::First => sel = 0,
                 Key::Last => sel = items.len().saturating_sub(1),
-                Key::Boot => picked = Some(pick(sel)),
+                Key::Boot if sel < items.len() => picked = Some(pick(sel)),
+                Key::Boot => {}
                 Key::Shell if state & bind::COMMANDS != 0 => picked = Some(Choice::Shell),
                 Key::Shell => {}
                 Key::Back if back => picked = Some(Choice::Back),
