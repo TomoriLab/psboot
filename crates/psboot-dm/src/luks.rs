@@ -9,9 +9,9 @@ use psboot_json::Json;
 use sha2::Digest;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::ops::RangeInclusive;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -83,6 +83,42 @@ impl Hash {
     }
 }
 
+/// Key material: a passphrase, a key. Zeroed when dropped.
+pub struct Secret(Vec<u8>);
+
+impl Secret {
+    pub fn new(b: Vec<u8>) -> Secret {
+        Secret(b)
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Secret {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+/// Zeroes `b`, in writes the compiler keeps.
+pub fn wipe(b: &mut [u8]) {
+    for x in b.iter_mut() {
+        unsafe { std::ptr::write_volatile(x, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// The anti-forensic splitter's merge: `stripes` copies of the key, each
 /// but the last hashed into the next.
 fn af_merge(src: &[u8], len: usize, stripes: usize, h: Hash) -> Vec<u8> {
@@ -136,15 +172,15 @@ fn xts_decrypt(key: &[u8], data: &mut [u8]) -> io::Result<()> {
 }
 
 /// A keyslot's key material, decrypted and merged into the volume key.
-fn material(f: &File, at: u64, key: &[u8], cipher: &str, len: usize, stripes: u64, h: Hash) -> io::Result<Vec<u8>> {
+fn material(f: &File, at: u64, key: &[u8], cipher: &str, len: usize, stripes: u64, h: Hash) -> io::Result<Secret> {
     if cipher != "aes-xts-plain64" {
         return Err(io::Error::other(format!("keyslot cipher {cipher} is not supported")));
     }
     let stripes = within(stripes, STRIPES..=STRIPES, "stripes")? as usize;
-    let mut m = vec![0u8; (len * stripes).next_multiple_of(512)];
+    let mut m = Secret(vec![0u8; (len * stripes).next_multiple_of(512)]);
     f.read_exact_at(&mut m, at)?;
     xts_decrypt(key, &mut m)?;
-    Ok(af_merge(&m, len, stripes, h))
+    Ok(Secret(af_merge(&m, len, stripes, h)))
 }
 
 pub struct Volume {
@@ -243,7 +279,7 @@ impl Volume {
             if be(s, 0, 4) != 0x00ac_71f3 {
                 continue;
             }
-            let mut k = vec![0u8; len];
+            let mut k = Secret(vec![0u8; len]);
             hash.pbkdf2(pass, &s[8..40], rounds(be(s, 4, 4))?, &mut k);
             let mk = material(f, be(s, 40, 4) * 512, &k, &cipher, len, be(s, 44, 4), hash)?;
             let mut d = [0u8; 20];
@@ -262,10 +298,14 @@ impl Volume {
         if self.is_open() {
             return Err(io::Error::other(format!("a volume with the UUID {} is open already", self.uuid)));
         }
-        let Some(t) = self.unlock(pass)? else { return Ok(false) };
-        let dev = dm::create(&self.name(), &[t])?;
+        let Some(mut t) = self.unlock(pass)? else { return Ok(false) };
+        let made = dm::create(&self.name(), std::slice::from_ref(&t));
+        // Its key in hex.
+        wipe(&mut std::mem::take(&mut t.params).into_bytes());
+        let dev = made?;
         psboot_core::log!("{} is open as {}", self.dev.display(), dev.display());
-        KEYS.lock().unwrap().push(Key { name: self.name(), dev: self.dev.clone(), pass: pass.to_vec() });
+        let mapped = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        KEYS.lock().unwrap().push(Key { name: self.name(), mapped, pass: Secret(pass.to_vec()) });
         Ok(true)
     }
 }
@@ -338,7 +378,7 @@ fn order(slots: &BTreeMap<String, Json>) -> Vec<(&String, &Json)> {
 }
 
 /// What the keyslot `s` holds, decrypted with `pass`: the volume key if that is its passphrase.
-fn keyslot(s: &Json, f: &File, pass: &[u8]) -> io::Result<Vec<u8>> {
+fn keyslot(s: &Json, f: &File, pass: &[u8]) -> io::Result<Secret> {
     let part = |k: &str| s.get(k).unwrap_or(&Json::Null);
     let (area, af) = (part("area"), part("af"));
     let k = kdf(part("kdf"), pass, number(area.get("key_size"), "area key_size", KEY)? as usize)?;
@@ -350,8 +390,8 @@ fn keyslot(s: &Json, f: &File, pass: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 /// The `len`-byte key `kdf` makes of `pass`.
-fn kdf(kdf: &Json, pass: &[u8], len: usize) -> io::Result<Vec<u8>> {
-    let mut k = vec![0u8; len];
+fn kdf(kdf: &Json, pass: &[u8], len: usize) -> io::Result<Secret> {
+    let mut k = Secret(vec![0u8; len]);
     let salt = b64(kdf.str("salt"))?;
     match kdf.str("type").unwrap_or_default() {
         "pbkdf2" => {
@@ -422,56 +462,58 @@ pub fn locked() -> Vec<Volume> {
     all.into_iter().filter(|v| !twice.contains(&v.uuid)).collect()
 }
 
-/// A passphrase that opened a volume, with the volume's name and its device.
+/// A passphrase that opened a volume, with the volume's name and the device it is open as (its name in sysfs).
 struct Key {
     name: String,
-    dev: PathBuf,
-    pass: Vec<u8>,
+    mapped: String,
+    pass: Secret,
 }
 
 static KEYS: Mutex<Vec<Key>> = Mutex::new(vec![]);
 
-/// The whole disks `dev` is on: a partition's, those under a mapped device.
-fn disks(dev: &Path, sys: &Path) -> Vec<String> {
-    let name = fs::canonicalize(dev).ok().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
-    let Some(at) = name.as_ref().map(|n| sys.join(n)).filter(|a| a.exists()) else { return vec![] };
-    let under: Vec<PathBuf> = fs::read_dir(at.join("slaves"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| Path::new("/dev").join(e.file_name()))
-        .collect();
-    if !under.is_empty() {
-        return under.iter().flat_map(|d| disks(d, sys)).collect();
+/// The block device `name` and those it is on, through mapped devices' "slaves" in `sys`, down to the disks.
+fn beneath(name: &str, sys: &Path) -> Vec<String> {
+    let mut all = vec![name.to_string()];
+    let mut at = 0;
+    // A device mapper stack is a few deep; the bound is for a sysfs that is not one.
+    while at < all.len() && all.len() < 64 {
+        let under = fs::read_dir(sys.join(&all[at]).join("slaves")).into_iter().flatten().flatten();
+        all.extend(under.map(|e| e.file_name().to_string_lossy().into_owned()));
+        at += 1;
     }
-    let whole = at
-        .join("partition")
-        .exists()
-        .then(|| fs::canonicalize(&at).ok()?.parent()?.file_name().map(|n| n.to_string_lossy().into_owned()));
-    whole.flatten().or(name).into_iter().collect()
+    all
 }
 
-/// The initrd with the passphrases of the volumes on `dev`'s disks added as
-/// /etc/cryptsetup-keys.d/<name>.key, where systemd-cryptsetup looks before it asks; the same when
-/// there are none. An entry from elsewhere (another disk, the network) gets none.
+/// Whether the volume open as `mapped` holds the file system on `dev`: it is that device, or one `dev` is on.
+fn holds(mapped: &str, dev: &str, sys: &Path) -> bool {
+    beneath(dev, sys).iter().any(|n| n == mapped)
+}
+
+/// The initrd with the passphrases of the volumes that hold the file system on `dev` (the entry's root) added as
+/// /etc/cryptsetup-keys.d/<name>.key, where systemd-cryptsetup looks before it asks; the same when there are none.
+/// An entry from elsewhere (another file system on the disk, another disk, the network) gets none.
 pub fn with_keys(initrd: &Path, dev: &Path) -> io::Result<PathBuf> {
     let sys = Path::new("/sys/class/block");
-    let on = disks(dev, sys);
+    let on = fs::canonicalize(dev).ok().and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()));
+    let Some(on) = on else { return Ok(initrd.into()) };
     let keys = KEYS.lock().unwrap();
-    let keys: Vec<_> = keys.iter().filter(|k| disks(&k.dev, sys).iter().any(|x| on.contains(x))).collect();
+    let keys: Vec<_> = keys.iter().filter(|k| holds(&k.mapped, &on, sys)).collect();
     if keys.is_empty() {
         return Ok(initrd.into());
     }
     let names: Vec<String> = keys.iter().map(|k| format!("etc/cryptsetup-keys.d/{}.key", k.name)).collect();
     let dirs = [Entry::new("etc", cpio::DIR | 0o755, &[]), Entry::new("etc/cryptsetup-keys.d", cpio::DIR | 0o700, &[])];
-    // An archive starts at a multiple of 4.
-    let len = fs::metadata(initrd)?.len();
-    let mut more = vec![0; (len.next_multiple_of(4) - len) as usize];
     let files = names.iter().zip(&keys).map(|(n, k)| Entry::new(n, cpio::FILE | 0o400, &k.pass));
-    more.extend(cpio::write(dirs.into_iter().chain(files))?);
+    let archive = Secret(cpio::write(dirs.into_iter().chain(files))?);
+    // A file of psboot's alone: one there before, a link say, is replaced.
     let out = PathBuf::from("/tmp/psboot-initrd");
     fs::create_dir_all("/tmp")?;
-    cpio::append_to(initrd, &more, &out)?;
+    let _ = fs::remove_file(&out);
+    let mut o = File::options().write(true).create_new(true).mode(0o600).open(&out)?;
+    let len = io::copy(&mut File::open(initrd)?, &mut o)?;
+    // An archive starts at a multiple of 4.
+    o.write_all(&[0; 3][..(len.next_multiple_of(4) - len) as usize])?;
+    o.write_all(&archive)?;
     Ok(out)
 }
 
@@ -479,6 +521,23 @@ pub fn with_keys(initrd: &Path, dev: &Path) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    /// LVM in LUKS on sda2, /boot on sda1: the passphrase goes to the roots in the volume only.
+    #[test]
+    fn a_passphrase_goes_to_its_volume_s_roots() {
+        let sys = std::env::temp_dir().join(format!("psboot-luks-sys-{}", std::process::id()));
+        for (dev, under) in [("dm-1", "dm-0"), ("dm-0", "sda2")] {
+            fs::create_dir_all(sys.join(dev).join("slaves").join(under)).unwrap();
+        }
+        fs::create_dir_all(sys.join("sda1")).unwrap();
+        assert_eq!(beneath("dm-1", &sys), ["dm-1", "dm-0", "sda2"]);
+        assert!(holds("dm-0", "dm-1", &sys) && holds("dm-0", "dm-0", &sys));
+        assert!(!holds("dm-0", "sda1", &sys) && !holds("dm-0", "sda2", &sys) && !holds("dm-0", "sdb1", &sys));
+        fs::remove_dir_all(&sys).unwrap();
+        let mut s = Secret::new(b"psboot test".to_vec());
+        wipe(&mut s);
+        assert!(s.iter().all(|&b| b == 0));
+    }
 
     #[test]
     fn keyslot_order() {
