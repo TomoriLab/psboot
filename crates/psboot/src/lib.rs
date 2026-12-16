@@ -290,7 +290,8 @@ pub trait Plugin: Sync {
         None
     }
 
-    /// No root is found: None when it hides none, else whether it showed more (asked a passphrase, say).
+    /// No root is found once the devices have settled: None when it hides none, else whether it showed more (asked a
+    /// passphrase, say).
     fn unlock(&self) -> Option<bool> {
         None
     }
@@ -721,6 +722,15 @@ impl Search {
         self.tried.is_some() && now >= self.until
     }
 
+    /// Whether a passphrase may be asked for after a look at `now` that found no root: once, when the devices
+    /// `settled`, so that every locked volume is there to be named and opened. Without that from [`MENU_AFTER`] on,
+    /// or at a shorter wait's last look.
+    fn asks(&self, now: Instant, settled: bool) -> bool {
+        let wait = self.until.saturating_duration_since(self.started);
+        let late = MENU_AFTER.min(wait.saturating_sub(Duration::from_secs(1)));
+        !self.asked && (settled || now.saturating_duration_since(self.started) >= late)
+    }
+
     /// Whether it looked `after` its start or later.
     fn looked_after(&self, after: Duration) -> bool {
         self.tried.is_some_and(|t| t >= self.started + after)
@@ -746,13 +756,13 @@ fn look(specs: &[impl AsRef<str>], unlisted: bool) -> Option<PathBuf> {
 
 /// `s` waited out with a look when it is time, until the root is there, the wait is over, it looked `by` its
 /// start or later, or with `early` once the devices [`SETTLED`] and a look after found none. One plugin may
-/// unlock a volume once when none is there ([`Plugin::unlock`]).
+/// unlock a volume once when none is there ([`Plugin::unlock`]), when [`Search::asks`] says so.
 fn wait_for(specs: &[impl AsRef<str>], s: &mut Search, by: Duration, early: bool) -> Option<PathBuf> {
     while !s.looked_after(by) {
         match s.step(Instant::now(), blocks(), |unlisted| look(specs, unlisted)) {
             Step::Looked(Some(dev)) => return Some(dev),
             Step::Looked(None) => {
-                if !s.asked
+                if s.asks(Instant::now(), modules::settled(SETTLED))
                     && let Some(more) = plugins().iter().find_map(|p| p.unlock())
                 {
                     s.asked = true;
@@ -1564,6 +1574,19 @@ mod tests {
         let mut s = Search::new(ROOT_WAIT, t0);
         let (dev, at, _) = waited(&mut s, t0, ROOT_WAIT, found, None);
         assert_eq!((dev, at), (Some("/dev/unlisted".into()), UNLISTED_WAIT), "without a menu");
+    }
+
+    #[test]
+    fn a_passphrase_once_the_devices_settled() {
+        let t0 = Instant::now();
+        let mut s = Search::new(ROOT_WAIT, t0);
+        assert!(!s.asks(t0, false) && s.asks(t0, true), "not while disks still come");
+        assert!(!s.asks(t0 + S(2), false) && s.asks(t0 + MENU_AFTER, false), "they never settle");
+        s.asked = true;
+        assert!(!s.asks(t0 + S(9), true), "once");
+        // A wait too short for that: at its last look.
+        assert!(Search::new(S(0), t0).asks(t0, false));
+        assert!(!Search::new(S(2), t0).asks(t0, false) && Search::new(S(2), t0).asks(t0 + S(1), false));
     }
 
     #[test]
