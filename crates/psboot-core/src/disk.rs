@@ -349,10 +349,12 @@ type Looks = HashMap<(PathBuf, Option<String>, Option<String>, Option<String>), 
 /// in an opened LUKS volume), mounted read-only for it.
 fn look(e: &bls::Entry, dev: &Path, seen: &mut Looks) -> icon::Look {
     let opts = bls::options(e);
-    let (tree, uki) = (bls::mounted().tree(&opts), e.osrel.as_deref());
     let (rel, image) = (bls::tree_of(&opts), bls::image_of(&opts));
+    let (tree, uki) = (tree_on(Path::new(MNT), rel.as_deref()), e.osrel.as_deref());
     let arg = |k: &str| opts.iter().find_map(|a| a.strip_prefix(k));
-    let other = (!icon::has_release(&tree)).then(|| arg("root=").and_then(node)).flatten().filter(|d| d != dev);
+    let released = tree.as_deref().is_some_and(icon::has_release);
+    let other = (!released).then(|| arg("root=").and_then(node)).flatten().filter(|d| d != dev);
+    let tree = tree.unwrap_or_else(|| MNT.into());
     let Some(d) = other else { return look_on(Path::new(MNT), rel.as_deref(), image.as_ref(), uki) };
     let subvol = arg("rootflags=").and_then(|f| f.split(',').find_map(|o| o.strip_prefix("subvol=")));
     // A root's entries mostly name the one tree: it is mounted and read once.
@@ -366,11 +368,21 @@ fn look(e: &bls::Entry, dev: &Path, seen: &mut Looks) -> icon::Look {
         crate::debug!("{}: not mounted to read how its entries look ({e})", d.display());
         return icon::look(&tree, uki);
     }
-    let top = Path::new(text(OTHER)).join(subvol.unwrap_or_default().trim_start_matches('/'));
+    let Some(top) = tree_on(Path::new(text(OTHER)), subvol) else {
+        umount(OTHER);
+        return icon::look(&tree, uki);
+    };
     let l = look_on(&top, rel.as_deref(), image.as_ref(), uki);
     umount(OTHER);
     seen.insert(key, l.clone());
     l
+}
+
+/// The directory `rel` (a tree or a subvolume an entry names) of the root at `top`, as the root sees it, never
+/// out of it; the root itself without one. None when it is not there.
+fn tree_on(top: &Path, rel: Option<&str>) -> Option<PathBuf> {
+    let Some(rel) = rel else { return Some(top.into()) };
+    crate::rooted::real(top, rel).inspect_err(|e| crate::debug!("{}: {rel}: {e}", top.display())).ok()
 }
 
 /// Where an entry's EROFS image is mounted, and its tree, the image with its files' data.
@@ -381,7 +393,7 @@ const IMAGE_TREE: &CStr = c"/tmp/psboot-image-tree";
 /// mounted as composefs mounts it, an overlay of the image whose data are in the other directory; else the root.
 fn look_on(top: &Path, rel: Option<&str>, image: Option<&(String, String)>, uki: Option<&str>) -> icon::Look {
     let (None, Some((image, data))) = (rel, image) else {
-        return icon::look(&top.join(rel.unwrap_or_default().trim_start_matches('/')), uki);
+        return icon::look(&tree_on(top, rel).unwrap_or_else(|| top.into()), uki);
     };
     for d in [IMAGE, IMAGE_TREE] {
         fs::create_dir_all(text(d)).ok();
@@ -795,6 +807,18 @@ mod tests {
         assert_eq!((r.dev.as_path(), r.spec, r.name.as_str()), (d.as_path(), d.display().to_string(), "Network"));
         assert!(dir_root(&d.join("loader"), "Network", &look).is_none());
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_entrys_tree_is_in_its_root() {
+        let d = std::env::temp_dir().join(format!("psboot-tree-on-{}", std::process::id()));
+        let root = d.join("root");
+        fs::create_dir_all(root.join("ostree/deploy")).unwrap();
+        fs::create_dir_all(d.join("outside")).unwrap();
+        assert_eq!(tree_on(&root, None), Some(root.clone()));
+        assert_eq!(tree_on(&root, Some("/ostree/deploy")), Some(root.join("ostree/deploy")));
+        assert_eq!(tree_on(&root, Some("../outside")), None);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -17,7 +17,8 @@ fn arg<'a>(args: &[&'a str], key: &str) -> Option<&'a str> {
 /// The digest of a composefs entry's image.
 fn image(args: &[&str]) -> Option<String> {
     match Deployment::of(&args.join(" "))? {
-        Deployment::Composefs(d) => Some(d).filter(|d| !d.is_empty()),
+        // A file name in composefs/images: hexadecimal, as composefs names its images.
+        Deployment::Composefs(d) => Some(d).filter(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_hexdigit())),
         Deployment::Ostree(_) => None,
     }
 }
@@ -42,7 +43,10 @@ pub fn var(args: &[impl AsRef<str>]) -> Option<PathBuf> {
 impl Layout for Bootc {
     fn id(&self, root: &Path, args: &[&str]) -> Option<String> {
         let deployment = arg(args, "ostree=")
-            .and_then(|p| fs::read_link(root.join(p.trim_start_matches('/'))).ok())
+            .and_then(|p| {
+                let p = Path::new(p.trim_start_matches('/'));
+                fs::read_link(psboot_core::rooted::real(root, p.parent()?).ok()?.join(p.file_name()?)).ok()
+            })
             .and_then(|l| Some(l.file_name()?.to_string_lossy().into_owned()));
         deployment.or_else(|| image(args))
     }
@@ -82,6 +86,7 @@ mod tests {
         assert_eq!(Bootc.id(&d, &v1), Some("fed".into()));
         assert_eq!(Bootc.image(&v1), Some(("composefs/images/fed".into(), "composefs/objects".into())));
         assert_eq!(Bootc.image(&ostree), None);
+        assert_eq!(Bootc.image(&["composefs=../../x"]), None);
         assert_eq!(Bootc.id(&d, &["root=/dev/sda2"]), None);
         fs::create_dir_all(d.join("ostree/deploy/fedora/deploy/abc.0")).unwrap();
         assert_eq!(Bootc.trees(&d), [d.join("ostree/deploy/fedora/deploy/abc.0")]);
