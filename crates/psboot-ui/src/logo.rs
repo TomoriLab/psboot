@@ -154,16 +154,12 @@ impl Logo {
     /// Where it goes on a screen `w` by `h`, and how much bigger: where the firmware drew it when that is the
     /// middle of this screen's width; scaled with its place when the firmware's screen was as wide as twice its
     /// left edge and its width (another mode than the firmware's); else in the middle, made smaller to fit. The
-    /// platform's in the middle of the panel, with the `notch` rows above this screen.
-    fn place(&self, w: usize, h: usize, notch: usize) -> (usize, usize, f32) {
+    /// platform's in the middle of the panel, with the `top` rows above this screen.
+    fn place(&self, w: usize, h: usize, top: usize) -> (usize, usize, f32) {
         let Some((x, y)) = self.at else {
             let f: f32 = if w >= HIDPI { 1.0 } else { 0.5 };
             let f = f.min(w as f32 / self.w as f32).min(h as f32 / self.h as f32);
-            return (
-                (w - size(self.w, f)) / 2,
-                ((h + notch).saturating_sub(size(self.h, f)) / 2).saturating_sub(notch),
-                f,
-            );
+            return ((w - size(self.w, f)) / 2, ((h + top).saturating_sub(size(self.h, f)) / 2).saturating_sub(top), f);
         };
         let fits = |x: usize, y: usize, f: f32| x + size(self.w, f) <= w && y + size(self.h, f) <= h;
         let theirs = 2 * x + self.w;
@@ -222,13 +218,19 @@ fn word(w: usize, h: usize, px: &[u32]) -> bool {
         .any(|p| (p.w, p.h) == (w as u64, h as u64) && pixels(&p) == px)
 }
 
-/// The rows of the panel above the framebuffer: a Mac's notch, which m1n1 leaves out of the framebuffer it hands on
-/// (though it drew its logo in the middle of the whole panel) and names in the display controller's node.
-fn notch() -> usize {
-    let dt = Path::new("/sys/firmware/devicetree/base");
-    let Ok(node) = fs::read_to_string(dt.join("aliases/dcp")) else { return 0 };
-    let p = dt.join(node.trim_end_matches('\0').trim_start_matches('/')).join("apple,notch-height");
-    fs::read(p).ok().and_then(|b| Some(u32::from_be_bytes(b.get(..4)?.try_into().ok()?) as usize)).unwrap_or(0)
+/// The rows of the panel above the framebuffer, where the firmware leaves them out of the framebuffer it hands on but
+/// drew its logo in the middle of the whole panel: `psboot.screen_top_offset=`, in decimal or `0x` hexadecimal.
+fn screen_top_offset() -> usize {
+    rows(psboot_core::kernel_option("screen_top_offset").as_deref())
+}
+
+/// `said` as a number of rows, 0 when it is missing or no number.
+fn rows(said: Option<&str>) -> usize {
+    let n = |v: &str| match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(hex) => usize::from_str_radix(hex, 16).ok(),
+        None => v.parse().ok(),
+    };
+    said.and_then(n).unwrap_or(0)
 }
 
 /// `n` pixels `f` times as big, at least one.
@@ -299,10 +301,10 @@ struct Shown {
 
 /// `logo` on `c`, the upright picture of a screen it is turned for by `turn`: the firmware's where the firmware
 /// drew it on the panel and as it drew it there, any other upright. Its size and place.
-fn put(c: &mut Canvas, turn: Turn, logo: &Logo, notch: usize) -> (usize, usize, usize, usize) {
+fn put(c: &mut Canvas, turn: Turn, logo: &Logo, top: usize) -> (usize, usize, usize, usize) {
     let panel = logo.at.is_some();
     let (sw, sh) = if panel { turn.size(c.w, c.h) } else { (c.w, c.h) };
-    let (x, y, f) = logo.place(sw, sh, notch);
+    let (x, y, f) = logo.place(sw, sh, top);
     let (w, h, px) = logo.scaled(f);
     for (row, sy) in px.chunks_exact(w).zip(y..sh) {
         for (p, sx) in row.iter().zip(x..sw) {
@@ -341,7 +343,7 @@ impl Shown {
             logo = ours.as_ref();
         }
         if let Some(logo) = logo {
-            let (w, h, x, y) = put(c, self.turn, logo, notch());
+            let (w, h, x, y) = put(c, self.turn, logo, screen_top_offset());
             let what = if entry.is_some() { "the entry's icon" } else { "the boot logo" };
             log!("the log over {what} ({w}x{h} at {x},{y})");
         }
@@ -622,6 +624,28 @@ mod tests {
         // Below a Mac's notch: where m1n1 drew it on the whole panel.
         assert_eq!(picture.place(3024, 1890, 74), (1384, 780, 1.0));
         assert_eq!(picture.place(2560, 1600, 64), (1152, 640, 1.0));
+    }
+
+    /// The rows above the framebuffer in hexadecimal, as U-Boot's `fdt get value` gives them, draw the logo where
+    /// the same rows in decimal do. PSBOOT_UI_PPM keeps the pictures.
+    #[test]
+    fn the_screen_top_offset_from_the_command_line() {
+        assert_eq!(rows(None), 0);
+        assert_eq!((rows(Some("74")), rows(Some("0x0000004A")), rows(Some("0X4a")), rows(Some("0"))), (74, 74, 74, 0));
+        assert_eq!((rows(Some("")), rows(Some("x")), rows(Some("0x")), rows(Some("-1"))), (0, 0, 0, 0));
+        let logo = Logo { w: 256, h: 256, px: vec![0xffffff; 256 * 256], at: None, psboot: false };
+        let frame = |top: usize, name: &str| {
+            let mut c = Canvas::new(3024, 1890);
+            let at = put(&mut c, Turn::default(), &logo, top);
+            crate::look::tests::keep(&c, name);
+            (at, c.px)
+        };
+        let (hex, decimal) = (frame(rows(Some("0x0000004A")), "top-hex"), frame(rows(Some("74")), "top-decimal"));
+        assert_eq!(hex.0, (256, 256, 1384, 780));
+        assert!(hex == decimal);
+        let (none, zero) = (frame(rows(None), "top-none"), frame(rows(Some("0")), "top-zero"));
+        assert_eq!(none.0, (256, 256, 1384, 817));
+        assert!(none == zero);
     }
 
     /// On a panel turned in its case, the firmware's logo stays as the firmware drew it; an entry's icon is upright

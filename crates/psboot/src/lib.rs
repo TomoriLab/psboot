@@ -469,7 +469,7 @@ pub(crate) const OWN: [&str; 11] =
 
 /// The ones psboot/config comes too late for: only the kernel's command line sets them.
 #[cfg_attr(not(feature = "commands"), allow(dead_code))]
-pub(crate) const KERNEL_ONLY: [&str; 3] = ["dir", "quiet", "logo_log"];
+pub(crate) const KERNEL_ONLY: [&str; 4] = ["dir", "quiet", "logo_log", "screen_top_offset"];
 
 /// Every `psboot.<key>` option psboot/config takes: [`OWN`], then `plugins`'.
 #[cfg_attr(not(feature = "commands"), allow(dead_code))]

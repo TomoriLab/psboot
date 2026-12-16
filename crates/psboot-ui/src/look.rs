@@ -892,7 +892,7 @@ fn keyboard(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, osk: &O
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::input::Key;
     use psboot_core::icon::Look;
@@ -964,7 +964,7 @@ mod tests {
 
     /// PSBOOT_UI_PPM=<file> keeps the menu's picture, to look at, and the others' beside it (<file>.console);
     /// PSBOOT_UI_THEME=<dir> draws them in that theme.
-    fn keep(c: &Canvas, name: &str) {
+    pub(crate) fn keep(c: &Canvas, name: &str) {
         if let Some(mut p) = std::env::var_os("PSBOOT_UI_PPM") {
             p.push(name);
             let mut out = std::fs::File::create(p).unwrap();
