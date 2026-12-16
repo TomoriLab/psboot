@@ -230,9 +230,13 @@ fn offered(place: Place, installer: bool, typed_boot: bool) -> bool {
     place == Place::Advanced && installer && typed_boot
 }
 
-/// psboot's network: the interface it has an address on.
+/// psboot's network, brought up when it is not ([`crate::network::ready`]): the interface it has an address on.
 #[cfg(feature = "net")]
 pub(crate) fn net() -> Option<String> {
+    if psboot_net::lease().is_none() {
+        let _busy = ui::busy(title(), "Connecting to the network", "");
+        crate::network::ready();
+    }
     psboot_net::lease().map(|(i, _)| i)
 }
 

@@ -161,7 +161,8 @@ code (`crates/psboot-plugin`); under Secure Boot firmware, keymaps, programs and
 - `keymap`: keyboard layouts for `psboot.keymap=`
 - `net`: network boot from `psboot.url=`, the DHCP boot file, or PXE; the network comes up only when asked for:
   `psboot.url=`, `psboot.root=net`, psboot itself started from the network, a PXE entry (`pxe-…`) to boot, Wi-Fi
-  networks handed to psboot, or the Network menu or the wired icon opened (before that the icon shows only the cable)
+  networks handed to psboot, the Network menu or the wired icon opened (before that the icon shows only the cable),
+  or a download (an entry's `uki-url`, "Install Linux…", a container image)
 - `wifi`: the same over Wi-Fi
 - `https`: `https://` URLs, checked against Mozilla's roots and `/etc/psboot/certs/*.pem`
 - `files`: a file browser that boots a kernel, UKI, BLS entry file or ISO image

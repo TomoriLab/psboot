@@ -146,6 +146,13 @@ pub fn wired() -> Option<String> {
     w
 }
 
+/// Whether something other than psboot gave an Ethernet or Wi-Fi interface an address (a browser's host).
+#[cfg(feature = "std")]
+pub fn configured() -> bool {
+    let theirs = |i: &String| lease().is_none_or(|(l, _)| l != *i);
+    interfaces(|_| true).iter().any(|i| theirs(i) && addressed(i))
+}
+
 /// Brings the wired links up as their drivers come within `wait`, so [`wired`] sees a cable; asks the network
 /// nothing.
 #[cfg(feature = "std")]

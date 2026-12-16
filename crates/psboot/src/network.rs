@@ -10,9 +10,10 @@ use psboot_net::{self as net, http, tftp};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DIR: &str = scratch::NET;
 /// What an address typed in the menu brought.
@@ -80,6 +81,9 @@ const NET_STATE: State = State {
 };
 
 pub static NET: Network = Network(Mutex::new(NET_STATE));
+
+/// [`start`]'s thread is bringing the network up and fetching the entries.
+static RUNNING: AtomicBool = AtomicBool::new(false);
 
 #[cfg_attr(not(feature = "wifi"), allow(dead_code))]
 impl Network {
@@ -187,10 +191,35 @@ fn start(s: &mut State) {
     let (tx, rx) = channel();
     let url = s.url.clone();
     (s.started, s.tried, s.done) = (true, true, Some(rx));
+    RUNNING.store(true, Ordering::Relaxed);
     thread::spawn(move || {
         load_modules("net");
-        let _ = tx.send(entries(url));
+        let got = entries(url);
+        RUNNING.store(false, Ordering::Relaxed);
+        let _ = tx.send(got);
     });
+}
+
+/// The network up for what asks for it (a download, the installer): started now if it was not, and waited for
+/// until there is an address, [`ASKED`] at most; [`CABLE`] when nothing else started it and there is no cable.
+pub(crate) fn ready() {
+    if net::lease().is_some() || host_boots() || net::configured() {
+        return;
+    }
+    let was = {
+        let mut s = NET.0.lock().unwrap();
+        let was = s.started;
+        s.asked = true;
+        start(&mut s);
+        was
+    };
+    let at = Instant::now();
+    while net::lease().is_none() && RUNNING.load(Ordering::Relaxed) && at.elapsed() < ASKED {
+        if !was && at.elapsed() > CABLE && net::wired().is_none() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// A file the server names and where it goes: below `dir`, whatever the name.
@@ -306,7 +335,7 @@ fn typed(url: &str) -> Result<(bool, Pins), String> {
 
 /// Brings the network up and fetches the entries into DIR.
 fn entries(url: Option<String>) -> Fetched {
-    let (i, lease) = net::up(ASKED).ok_or("no network")?;
+    let (i, lease) = net::lease().or_else(|| net::up(ASKED)).ok_or("no network")?;
     let Some(url) = url.or(lease.bootfile.clone().filter(|b| b.contains("://"))) else { return pxe(&i, &lease) };
     let pins = listed(&url, &text(&url)?, Path::new(DIR))?;
     Ok((url.clone(), url, pins))
@@ -370,16 +399,8 @@ fn file(url: &str, to: &Path) -> Result<u64, String> {
     download(url, to, u64::MAX, &[])
 }
 
-/// `url` into the file `to`, in memory, the network up for it first: an entry's uki-url.
+/// `url` into the file `to`, in memory, the network up for it first ([`get`]): an entry's uki-url.
 pub fn fetch(url: &str, to: &Path) -> Result<u64, String> {
-    if net::lease().is_none() {
-        // What the menu started, else a link now.
-        let _ = NET.fetched(ASKED);
-        if net::lease().is_none() {
-            load_modules("net");
-            net::up(ASKED).ok_or("no network")?;
-        }
-    }
     file(url, to)
 }
 
@@ -391,6 +412,7 @@ pub fn download(url: &str, to: &Path, max: u64, headers: &[String]) -> Result<u6
 
 /// [`download`], a server's refusal an [`http::Status`] in the error.
 pub fn get(url: &str, to: &Path, max: u64, headers: &[String]) -> std::io::Result<u64> {
+    ready();
     let max = max.min(psboot_core::room());
     if url.starts_with(HTTP) {
         return http::file(url, to, max, headers);
@@ -503,7 +525,7 @@ impl Plugin for Network {
         (s.url, s.asked) = (url, asked);
         if asked {
             start(&mut s);
-        } else if has_modules("net") {
+        } else if !host_boots() {
             // The drivers and the links only, for the icon to show a cable.
             thread::spawn(|| {
                 load_modules("net");
