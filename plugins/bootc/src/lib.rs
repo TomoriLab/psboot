@@ -5,7 +5,7 @@
 extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use psboot_images::bootc;
@@ -325,13 +325,31 @@ fn build(
     let Some(kver) = kver else { return Ok(Some((host::RUNNING.into(), initrd, String::new()))) };
     let kernel = files::tmp("vmlinuz");
     files::write(&kernel, &kept.files[&format!("usr/lib/modules/{kver}/vmlinuz")])?;
-    let Some(mode) = login::selinux(&policy) else { return Ok(None) };
-    let options: Vec<String> =
-        kept.kargs().into_iter().chain(host::consoles()).chain((!mode.is_empty()).then(|| mode.to_string())).collect();
-    let Some(options) = host::ask(&format!("Kernel arguments for {r}"), "Esc goes back", &options.join(" ")) else {
-        return Ok(None);
+    let given: Vec<String> = kept.kargs().into_iter().chain(host::consoles()).collect();
+    Ok(arguments(r, &policy, &given).map(|options| (kernel, initrd, options)))
+}
+
+/// SELinux's mode, then the kernel arguments for `r`, which start as `given` and the mode's; None when the image is
+/// given up. Esc on the arguments goes back to the mode. Esc there asks first: the image is pulled by now, and
+/// would be pulled again.
+fn arguments(r: &str, policy: &Result<Option<selinux::Policy>, String>, given: &[String]) -> Option<String> {
+    let item = |title: &str, sub: &str| Item { title: title.into(), sub: sub.into(), ..Default::default() };
+    let leave = || {
+        let stop = item("Stop", "The image leaves memory; booting it downloads it again");
+        host::choose(&format!("Stop booting {r}?"), vec![item("Go on", "Back to SELinux's mode"), stop], 0) == Some(1)
     };
-    Ok(Some((kernel, initrd, options)))
+    loop {
+        let Some(mode) = login::selinux(policy) else {
+            if leave() {
+                return None;
+            }
+            continue;
+        };
+        let options: Vec<&str> = given.iter().map(String::as_str).chain((!mode.is_empty()).then_some(mode)).collect();
+        if let Some(o) = host::ask(&format!("Kernel arguments for {r}"), "Esc goes back", &options.join(" ")) {
+            return Some(o);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -371,6 +389,45 @@ mod tests {
         assert_eq!(image("a b"), None);
         remember("quay.io/a/b:1");
         assert_eq!(last(), "quay.io/a/b:1");
+    }
+
+    /// What psboot answers, in turn.
+    static ANSWERS: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+
+    unsafe extern "C" fn host_alloc(n: usize, align: usize) -> *mut u8 {
+        unsafe { std::alloc::alloc(std::alloc::Layout::from_size_align(n.max(1), align).unwrap()) }
+    }
+
+    unsafe extern "C" fn host_free(p: *mut u8, n: usize, align: usize) {
+        unsafe { std::alloc::dealloc(p, std::alloc::Layout::from_size_align(n.max(1), align).unwrap()) }
+    }
+
+    unsafe extern "C" fn host_call(_: *const u8, _: usize, len: *mut usize) -> *mut u8 {
+        let answer = ANSWERS.lock().unwrap().remove(0);
+        unsafe {
+            let out = host_alloc(answer.len(), 1);
+            out.copy_from_nonoverlapping(answer.as_ptr(), answer.len());
+            *len = answer.len();
+            out
+        }
+    }
+
+    static HOST: host::Host =
+        host::Host { version: host::VERSION, alloc: host_alloc, free: host_free, call: host_call };
+
+    /// Esc where the image is ready to boot does not drop it: it goes back a screen, or asks.
+    #[test]
+    fn esc_at_the_end() {
+        unsafe { host::set_host(&HOST) };
+        let (back, first, second) = (r#"{"back":true}"#, r#"{"chose":0}"#, r#"{"chose":1}"#);
+        let typed = r#"{"typed":"quiet"}"#;
+        // Esc on the mode, "Go on"; a mode, Esc on the arguments; a mode again, the arguments.
+        *ANSWERS.lock().unwrap() = vec![back, first, first, back, first, typed];
+        assert_eq!(arguments("r", &Ok(None), &[]), Some("quiet".into()));
+        // Esc on the mode, Esc on the question, Esc on the mode, "Stop".
+        *ANSWERS.lock().unwrap() = vec![back, back, back, second];
+        assert_eq!(arguments("r", &Ok(None), &[]), None);
+        assert!(ANSWERS.lock().unwrap().is_empty());
     }
 
     #[test]
