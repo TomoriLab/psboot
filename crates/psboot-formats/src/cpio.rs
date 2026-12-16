@@ -78,58 +78,118 @@ fn bad(why: &str) -> io::Error {
 
 const TRAILER: &str = "TRAILER!!!";
 
-/// The entry whose header is at `at` (a trailer's without its device), and where the one after it may start.
-fn entry(b: &[u8], at: usize) -> io::Result<(Entry<'_>, usize)> {
-    let head = b.get(at..at + 110).ok_or_else(|| bad("cut short"))?;
+/// A header's length; the name follows it.
+pub const HEADER: usize = 110;
+
+/// What a header says of its entry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Header {
+    /// Type and permissions, as st_mode.
+    pub mode: u32,
+    /// The length of the data, and of the name with its NUL.
+    pub size: u32,
+    pub namesize: u32,
+    /// How many names the file has, its inode and its device's major and minor: 0 where they are not hex.
+    pub nlink: u32,
+    pub ino: u32,
+    pub dev: (u32, u32),
+}
+
+impl Header {
+    /// What the kernel tells a file's other names in an archive by; None for what has one name or is no file.
+    pub fn linked(&self) -> Option<(u32, u32, u32)> {
+        (self.mode & 0o170000 == FILE && self.nlink >= 2).then_some((self.dev.0, self.dev.1, self.ino))
+    }
+}
+
+/// The eight hex digits of field `i` of the header `head`.
+fn field(head: &[u8], i: usize) -> io::Result<u32> {
+    std::str::from_utf8(&head[6 + i * 8..14 + i * 8])
+        .ok()
+        .and_then(|s| u32::from_str_radix(s, 16).ok())
+        .ok_or_else(|| bad("bad header"))
+}
+
+/// The header at the start of `b`: newc's 070701, or 070702, whose checksum is not looked at.
+pub fn header(b: &[u8]) -> io::Result<Header> {
+    let head = b.get(..HEADER).ok_or_else(|| bad("cut short"))?;
     if &head[..6] != b"070701" && &head[..6] != b"070702" {
         return Err(bad("not newc"));
     }
-    let field = |i: usize| {
-        std::str::from_utf8(&head[6 + i * 8..14 + i * 8])
-            .ok()
-            .and_then(|s| u32::from_str_radix(s, 16).ok())
-            .ok_or_else(|| bad("bad header"))
-    };
-    let (mode, size, namesize) = (field(1)?, field(6)? as usize, field(11)? as usize);
-    let name_at = at + 110;
-    let name = b.get(name_at..name_at + namesize.saturating_sub(1)).ok_or_else(|| bad("name past the end"))?;
+    let or_0 = |i: usize| field(head, i).unwrap_or(0);
+    Ok(Header {
+        mode: field(head, 1)?,
+        size: field(head, 6)?,
+        namesize: field(head, 11)?,
+        nlink: or_0(4),
+        ino: or_0(0),
+        dev: (or_0(7), or_0(8)),
+    })
+}
+
+/// The entry whose header is at `at` (a trailer's without its device), its header, and where the one after it
+/// may start.
+fn entry(b: &[u8], at: usize) -> io::Result<(Entry<'_>, Header, usize)> {
+    let head = b.get(at..).ok_or_else(|| bad("cut short"))?;
+    let h = header(head)?;
+    let (mode, size, namesize) = (h.mode, h.size as usize, h.namesize as usize);
+    let past = |from: usize, n: usize, what: &str| from.checked_add(n).ok_or_else(|| bad(what));
+    let name_at = at + HEADER;
+    let name = b.get(name_at..).and_then(|b| b.get(..namesize.saturating_sub(1)));
+    let name = name.ok_or_else(|| bad("name past the end"))?;
     let name = std::str::from_utf8(name).map_err(|_| bad("name not UTF-8"))?;
-    let data_at = (name_at + namesize).next_multiple_of(4);
-    let data = b.get(data_at..data_at + size).ok_or_else(|| bad("data past the end"))?;
-    let rdev = if name == TRAILER { (0, 0) } else { (field(9)?, field(10)?) };
-    Ok((Entry { name, mode, data, rdev }, (data_at + size).next_multiple_of(4)))
+    let data_at = past(name_at, namesize, "name past the end")?.next_multiple_of(4);
+    let data = b.get(data_at..).and_then(|b| b.get(..size)).ok_or_else(|| bad("data past the end"))?;
+    let rdev = if name == TRAILER { (0, 0) } else { (field(head, 9)?, field(head, 10)?) };
+    Ok((Entry { name, mode, data, rdev }, h, past(data_at, size, "data past the end")?.next_multiple_of(4)))
+}
+
+/// Adds `e` to `out`. A file's names in one archive (`names`, with their places in `out`) all get its data, as
+/// the kernel links them: cpio writes the data once, after the last name.
+fn push<'a>(out: &mut Vec<Entry<'a>>, names: &mut Vec<((u32, u32, u32), usize)>, mut e: Entry<'a>, h: &Header) {
+    if let Some(k) = h.linked() {
+        let mut same = names.iter().filter(|n| n.0 == k).map(|n| n.1);
+        if e.data.is_empty() {
+            e.data = same.next_back().map_or(e.data, |i| out[i].data);
+        } else {
+            same.for_each(|i| out[i].data = e.data);
+        }
+        names.push((k, out.len()));
+    }
+    out.push(e);
 }
 
 /// Every entry of one or more archives one after the other, zeros between
 /// them allowed, as the kernel takes them.
 pub fn read(b: &[u8]) -> io::Result<Vec<Entry<'_>>> {
-    let mut out = vec![];
+    let (mut out, mut names) = (vec![], vec![]);
     let mut at = 0;
     while at < b.len() {
         if b[at] == 0 {
             at += 1;
             continue;
         }
-        let (e, next) = entry(b, at)?;
+        let (e, h, next) = entry(b, at)?;
         at = next;
         if e.name == TRAILER {
+            names.clear();
             continue;
         }
-        out.push(e);
+        push(&mut out, &mut names, e, &h);
     }
     Ok(out)
 }
 
 /// The one archive at the start of `b`: its entries, and what follows its trailer, from the next multiple of 4.
 pub fn first(b: &[u8]) -> io::Result<(Vec<Entry<'_>>, &[u8])> {
-    let (mut out, mut at) = (vec![], 0);
+    let (mut out, mut names, mut at) = (vec![], vec![], 0);
     loop {
-        let (e, next) = entry(b, at)?;
+        let (e, h, next) = entry(b, at)?;
         at = next;
         if e.name == TRAILER {
             return Ok((out, b.get(at..).ok_or_else(|| bad("cut short"))?));
         }
-        out.push(e);
+        push(&mut out, &mut names, e, &h);
     }
 }
 
@@ -160,6 +220,32 @@ mod tests {
         assert_eq!(got, [("a", FILE | 0o400, &b"xy"[..]), ("d", DIR | 0o755, b""), ("l", LINK | 0o777, b"a")]);
         assert!(read(EMPTY).unwrap().is_empty());
         assert!(read(&c[..c.len() - 20]).is_err());
+    }
+
+    /// A file with `nlink` names as cpio writes one of them, on device 0:3.
+    fn newc(ino: u32, nlink: u32, name: &str, data: &[u8]) -> Vec<u8> {
+        let (mode, size, namesize) = (FILE | 0o644, data.len(), name.len() + 1);
+        let mut b = format!("070701{ino:08x}{mode:08x}{:016x}{nlink:08x}{:08x}{size:08x}", 0, 0).into_bytes();
+        b.extend(format!("{:08x}{:08x}{:016x}{namesize:08x}{:08x}{name}\0", 0, 3, 0, 0).bytes());
+        pad(&mut b);
+        b.extend(data);
+        pad(&mut b);
+        b
+    }
+
+    /// The names of one file all have its data, whichever name it comes with; a file of another archive with
+    /// the same inode does not.
+    #[test]
+    fn hard_links() {
+        let mut c = [newc(7, 2, "a", b""), newc(8, 1, "x", b""), newc(7, 2, "b", b"data")].concat();
+        c.extend(EMPTY);
+        c.extend(newc(7, 2, "c", b""));
+        let got: Vec<_> = read(&c).unwrap().iter().map(|e| (e.name, e.data)).collect();
+        assert_eq!(got, [("a", &b"data"[..]), ("x", b""), ("b", b"data"), ("c", b"")]);
+        let c = [newc(7, 2, "a", b"data"), newc(7, 2, "b", b""), EMPTY.to_vec()].concat();
+        assert_eq!(first(&c).unwrap().0[1].data, b"data");
+        assert_eq!(header(&c).unwrap().linked(), Some((0, 3, 7)));
+        assert!(header(b"07070").is_err() && header(&[&b"070707"[..], &c[6..]].concat()).is_err());
     }
 
     #[test]
