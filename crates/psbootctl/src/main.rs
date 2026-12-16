@@ -150,8 +150,13 @@ fn put(p: &Path, data: &[u8]) -> Result {
     config::replace(p, data).map_err(at)
 }
 
-/// psbootctl from `efi`, in place of this one when that differs; not one of the system's, which its image or package
-/// manager owns.
+/// What an ELF program runs on: its class, byte order and machine.
+fn machine(elf: &[u8]) -> Option<(&[u8], &[u8])> {
+    elf.starts_with(b"\x7fELF").then_some((elf.get(4..6)?, elf.get(18..20)?))
+}
+
+/// psbootctl from `efi`, in place of this one when that differs and runs on the same machine; not one of the
+/// system's, which its image or package manager owns.
 fn refresh_self(efi: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(me) = std::env::current_exe() else { return };
@@ -163,8 +168,12 @@ fn refresh_self(efi: &[u8]) {
     let r = fs::write(&z, &gz).and_then(|()| gunzip(&z, &tmp));
     let _ = fs::remove_file(&z);
     let r = r.and_then(|()| {
-        if fs::read(&tmp)? == fs::read(&me).unwrap_or_default() {
+        let (new, mine) = (fs::read(&tmp)?, fs::read(&me)?);
+        if new == mine {
             return fs::remove_file(&tmp).map(|()| false);
+        }
+        if machine(&new).is_none() || machine(&new) != machine(&mine) {
+            return Err(std::io::Error::other("the one in this psboot.efi is for another kind of machine"));
         }
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
         fs::rename(&tmp, &me).map(|()| true)
@@ -270,7 +279,9 @@ fn update(o: &Opts, given: Option<&str>) -> Result {
             println!("{}: from {}", to.display(), shim.display());
         }
     }
-    refresh_self(&data);
+    if wrote {
+        refresh_self(&data);
+    }
     Ok(())
 }
 
@@ -511,6 +522,25 @@ mod tests {
         assert!(newer("0.10.0", "0.9.3"));
         assert!(newer("0.1.0", ""));
         assert!(!newer("", "0.1.0"));
+    }
+
+    #[test]
+    fn the_machine_of_a_program() {
+        let elf = |class: u8, machine: u16| {
+            let mut b = b"\x7fELF".to_vec();
+            b.extend([class, 1]);
+            b.resize(18, 0);
+            b.extend(machine.to_le_bytes());
+            b
+        };
+        let (x86, arm) = (elf(2, 62), elf(2, 183));
+        assert_eq!(machine(&x86), machine(&elf(2, 62)));
+        assert_ne!(machine(&x86), machine(&arm));
+        assert_ne!(machine(&x86), machine(&elf(1, 62)));
+        assert_eq!(machine(b"#!/bin/sh\n"), None);
+        assert_eq!(machine(&x86[..19]), None);
+        let me = fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert!(machine(&me).is_some());
     }
 
     #[test]
