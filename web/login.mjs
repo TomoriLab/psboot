@@ -25,6 +25,13 @@ const stage1 = stage1Of(psboot);
 const t0 = Date.now();
 const s = () => ((Date.now() - t0) / 1000).toFixed(0);
 let vm, ok = false;
+// What waits on the guest; none outlasts the boot.
+const timers = new Set();
+const after = (f, ms) => {
+  const t = setTimeout(f, ms);
+  timers.add(t);
+  return t;
+};
 const timer = setTimeout(() => {
   console.error(`\n[login] stopped after ${minutes} min`);
   vm?.stop();
@@ -74,15 +81,15 @@ const end = await boot({
         console.error(`\n[login] the boot failed at ${s()} s`);
         if (/Entering emergency mode/.test(tail)) {
           // What failed, from the emergency shell (root has no password).
-          setTimeout(() => v.write("\n"), 2000);
-          setTimeout(() => v.write("systemctl --failed --no-pager; journalctl -b --no-pager -p warning | tail -n 60; echo DONE-\"\"-BLAME\n"), 5000);
-          setTimeout(() => v.stop(), 60000);
-        } else setTimeout(() => v.stop(), 2000);
+          after(() => v.write("\n"), 2000);
+          after(() => v.write("systemctl --failed --no-pager; journalctl -b --no-pager -p warning | tail -n 60; echo DONE-\"\"-BLAME\n"), 5000);
+          after(() => v.stop(), 60000);
+        } else after(() => v.stop(), 2000);
       }
       // The other prompt counts once the console has stayed at it: text that only looks like one goes on.
       clearTimeout(wrong);
       if (!ok && state === "wrong") {
-        wrong = setTimeout(() => {
+        wrong = after(() => {
           console.error(`\n[login] a ${prompts[expected === "login" ? "shell" : "login"]}, not the ${prompts[expected]} asked for, at ${s()} s`);
           v.stop();
         }, 10000);
@@ -92,13 +99,14 @@ const end = await boot({
         ok = true;
         // Where the boot's time went, when root has no password (a pulled image) and systemd booted it.
         if (expected === "login") v.write("root\n");
-        setTimeout(() => v.write("ls /dev/dri; if command -v systemctl > /dev/null; then sleep 30; systemctl status gdm --no-pager -n 30; journalctl -b --no-pager -o cat _COMM=gnome-shell | tail -n 30; loginctl list-sessions --no-pager; systemd-analyze; systemd-analyze blame | head -n 20; fi; echo DONE-\"\"-BLAME\n"), 3000);
-        setTimeout(() => v.stop(), 240000);
+        after(() => v.write("ls /dev/dri; if command -v systemctl > /dev/null; then sleep 30; systemctl status gdm --no-pager -n 30; journalctl -b --no-pager -o cat _COMM=gnome-shell | tail -n 30; loginctl list-sessions --no-pager; systemd-analyze; systemd-analyze blame | head -n 20; fi; echo DONE-\"\"-BLAME\n"), 3000);
+        after(() => v.stop(), 240000);
       }
       if (/DONE--BLAME/.test(tail)) v.stop();
     });
   },
 });
 clearTimeout(timer);
+timers.forEach(clearTimeout);
 console.error(`[login] ${JSON.stringify(end)} at ${s()} s`);
 process.exitCode = ok ? 0 : 1;
