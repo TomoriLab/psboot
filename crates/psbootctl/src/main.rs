@@ -40,9 +40,10 @@ fn usage() -> &'static str {
        psbootctl health                  the checks in /usr/lib/psboot/health.d and /etc/psboot/health.d
   --esp <dir>        the ESP, else $SYSTEMD_ESP_PATH, else /efi, /boot or /boot/efi, the first that is FAT with
                      EFI/ on it
-  --no-variables     no boot entry
+  --no-variables     no boot entry (bootctl's --variables=no too)
   --graceful         (update) nothing to do without an ESP or psboot on it
   --plugins <dir>    its *.psb in psboot/plugins too
+  --esp-path <dir>   as --esp, bootctl's name; an option takes its value after = too
 <psboot.efi> left out: the file psbootctl came from (sh psboot.efi <command>), else /usr/lib/psboot/psboot.efi."
 }
 
@@ -61,18 +62,31 @@ fn main() -> ExitCode {
     let mut args = vec![];
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--esp" => o.esp = it.next().map(PathBuf::from),
-            "--plugins" => o.plugins = it.next().map(PathBuf::from),
-            "--removable" => o.removable = true,
-            "--force" => o.force = true,
-            "--no-variables" => o.no_variables = true,
-            "--graceful" => o.graceful = true,
-            "-h" | "--help" => {
+        // bootctl's spellings too: --esp-path, --variables=no, a value after `=`.
+        let (flag, value) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (a.as_str(), None),
+        };
+        match (flag, value.is_some()) {
+            ("--esp" | "--esp-path", _) => o.esp = value.or_else(|| it.next()).map(PathBuf::from),
+            ("--plugins", _) => o.plugins = value.or_else(|| it.next()).map(PathBuf::from),
+            ("--variables", _) => match value.or_else(|| it.next()).as_deref() {
+                Some("no") => o.no_variables = true,
+                Some("yes") => o.no_variables = false,
+                _ => {
+                    eprintln!("psbootctl: --variables=yes or --variables=no");
+                    return ExitCode::FAILURE;
+                }
+            },
+            ("--removable", false) => o.removable = true,
+            ("--force", false) => o.force = true,
+            ("--no-variables", false) => o.no_variables = true,
+            ("--graceful", false) => o.graceful = true,
+            ("-h" | "--help", false) => {
                 println!("{}", usage());
                 return ExitCode::SUCCESS;
             }
-            _ => args.push(a),
+            _ => args.push(a.clone()),
         }
     }
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
