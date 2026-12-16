@@ -20,7 +20,7 @@ update)
     V="${2:-$V}"
     [ -z "${KERNEL_TREE:-}${KERNEL_CONFIG:-}" ] || { echo "update: kernel.org's source and kernel/$ARCH.config alone" >&2 && exit 1; }
     ;;
-"") sed -n '2,5s/^# //p' "$0" >&2 && exit 2 ;;
+"") sed -n '2,6s/^# //p' "$0" >&2 && exit 2 ;;
 *) OUT="$(realpath -m "$1")" && mkdir -p "$OUT" ;;
 esac
 
