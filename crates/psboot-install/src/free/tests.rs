@@ -164,6 +164,7 @@ fn added_and_removed_with_512_byte_sectors() {
     let got = listed(&img, 512);
     assert_eq!(got.len(), 3);
     assert_eq!(got[2], (3, 40960, 61439, gpt::ROOT.to_string(), "psboot:fedora".to_string()));
+    assert_eq!(gpt::both(&f, 512).unwrap().1[2].attrs, gpt::NO_AUTO);
     assert_eq!(got[..2].iter().map(|p| (p.0, p.1, p.2)).collect::<Vec<_>>(), [(1, 2048, 18431), (2, 18432, 40959)]);
     // Nothing else: the headers, the sector of slot 3 in each copy of the entries, and the new partition's start.
     let last = 64 * MIB / 512 - 1;

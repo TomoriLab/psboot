@@ -49,7 +49,8 @@ pub fn plan(f: &File, sector: u64, bytes: Option<u64>, label: &str) -> Res<(Vec<
         return Err(format!("{name}: longer than a GPT name's 36 characters"));
     }
     let kind = if gpt::ROOT.is_empty() { gpt::LINUX_DATA } else { gpt::ROOT };
-    let e = Entry { n: room.slot, kind: kind.into(), uuid: guid()?, name, first_lba, last_lba, attrs: 0 };
+    // Another system on the drive that finds its root by type must not take this one: it boots by root=UUID=.
+    let e = Entry { n: room.slot, kind: kind.into(), uuid: guid()?, name, first_lba, last_lba, attrs: gpt::NO_AUTO };
     let mut place = format!("in the free space {}", free::place(&room, &was));
     if let Some(r) = free::renumbered(&free::moved(&was, e.n, true), true) {
         place += &format!("; {r}");
