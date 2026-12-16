@@ -2,9 +2,10 @@
 //! the Boot Loader Interface's variables name it, or what `psboot.dir=<spec>[:<dir>]` on the kernel command line
 //! names (no `<dir>`: `psboot` at the top of `<spec>`).
 use crate::{disk, efivar, log};
+use std::cell::Cell;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Its directory at the top of its partition.
@@ -19,17 +20,41 @@ struct Home {
 
 static HOME: Mutex<Home> = Mutex::new(Home { given: false, at: None });
 
-/// `dir` on `dev`, exactly, as a plugin knows it.
-pub fn set(dev: PathBuf, dir: PathBuf) {
-    *HOME.lock().unwrap() = Home { given: true, at: Some((dev, clean(&dir))) };
+/// The whole disk [`HOME`]'s device is on, which [`started_from`] reads without the lock.
+static DISK: AtomicPtr<String> = AtomicPtr::new(std::ptr::null_mut());
+
+thread_local! {
+    /// This thread is in [`find`], whose look ranks every disk.
+    static FINDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the block device `name` (`sda`, `sda2`) is on the disk psboot's image was started from, as far as that
-/// is known; not while it is being looked for.
+/// Keeps the disk of `at` in [`DISK`].
+fn keep(at: Option<&(PathBuf, PathBuf)>) {
+    let disk = at.and_then(|(dev, _)| dev.file_name()?.to_str()).map(psboot_blk::root::disk_of);
+    if disk.as_ref() == known() {
+        return;
+    }
+    // Leaked: a reader may still have the one before, and it changes only when the device does.
+    DISK.store(disk.map_or(std::ptr::null_mut(), |d| Box::into_raw(Box::new(d))), Ordering::Release);
+}
+
+fn known() -> Option<&'static String> {
+    // What it points to is never freed.
+    unsafe { DISK.load(Ordering::Acquire).as_ref() }
+}
+
+/// `dir` on `dev`, exactly, as a plugin knows it.
+pub fn set(dev: PathBuf, dir: PathBuf) {
+    let mut h = HOME.lock().unwrap();
+    *h = Home { given: true, at: Some((dev, clean(&dir))) };
+    keep(h.at.as_ref());
+}
+
+/// Whether the block device `name` (`sda`, `sda2`) is on the disk psboot's own directory is on: [`set`]'s device,
+/// else the one [`find`] found last, which is psboot.dir='s, else the partition its image was started from. False
+/// while none is known, and on the thread that is looking for it. It waits for no lock.
 pub fn started_from(name: &str) -> bool {
-    let Ok(h) = HOME.try_lock() else { return false };
-    let disk = |n: &str| psboot_blk::root::disk_of(n);
-    h.at.as_ref().and_then(|(dev, _)| dev.file_name()?.to_str()).is_some_and(|dev| disk(dev) == disk(name))
+    !FINDING.get() && known().is_some_and(|disk| *disk == psboot_blk::root::disk_of(name))
 }
 
 /// Whether `dev` is its device.
@@ -46,7 +71,9 @@ pub fn find() {
         return;
     }
     let Some((spec, dir)) = PLACE.get_or_init(place) else { return };
+    FINDING.set(true);
     let at = disk::node(spec).map(|dev| (dev, dir.clone()));
+    FINDING.set(false);
     match &at {
         Some((dev, dir)) if at != h.at => log!("its directory: /{} on {}", dir.display(), dev.display()),
         Some(_) => {}
@@ -56,6 +83,7 @@ pub fn find() {
         None => {}
     }
     h.at = at;
+    keep(h.at.as_ref());
 }
 
 /// Its directory on `dev`, which is mounted on `root`, when that is its device and no part of the directory
@@ -234,7 +262,16 @@ mod tests {
         fs::write(d.join("file"), "").unwrap();
         assert_eq!(on("file/psboot"), None);
         assert_eq!(super::on(Path::new("/dev/other"), &d), None);
+        // Its disk is known while the lock is held, but not to the thread that looks for it.
+        let held = HOME.lock().unwrap();
+        assert!(started_from("psboot-test") && !started_from("psboot-other"));
+        FINDING.set(true);
+        assert!(!started_from("psboot-test"));
+        FINDING.set(false);
+        drop(held);
         *HOME.lock().unwrap() = Home { given: false, at: None };
+        keep(None);
+        assert!(!started_from("psboot-test"));
         fs::remove_dir_all(d).unwrap();
     }
 
