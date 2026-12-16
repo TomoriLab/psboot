@@ -36,6 +36,12 @@ pub trait Installer: Sync {
     fn store_how(&self) -> &'static str;
     /// Of `drives`, the ones it installs to.
     fn targets(&self, drives: &[Drive]) -> Vec<Target>;
+    /// Why `drive` is none of [`Installer::targets`], for the screens to say so; None, the default, says nothing of
+    /// it.
+    fn not_target(&self, drive: &Drive) -> Option<String> {
+        let _ = drive;
+        None
+    }
     /// The file systems it offers, its default first.
     fn filesystems(&self) -> Vec<&'static Filesystem> {
         FILESYSTEMS.to_vec()
@@ -298,7 +304,7 @@ pub(crate) fn images(layouts: &[Layout], catalog: Option<&List>, list: &str) -> 
 pub(crate) struct Shown<'a> {
     pub target: Target,
     pub drive: &'a Drive,
-    pub out: Option<&'static str>,
+    pub out: Option<String>,
     /// Where the new partition goes, for an installer that installs in free space ([`Installer::room`]).
     pub room: Option<Room>,
     /// What of its partition table is repaired first ([`Installer::damaged`]).
@@ -306,7 +312,8 @@ pub(crate) struct Shown<'a> {
 }
 
 /// The installer's targets of `found`'s drives: not the drive psboot was started from unless the installer installs
-/// there, nor one with an image store, which erasing it would lose; free space on either is as good as any.
+/// there, nor one with an image store, which erasing it would lose; free space on either is as good as any. Then
+/// the drives the installer says why it leaves out ([`Installer::not_target`]).
 pub(crate) fn targets<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Shown<'a>> {
     let stores = |d: &str| found.layouts.iter().any(|l| l.drive == d);
     let mut v = vec![];
@@ -322,9 +329,27 @@ pub(crate) fn targets<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Shown<'a>>
         } else {
             None
         };
-        v.push(Shown { target: t, drive, out, room, damaged: i.damaged(drive) });
+        v.push(Shown { target: t, drive, out: out.map(String::from), room, damaged: i.damaged(drive) });
+    }
+    for drive in &found.drives {
+        if !v.iter().any(|s| s.drive.name == drive.name)
+            && let Some(why) = i.not_target(drive)
+        {
+            let target = Target { drive: drive.name.clone(), ..Target::default() };
+            v.push(Shown { target, drive, out: Some(why), room: None, damaged: None });
+        }
     }
     v
+}
+
+/// What "Install" does to a drive, as the installer's targets have it.
+fn install_note(shown: &[Shown]) -> &'static str {
+    let usable = || shown.iter().filter(|t| t.out.is_none());
+    match (usable().any(|t| t.room.is_some()), usable().any(|t| t.room.is_none())) {
+        (true, false) => "In a drive's free space: nothing on it is erased",
+        (false, true) => "On a drive this erases",
+        _ => "On a drive of this machine",
+    }
 }
 
 /// "32 GB", "2.0 TB": as drives are sold.
@@ -380,7 +405,7 @@ pub(crate) fn about(s: &Shown) -> String {
             free::place(s.drive, r)
         ),
     };
-    match (s.out, &s.damaged) {
+    match (&s.out, &s.damaged) {
         (Some(why), _) => format!("{line}. Not this one: {why}"),
         (None, Some(_)) => format!("{line}. Its partition table is repaired first"),
         (None, None) => line,
@@ -579,7 +604,7 @@ pub(crate) fn flow(s: &mut dyn Screens, i: &dyn Installer, look: &dyn Fn(bool) -
         let image = images[n].clone();
         if image.stored.is_empty() && i.stores() {
             let how = [
-                line("Install", "On a drive this erases", "disk"),
+                line("Install", install_note(&targets(&found, i)), "disk"),
                 line(
                     "Download to a USB drive",
                     format!("Saved in {}/ on it, for later without the network", DIR),
@@ -622,18 +647,26 @@ fn after_image(
         .into_iter()
         .filter(|t| !(image.stored.len() == 1 && image.stored[0] == t.target.drive))
         .collect();
-    let usable: Vec<&Shown> = shown.iter().filter(|t| t.out.is_none()).collect();
+    let (usable, out): (Vec<&Shown>, Vec<&Shown>) = shown.iter().partition(|t| t.out.is_none());
     if usable.is_empty() {
-        let why: Vec<String> = shown.iter().map(|t| format!("{}: {}", model(t.drive), t.out.unwrap_or(""))).collect();
+        let why: Vec<String> =
+            out.iter().map(|t| format!("{}: {}", model(t.drive), t.out.as_deref().unwrap_or(""))).collect();
         let note =
             if why.is_empty() { "None of the drives here is one the installer takes.".into() } else { why.join("\n") };
         s.tell("No drive to install to", &note);
         return None;
     }
+    // The drives left out after the others, grey, each with why.
+    let listed: Vec<&Shown> = usable.iter().chain(&out).copied().collect();
     loop {
-        let lines: Vec<Line> = usable.iter().map(|t| line(model(t.drive), about(t), "disk")).collect();
+        let lines: Vec<Line> =
+            listed.iter().map(|t| Line { off: t.out.is_some(), ..line(model(t.drive), about(t), "disk") }).collect();
         let n = s.choose(&format!("Install {} on", image.name), &lines, 0)?;
-        let t = usable[n];
+        let t = listed[n];
+        if let Some(why) = &t.out {
+            s.tell(&format!("Not on {}", model(t.drive)), why);
+            continue;
+        }
         if t.damaged.is_some() && !repaired(s, i, t.drive) {
             continue;
         }

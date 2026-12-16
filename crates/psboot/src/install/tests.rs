@@ -126,6 +126,8 @@ pub(crate) struct StandIn {
     pub saved: Mutex<Vec<(String, String, bool)>>,
     /// psboot-install's targets in free space, and its remove: what was removed (drive, partition, its name).
     pub free: bool,
+    /// As psboot-install, it says why a drive is no target.
+    pub reasons: bool,
     pub removed: Mutex<Vec<Removed>>,
     /// The drive whose partition table has a damaged copy, until it is repaired; the drives repaired.
     pub damaged: Mutex<Option<String>>,
@@ -199,6 +201,10 @@ impl Installer for StandIn {
     fn store(&self, image: &str, dev: &str, live: bool) -> Result<Child, String> {
         self.saved.lock().unwrap().push((image.into(), dev.into(), live));
         self.child()
+    }
+
+    fn not_target(&self, drive: &Drive) -> Option<String> {
+        if self.free && self.reasons { super::free::not_target(drive) } else { None }
     }
 
     fn room(&self, drive: &Drive) -> Option<super::Room> {
@@ -812,7 +818,7 @@ fn free_space_where_it_can_be_used() {
     let i = StandIn { free: true, ..Default::default() };
     // psboot was started from it: free space is free all the same.
     let shown = targets(&f, &i);
-    assert_eq!(shown.iter().map(|s| s.out).collect::<Vec<_>>(), [None, None]);
+    assert_eq!(shown.iter().map(|s| s.out.clone()).collect::<Vec<_>>(), [None, None]);
     assert_eq!(
         about(&shown[0]),
         "Drive, 537 GB: 319 GB free between partition 4 (EFI system) and partition 5 (Apple recovery)"
@@ -1243,4 +1249,27 @@ fn stopped_and_waited_for() {
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     follow(child("sleep 3"), Arc::new(Log::default()), "install");
     assert!(!stop_with(Duration::from_millis(100), &ask));
+}
+
+/// psboot-install's own screens: Install says that nothing is erased, and the drives it cannot use are listed
+/// grey after the others, each with why.
+#[test]
+fn drives_left_out_say_why() {
+    let i = StandIn { free: true, reasons: true, stores: true, ..Default::default() };
+    let f = Found { drives: free_drives(), catalog: Some(Ok(catalog_json('b').into_bytes())), ..Found::default() };
+    // bluefin; Install; the blank USB drive, which is told why not; Esc to the images, Esc.
+    let (o, k) = walk(&[Some(1), Some(0), Some(3), None, None], &i, f);
+    assert_eq!(o, Outcome::Nothing);
+    k.saw(&[
+        "bluefin [0]: Install | In a drive's free space: nothing on it is erased; Download to a USB drive",
+        "Install bluefin on [0]: nvme0n1 | Drive, 537 GB",
+        "; sdb | USB, 34 GB: data. Not this one: 11 GB free where a partition can go, and one takes 17 GB at least \
+         (grey); sdc | USB, 69 GB: blank. Not this one: it has no partition table: Install Linux… adds a partition \
+         to a GPT and makes none (grey)",
+        "tell Not on sdc: it has no partition table: Install Linux… adds a partition to a GPT and makes none",
+    ]);
+    // An installer that erases says so.
+    let erases = StandIn { stores: true, ..Default::default() };
+    let (_, k) = walk(&[Some(1), None, None], &erases, found(Some(&catalog_json('b'))));
+    k.saw(&["bluefin [0]: Install | On a drive this erases; Download to a USB drive"]);
 }

@@ -101,10 +101,29 @@ pub(crate) fn renumbered(d: &Drive, n: u32, up: bool) -> String {
     c.next().map_or(String::new(), |f| format!("{}{}. ", f.to_uppercase(), c.as_str()))
 }
 
+/// Why `d` is no target: it has no GPT, which psboot-install adds a partition to and does not make, or its GPT has
+/// no room for a partition of [`MIN`].
+pub(crate) fn not_target(d: &Drive) -> Option<String> {
+    let adds = "Install Linux… adds a partition to a GPT and makes none";
+    match (d.table, room_on(d)) {
+        (Table::Gpt, Ok(r)) if r.bytes(d.sector) >= MIN => None,
+        (Table::Gpt, Ok(r)) => Some(format!(
+            "{} free where a partition can go, and one takes {} at least",
+            size(r.bytes(d.sector)),
+            size(MIN)
+        )),
+        (Table::Gpt, Err(e)) => Some(e),
+        (Table::Mbr, _) => Some(format!("its partition table is an MBR: {adds}")),
+        (Table::None, _) => Some(format!("it has no partition table: {adds}")),
+    }
+}
+
 /// The drives with [`MIN`] free or more, where it can be used.
 pub(crate) fn targets(drives: &[Drive]) -> Vec<Target> {
     let target = |d: &Drive| {
-        room_on(d).ok().filter(|r| r.bytes(d.sector) >= MIN)?;
+        if not_target(d).is_some() {
+            return None;
+        }
         let (t, drive, bytes) = (settings::TARGET, settings::DRIVE, settings::DRIVE_SIZE);
         let settings = format!("{t}={FREE}\n{drive}={}\n{bytes}={}\n", d.name, d.size);
         let what = if d.usb { "USB drive" } else { "Drive" };
@@ -257,6 +276,10 @@ impl Installer for Free {
 
     fn targets(&self, drives: &[Drive]) -> Vec<Target> {
         targets(drives)
+    }
+
+    fn not_target(&self, drive: &Drive) -> Option<String> {
+        not_target(drive)
     }
 
     fn room(&self, drive: &Drive) -> Option<Room> {
