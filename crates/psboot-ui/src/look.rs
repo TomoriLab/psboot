@@ -263,6 +263,16 @@ fn centre(c: &mut Canvas, f: &mut Fonts, bold: bool, size: f32, cx: f32, y: f32,
     f.text(c, bold, size, cx - w / 2.0, y, color, &s);
 }
 
+/// What the picked entry says of itself, when the row with its name does not hold it too: in rows under the name,
+/// over the screen's width.
+fn said(f: &mut Fonts, s: f32, w: f32, it: &Item) -> Vec<String> {
+    let name = f.width(true, 28.0 * s, &it.title).min(w * 0.6);
+    if it.root.is_empty() || name + f.width(false, TEXT * s, &format!("   {}", it.root)) <= w * 0.9 {
+        return vec![];
+    }
+    words(f, false, TEXT * s, &it.root, w * 0.9, 3)
+}
+
 /// A cell's parts, in icon sizes from its top: the icon, the name's and the root's baselines, the button's centre.
 const ICON_AT: f32 = 0.12;
 const NAME_AT: f32 = 1.4;
@@ -289,9 +299,11 @@ pub fn frame(
     let (w, mid) = (c.w as f32, c.w as f32 / 2.0);
     cache.background(c, t);
     let mut top = 80.0 * s;
-    if t.title {
-        centre(c, f, true, TITLE * s, mid, 90.0 * s, t.text, title, w * 0.6);
-        top = 140.0 * s;
+    // A menu to go back from has a name or a question of its own to show, whatever the theme draws; a bar has it.
+    if t.title || (back && bar.is_none()) {
+        let step = 44.0 * s;
+        let rows = centred(c, f, true, TITLE * s, mid, 90.0 * s, step, t.text, title, w * 0.6, 2);
+        top = 140.0 * s + step * rows.saturating_sub(1) as f32;
     }
     // The small icons in the top right corner, and what psboot is doing under them.
     let (tools, main): (Vec<usize>, Vec<usize>) = (0..items.len()).partition(|&i| items[i].tool);
@@ -314,16 +326,21 @@ pub fn frame(
     let edit = items.get(sel).is_some_and(|i| i.edit);
     let keys = bind::MENU.hints(if back { bind::BACK } else { 0 } | if edit { bind::EDIT } else { 0 });
     hints(c, f, cache, t, mid, foot, s, &keys);
-    // The picked entry in full: its name in the row may be cut short.
-    let detail = foot - 64.0 * s;
+    // The picked entry in full: its name in the row may be cut short. Its place is the same whichever is picked.
+    let under = items.iter().map(|it| said(f, s, w, it).len()).max().unwrap_or(0);
+    let detail = foot - 64.0 * s - ROW * s * under as f32;
     if let Some(it) = items.get(sel) {
-        let root = if it.root.is_empty() { String::new() } else { format!("   {}", it.root) };
-        let name = f.fit(true, 28.0 * s, &it.title, w * 0.6);
-        let root = f.fit(false, TEXT * s, &root, w * 0.3);
+        let rows = said(f, s, w, it);
+        let name = f.fit(true, 28.0 * s, &it.title, w * if rows.is_empty() { 0.6 } else { 0.9 });
+        let root = if it.root.is_empty() || !rows.is_empty() { String::new() } else { format!("   {}", it.root) };
         let nw = f.width(true, 28.0 * s, &name) + f.width(false, TEXT * s, &root);
         let x = mid - nw / 2.0;
         let x = x + f.text(c, true, 28.0 * s, x, detail, t.text, &name);
         f.text(c, false, TEXT * s, x, detail, t.dim, &root);
+        for (i, r) in rows.iter().enumerate() {
+            let rw = f.width(false, TEXT * s, r);
+            f.text(c, false, TEXT * s, mid - rw / 2.0, detail + ROW * s * (i + 1) as f32, t.dim, r);
+        }
     }
 
     // The entries in rows.
@@ -1051,6 +1068,39 @@ mod tests {
             let without = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, true);
             assert!(without.cells[0].is_some() && cells[0][0].is_some());
         }
+    }
+
+    /// A question is a menu's title: drawn in a menu to go back from though the theme draws none, and what an answer
+    /// says of itself is whole, in rows, the answers in the same place whichever is picked.
+    #[test]
+    fn a_question_and_its_answers() {
+        let (mut c, mut f, mut cache) = (Canvas::new(1920, 1080), Fonts::new(), Cache::default());
+        let t = Theme::default();
+        let gone =
+            "Fedora Linux 43 on it and everything else it holds are gone, and nothing brings them back. ".repeat(3);
+        let items: Vec<Item> = [("Back", ""), ("Delete it", gone.trim_end())]
+            .map(|(title, root)| Item {
+                title: title.into(),
+                root: root.into(),
+                look: Look::system("disk", title, crate::accent::DEVICE),
+                ..Default::default()
+            })
+            .into();
+        let head = "Delete partition 5 of nvme0n1 for good?";
+        let top = |c: &Canvas| c.px[..c.w * 120].to_vec();
+        frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, false);
+        let untitled = top(&c);
+        let picked = frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, true);
+        keep(&c, ".question");
+        assert!(top(&c) != untitled);
+        let rows = said(&mut f, 1.0, 1920.0, &items[1]);
+        assert!(rows.len() > 1 && rows.join(" ") == items[1].root, "{rows:?}");
+        let other = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, true);
+        assert!(picked.cells == other.cells);
+        // Under the answers, over the hints.
+        let Rect { y, h, .. } = picked.cells[1].unwrap();
+        assert!(y + h < foot(&c) - 64.0 - ROW * rows.len() as f32);
+        assert!(said(&mut f, 1.0, 1920.0, &items[0]).is_empty());
     }
 
     #[test]
