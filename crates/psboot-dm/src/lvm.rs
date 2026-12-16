@@ -244,8 +244,18 @@ fn table(vg: &V, lv: &V, pvs: &BTreeMap<&str, (PathBuf, u64)>) -> Result<Vec<dm:
     Ok(t)
 }
 
-/// Volumes that could not be made, tried once.
+/// What was logged of volumes that could not be made: each is tried again at every scan, and said once.
 static FAILED: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+/// Whether `text` was not logged before; it counts as logged from now on.
+fn unsaid(text: &str) -> bool {
+    let mut said = FAILED.lock().unwrap();
+    let new = !said.iter().any(|s| s == text);
+    if new {
+        said.push(text.into());
+    }
+    new
+}
 
 /// The newest metadata of each volume group in `texts`, by its id: (id, name, group).
 fn groups<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<(String, String, V)> {
@@ -276,10 +286,8 @@ pub fn activate() -> Vec<PathBuf> {
     let mut made = vec![];
     for (id, name, vg) in &groups(found.iter().map(|f| f.2.as_str())) {
         if !owns(&mut NAMES.lock().unwrap(), name, id) {
-            let said = format!("{name} {id}");
-            if !FAILED.lock().unwrap().contains(&said) {
+            if unsaid(&format!("{name} {id}")) {
                 log!("{name}: another volume group has this name; the one with id {id} is left alone");
-                FAILED.lock().unwrap().push(said);
             }
             continue;
         }
@@ -293,7 +301,7 @@ pub fn activate() -> Vec<PathBuf> {
         for (lv_name, lv) in vg.get("logical_volumes").map(|v| v.sections().collect::<Vec<_>>()).unwrap_or_default() {
             let visible = matches!(lv.get("status"), Some(V::A(s)) if s.contains(&V::S("VISIBLE".into())));
             let dm = dm_name(name, lv_name);
-            if !visible || psboot_core::disk::mapped(&dm).is_some() || FAILED.lock().unwrap().contains(&dm) {
+            if !visible || psboot_core::disk::mapped(&dm).is_some() {
                 continue;
             }
             match table(vg, lv, &pvs).and_then(|t| dm::create(&dm, &t).map_err(|e| e.to_string())) {
@@ -301,10 +309,9 @@ pub fn activate() -> Vec<PathBuf> {
                     log!("{name}/{lv_name} is {}", dev.display());
                     made.push(dev);
                 }
-                Err(e) => {
-                    log!("{name}/{lv_name}: {e}");
-                    FAILED.lock().unwrap().push(dm);
-                }
+                // A physical volume that is missing may come later, in a LUKS volume not yet open.
+                Err(e) if unsaid(&format!("{dm}: {e}")) => log!("{name}/{lv_name}: {e}"),
+                Err(_) => {}
             }
         }
     }
@@ -385,6 +392,14 @@ version = 1
         assert!(parse(&"a{".repeat(1 << 20)).is_none());
         assert!(parse(&format!("a={}", "[".repeat(1 << 20))).is_none());
         assert!(parse("a{b{c=[[1]]}}").is_some());
+    }
+
+    /// A volume's failure is logged once, and again when it fails another way.
+    #[test]
+    fn said_once() {
+        assert!(unsaid("kvg-root: pv1 is missing"));
+        assert!(!unsaid("kvg-root: pv1 is missing"));
+        assert!(unsaid("kvg-root: Invalid argument"));
     }
 
     #[test]
