@@ -807,10 +807,10 @@ mod tests {
     fn an_entrys_tree_is_in_its_root() {
         let d = std::env::temp_dir().join(format!("psboot-tree-on-{}", std::process::id()));
         let root = d.join("root");
-        fs::create_dir_all(root.join("ostree/deploy")).unwrap();
+        fs::create_dir_all(root.join("a/tree")).unwrap();
         fs::create_dir_all(d.join("outside")).unwrap();
         assert_eq!(tree_on(&root, None), Some(root.clone()));
-        assert_eq!(tree_on(&root, Some("/ostree/deploy")), Some(root.join("ostree/deploy")));
+        assert_eq!(tree_on(&root, Some("/a/tree")), Some(root.join("a/tree")));
         assert_eq!(tree_on(&root, Some("../outside")), None);
         fs::remove_dir_all(&d).unwrap();
     }
