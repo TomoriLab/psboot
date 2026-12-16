@@ -255,7 +255,7 @@ fn every_hook() {
     crate::set_name("hooks");
     assert_eq!(crate::name(), "hooks");
 
-    assert!(crate::options().contains(&"hooks.test"));
+    assert!(crate::opts::options().contains(&"hooks.test"));
     bls::add_layout(HOOKS.layout().unwrap());
     assert_eq!(bls::tree_of(&["quiet".into(), "hooks.tree=a/b".into()]).as_deref(), Some("a/b"));
     assert!(crate::never_menu(&Opts::default()) && crate::no_menu(&Opts::default()));
