@@ -554,6 +554,11 @@ fn kernel(arch: &str, tree: &Path, kdir: &Path, kver: &str, out: &Path) -> Resul
 /// it under Secure Boot.
 const SIGNED: &str = "lockdown=integrity";
 
+/// The UKI's .sbat when psboot-build makes it, as ukify's when neither stub nor kernel has one: shim checks it.
+const SBAT: &str = "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md
+uki,1,UKI,uki,1,https://uapi-group.org/specifications/specs/unified_kernel_image/
+";
+
 /// The UKI's version of a build: `<commit's UTC time, YYYYMMDDhhmmss>g<commit>` (build/psboot.sh).
 fn version(build: &str) -> Option<String> {
     Some(build).filter(|b| !b.is_empty()).map(|b| psboot_core::uki::version(env!("CARGO_PKG_VERSION"), b))
@@ -610,6 +615,7 @@ fn uki(
         if !cmdline.is_empty() {
             parts.push((".cmdline", cmdline.as_bytes()));
         }
+        parts.extend([(".uname", kver.as_bytes()), (".sbat", SBAT.as_bytes())]);
         parts.extend([(".initrd", &initrd[..]), (".linux", &linux[..])]);
         if let Some(c) = &ctl {
             parts.push((psboot_core::uki::CTL, c));
@@ -952,6 +958,12 @@ mod tests {
         let at = a.0.clone();
         drop(a);
         assert!(!at.exists());
+    }
+
+    #[test]
+    fn sbat_is_shims_csv() {
+        assert!(SBAT.starts_with("sbat,1,") && SBAT.ends_with('\n'));
+        assert!(SBAT.lines().all(|l| l.split(',').count() == 6));
     }
 
     #[test]
