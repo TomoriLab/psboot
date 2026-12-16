@@ -1,5 +1,5 @@
 //! Every root: the image list's runtime, unpacked into RAM, makes it with its [`METHOD`], by the method contract
-//! ([`CONTRACT`], in the images repository's README).
+//! ([`CONTRACT`], in docs/contracts.md).
 use crate::config::{METHOD_DISK, config};
 use crate::mounts::mount_points;
 use crate::platform::names;

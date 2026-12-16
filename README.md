@@ -246,6 +246,9 @@ list) may name `update=`, an https:// directory with psboot's ESP files and thei
 there downloads and checks the files that differ and, after a screen that lists them, puts them on the partition psboot
 was started from, nothing else on it changed. That is all psboot's menu has written besides `psboot/config`.
 
+The image catalog psboot-install reads and the method contract it speaks with an image list's runtime are in
+[docs/contracts.md](docs/contracts.md).
+
 ## Test
 
 `tests/qemu.sh` boots psboot in QEMU and `web/test.mjs` in unkernel; CI runs the first on every pull request and the
