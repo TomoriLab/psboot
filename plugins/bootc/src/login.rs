@@ -48,6 +48,12 @@ fn own(mode: Option<&str>) -> Option<usize> {
     }
 }
 
+/// [`own`] of the image whose policy is `policy`. A policy that could not be read is no known mode: the image's init
+/// may still load it and enforce it on files that got no labels, so permissive is then asked for by its argument.
+fn own_of(policy: &Result<Option<Policy>, String>) -> Option<usize> {
+    own(policy.as_ref().ok()?.as_ref().map(|p| p.mode.as_str()))
+}
+
 /// The kernel argument for the mode picked: none when it is the image's own.
 fn argument(own: Option<usize>, picked: usize) -> &'static str {
     if own == Some(picked) { "" } else { MODES[picked].1 }
@@ -62,7 +68,7 @@ pub fn selinux(policy: &Result<Option<Policy>, String>) -> Option<&'static str> 
         Ok(None) => Some("Not available: the image has no /etc/selinux/config".into()),
         Err(e) => Some(format!("Not available: {e}")),
     };
-    let own = own(policy.as_ref().ok().and_then(|p| p.as_ref()).map(|p| p.mode.as_str()));
+    let own = own_of(policy);
     let sub = |n: usize, what: &str| match argument(own, n) {
         "" => format!("{what}, as the image has it"),
         arg => format!("{what} ({arg})"),
@@ -238,5 +244,8 @@ mod tests {
         }
         assert_eq!(own(Some("")), None);
         assert_eq!((argument(None, 0), argument(None, 1)), ("enforcing=0", "enforcing=1"));
+        // No config: nothing loads a policy. A policy that could not be read: permissive is said, not assumed.
+        assert_eq!(argument(super::own_of(&Ok(None)), 0), "");
+        assert_eq!(argument(super::own_of(&Err("no file_contexts".into())), 0), "enforcing=0");
     }
 }
