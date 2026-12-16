@@ -52,6 +52,8 @@ struct Bank {
     /// Its store header as it is, the generation at 8.
     header: [u8; STORE_HEADER],
     vars: Vec<Var>,
+    /// How many of its variables, the first ones, the flash has.
+    on_flash: usize,
     /// Up to where it may be written: one past the last byte that is not 0xff.
     usable: usize,
 }
@@ -114,7 +116,7 @@ impl Bank {
             vars.push(Var { state: h[2], attrs: le32(h, 4), guid, key: b[k..k + name - 1].to_vec(), value });
             at = k + name + data;
         }
-        Some(Bank { header, vars, usable })
+        Some(Bank { header, on_flash: vars.len(), vars, usable })
     }
 }
 
@@ -180,14 +182,29 @@ impl Nvram {
             return Err(full);
         }
         if b.used() <= b.usable {
-            return f.write(self.live * BANK, &b.bytes());
+            // What is new first, each variable's start mark after the rest of it: without the mark it is none, and
+            // one with half a value would fail the whole bank's check. Then the old copies' states. Cut off anywhere,
+            // the bank reads, with the old value or the new one.
+            let (base, bytes) = (self.live * BANK, b.bytes());
+            let old = STORE_HEADER + b.vars[..b.on_flash].iter().map(Var::size).sum::<usize>();
+            let mut at = old;
+            for v in &b.vars[b.on_flash..] {
+                let mark = VAR_START.to_le_bytes().len();
+                f.write(base + at + mark, &bytes[at + mark..at + v.size()])?;
+                f.write(base + at, &bytes[at..at + mark])?;
+                at += v.size();
+            }
+            f.write(base, &bytes[..old])?;
+            let b = self.bank_mut();
+            b.on_flash = b.vars.len();
+            return Ok(());
         }
         let next = (self.live + 1) % self.banks.len();
         let mut moved = b.clone();
         moved.vars.retain(|v| v.state == ADDED);
         let newer = b.generation().checked_add(1).ok_or("the NVRAM has no newer generation left")?;
         moved.header[8..12].copy_from_slice(&newer.to_le_bytes());
-        moved.usable = moved.size();
+        (moved.usable, moved.on_flash) = (moved.size(), moved.vars.len());
         if moved.used() > moved.size() {
             return Err(full);
         }
@@ -296,6 +313,31 @@ mod tests {
         let nv = Nvram::parse(&m.0).unwrap();
         assert_eq!((nv.live, nv.bank().generation(), m.1), (1, 4, 1));
         assert_eq!((nv.get(&COMMON, b"k"), nv.get(&SYSTEM, b"alt-boot-volume")), (Some(&b"v"[..]), Some(&b"x"[..])));
+    }
+
+    /// The power goes at any byte of a write in place: the bank still reads, with the old value or the new one.
+    #[test]
+    fn cut_in_place() {
+        let mut flash = vec![0xffu8; 2 * BANK];
+        flash[..STORE_HEADER].copy_from_slice(&header(3));
+        let mut m = Mem(flash, 0, usize::MAX);
+        let mut nv = Nvram::parse(&m.0).unwrap();
+        nv.set(&SYSTEM, b"alt-boot-volume", b"old");
+        nv.apply(&mut m).unwrap();
+        let (flash, var) = (m.0, VAR_HEADER + b"alt-boot-volume\0old".len());
+        let mut seen = vec![];
+        for cut in 0..STORE_HEADER + 2 * var {
+            let mut m = Mem(flash.clone(), 0, cut);
+            let mut nv = Nvram::parse(&m.0).unwrap();
+            nv.set(&SYSTEM, b"alt-boot-volume", b"new");
+            assert!(nv.apply(&mut m).is_err());
+            let nv = Nvram::parse(&m.0).unwrap_or_else(|| panic!("cut after {cut} bytes: the bank does not read"));
+            let value = nv.get(&SYSTEM, b"alt-boot-volume").map(<[u8]>::to_vec);
+            assert!(value.as_deref() == Some(b"old") || value.as_deref() == Some(b"new"), "cut after {cut} bytes");
+            seen.push(value);
+        }
+        seen.dedup();
+        assert_eq!(seen, [Some(b"old".to_vec()), Some(b"new".to_vec())]);
     }
 
     /// A size past the bank is the bank's; after the last generation nothing is written.
