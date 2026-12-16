@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 /// What an entry of bootc's boots, and the container image an origin file names. psboot-formats keeps them for
 /// psboot-ps5's payload, which has no psboot-core; other users name them from here.
 pub use psboot_formats::{bls::Deployment, origin};
+pub mod count;
 pub mod next;
 
 pub struct Bootc;
