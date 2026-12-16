@@ -21,7 +21,6 @@ use psboot_images::settings::{self, Backend, FILESYSTEMS, Filesystem};
 use psboot_images::store::{self as layout, DIR};
 use std::io::{BufRead, BufReader, Read};
 use std::process::Child;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
