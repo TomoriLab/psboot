@@ -367,7 +367,7 @@ fn remove(o: &Opts) -> Result {
     }
     let _ = fs::remove_dir(own.parent().unwrap());
     if efivar::there() {
-        for n in bootvar::remove(&format!("\\{}", OWN.replace('/', "\\")))? {
+        for n in bootvar::remove(&esp, &format!("\\{}", OWN.replace('/', "\\")))? {
             println!("Boot{n:04X}: removed");
         }
     }

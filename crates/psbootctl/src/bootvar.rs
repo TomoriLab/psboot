@@ -35,20 +35,23 @@ pub fn option(label: &str, path: &[u8]) -> Vec<u8> {
     v
 }
 
-/// An option's description and the file its device path ends in.
-pub fn parse(v: &[u8]) -> Option<(String, Option<String>)> {
+/// An option's description, the file its device path ends in, and the GUID of the GPT partition it names.
+pub fn parse(v: &[u8]) -> Option<(String, Option<String>, Option<[u8; 16]>)> {
     let len = u16::from_le_bytes([*v.get(4)?, *v.get(5)?]) as usize;
     let (label, rest) = text(v.get(6..)?)?;
     let mut p = rest.get(..len)?;
-    let mut file = None;
+    let (mut file, mut part) = (None, None);
     while p.len() >= 4 {
         let n = (u16::from_le_bytes([p[2], p[3]]) as usize).max(4);
         if p[..2] == [4, 4] {
             file = text(p.get(4..n)?).map(|t| t.0);
         }
+        if p[..2] == [4, 1] && n == 42 && p.get(41) == Some(&2) {
+            part = p.get(24..40)?.try_into().ok();
+        }
         p = p.get(n..)?;
     }
-    Some((label, file))
+    Some((label, file, part))
 }
 
 /// A device path to `file` on the GPT partition `part` (from 1), `start` and `size` in its disk's blocks.
@@ -87,6 +90,14 @@ fn esp_path(esp: &Path, file: &str) -> Result<Vec<u8>, String> {
 
 /// The load options there are: number, description, file.
 pub fn list() -> Vec<(u16, String, Option<String>)> {
+    options().into_iter().map(|(n, label, file, _)| (n, label, file)).collect()
+}
+
+/// A load option: number, description, file, GPT partition.
+type Opt = (u16, String, Option<String>, Option<[u8; 16]>);
+
+/// [`list`], with the GPT partition of each.
+fn options() -> Vec<Opt> {
     let Ok(d) = fs::read_dir(efivar::path("")) else { return vec![] };
     let mut l: Vec<_> = d
         .flatten()
@@ -94,8 +105,8 @@ pub fn list() -> Vec<(u16, String, Option<String>)> {
             let name = e.file_name().into_string().ok()?;
             let n = name.strip_prefix("Boot")?.strip_suffix(&format!("-{GLOBAL}"))?;
             let n = u16::from_str_radix(n, 16).ok().filter(|_| n.len() == 4)?;
-            let (label, file) = parse(fs::read(e.path()).ok()?.get(4..)?)?;
-            Some((n, label, file))
+            let (label, file, part) = parse(fs::read(e.path()).ok()?.get(4..)?)?;
+            Some((n, label, file, part))
         })
         .collect();
     l.sort();
@@ -115,21 +126,28 @@ fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// The options of `all` for `file` on the partition the device path `at` names, not another disk's copy.
+fn for_file(all: &[Opt], file: &str, at: &[u8]) -> Vec<u16> {
+    let part = parse(&option("", at)).and_then(|o| o.2);
+    let here = |o: &&Opt| o.2.as_deref().is_some_and(|f| same(f, file)) && o.3.is_some() && o.3 == part;
+    all.iter().filter(here).map(|o| o.0).collect()
+}
+
 /// A load option for `file` (`\EFI\...`) on the ESP, first in BootOrder: the one there is, else a new one.
 pub fn add(esp: &Path, file: &str, label: &str) -> Result<u16, String> {
-    let all = list();
-    let mine = all.iter().find(|(_, _, f)| f.as_deref().is_some_and(|f| same(f, file))).map(|o| o.0);
+    let all = options();
+    let at = esp_path(esp, file)?;
+    let mine = for_file(&all, file, &at).first().copied();
     let n = mine.or_else(|| (0..=u16::MAX).find(|n| !all.iter().any(|o| o.0 == *n))).ok_or("no free Boot####")?;
-    set(&format!("Boot{n:04X}"), &option(label, &esp_path(esp, file)?))?;
+    set(&format!("Boot{n:04X}"), &option(label, &at))?;
     let o: Vec<u16> = [n].into_iter().chain(order().into_iter().filter(|&x| x != n)).collect();
     set_order(&o)?;
     Ok(n)
 }
 
-/// Removes the load options for `file`; returns their numbers.
-pub fn remove(file: &str) -> Result<Vec<u16>, String> {
-    let gone: Vec<u16> =
-        list().into_iter().filter(|(_, _, f)| f.as_deref().is_some_and(|f| same(f, file))).map(|o| o.0).collect();
+/// Removes the load options for `file` on the ESP; returns their numbers.
+pub fn remove(esp: &Path, file: &str) -> Result<Vec<u16>, String> {
+    let gone = for_file(&options(), file, &esp_path(esp, file)?);
     for n in &gone {
         efivar::unset(&var(&format!("Boot{n:04X}"))).map_err(|e| format!("Boot{n:04X}: {e}"))?;
     }
@@ -153,8 +171,21 @@ mod tests {
         );
         assert_eq!((&p[8..16], &p[16..24]), (&2048u64.to_le_bytes()[..], &1048576u64.to_le_bytes()[..]));
         let o = option("psboot", &p);
-        assert_eq!(parse(&o), Some(("psboot".into(), Some("\\EFI\\psboot\\psboot.efi".into()))));
+        assert_eq!(parse(&o), Some(("psboot".into(), Some("\\EFI\\psboot\\psboot.efi".into()), Some(guid))));
         assert_eq!(&o[..6], [1, 0, 0, 0, p.len() as u8, 0]);
         assert!(parse(&o[..20]).is_none());
+    }
+
+    #[test]
+    fn only_this_disks_option_is_psbootctls() {
+        let file = "\\EFI\\psboot\\psboot.efi";
+        let at = |g: u8| path(1, 2048, 2048, [g; 16], file);
+        let opt = |n: u16, g: u8| {
+            let (label, file, part) = parse(&option("psboot", &at(g))).unwrap();
+            (n, label, file, part)
+        };
+        let all = [opt(1, 1), opt(2, 2), (3, "psboot".into(), Some(file.to_ascii_lowercase()), None)];
+        assert_eq!(for_file(&all, file, &at(2)), [2]);
+        assert!(for_file(&all, file, &at(3)).is_empty());
     }
 }
