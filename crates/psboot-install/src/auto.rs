@@ -48,7 +48,7 @@ pub fn offline(msg: &str) -> ! {
 }
 
 pub fn run(root: &str) -> Res {
-    if let Ok(f) = File::create(LOG) {
+    if let Ok(f) = crate::net::fresh(LOG, 0o644) {
         let _ = crate::LOG_FILE.set(f);
     }
     for f in [CANCEL, STEP, FROM] {
