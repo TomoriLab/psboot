@@ -11,12 +11,17 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use ureq::http::Response;
 
+/// How long a connection may bring nothing: ureq waits for ever otherwise, and so would the progress screen. A
+/// blob's download is resumed where it stopped ([`BlobReader`]); anything else fails.
+pub(crate) const STALL: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
 pub(crate) fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
         let mut c = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_response(Some(Duration::from_secs(30)));
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_per_read(Some(STALL));
         if let Some(pem) = test_ca() {
             let certs = ureq::tls::parse_pem(&pem)
                 .filter_map(|i| match i {

@@ -20,5 +20,6 @@ psboot-images.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
 ruzstd = "0.9.1"
 serde_json.workspace = true
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+# 3.5: timeout_per_read.
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 webpki-roots = { version = "1", default-features = false }
