@@ -742,6 +742,7 @@ version = "0.1.0"
 dependencies = [
  "psboot-core",
  "psboot-formats",
+ "psboot-json",
 ]
 
 [[package]]

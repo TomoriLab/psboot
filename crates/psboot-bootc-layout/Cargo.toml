@@ -10,3 +10,4 @@ publish.workspace = true
 [dependencies]
 psboot-core.workspace = true
 psboot-formats.workspace = true
+psboot-json.workspace = true
