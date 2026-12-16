@@ -29,13 +29,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: v
         run: |
-          v="$(curl -fsSL https://www.kernel.org/releases.json | jq -r --arg cur "$(cat kernel/version)" '
+          # Fetched on its own line: a failed download fails the job, with no empty version made of it.
+          releases="$(curl -fsSL https://www.kernel.org/releases.json)"
+          v="$(jq -r --arg cur "$(cat kernel/version)" '
             def v: split(".") | map(tonumber) | .[2] //= 0;
             ($cur | v) as $c
             | [.releases[] | select(.moniker == "stable" or .moniker == "longterm")] as $r
             | ([$r[] | select((.version | v[:2]) == $c[:2] and (.iseol | not))] | length > 0) as $live
             | [$r[] | .version | select((v[:2]) == $c[:2] or ((v[:2]) > $c[:2] and (v[2] >= 3 or ($live | not))))]
-            | max_by(v) // $cur')"
+            | max_by(v) // $cur' <<<"$releases")"
+          [[ $v =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::not a kernel version: $v"; exit 1; }
           echo "kernel/version $(cat kernel/version) -> $v"
           echo "v=$v" >> "$GITHUB_OUTPUT"
 
@@ -85,8 +88,11 @@ jobs:
       - run: |
           echo "$V" > kernel/version
           if git diff --quiet; then echo "kernel/ is current"; exit 0; fi
-          if git fetch -q origin kernel-bump 2>/dev/null && git diff --quiet FETCH_HEAD -- kernel; then
-            echo "kernel-bump already has this"; exit 0
+          if git fetch -q origin kernel-bump 2>/dev/null; then
+            if git diff --quiet FETCH_HEAD -- kernel; then echo "kernel-bump already has this"; exit 0; fi
+            # The push below replaces the branch: not when someone else has committed to it.
+            others="$(gh api "repos/$GITHUB_REPOSITORY/compare/main...kernel-bump" --jq '[.commits[].commit.author.email | select(. != "41898282+github-actions[bot]@users.noreply.github.com")] | length')"
+            if [ "$others" != 0 ]; then echo "::error::kernel-bump has commits that are not this job's: not replacing them"; exit 1; fi
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
