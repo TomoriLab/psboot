@@ -6,7 +6,10 @@
 # Usage: web/alpine-arm64.sh <out>
 set -euo pipefail
 OUT="$(realpath "$1")"
-podman run --rm --arch arm64 -v "$OUT:/out" docker.io/library/alpine:3.24 sh -euc '
+# alpine:3.24, by the digest of its index (all its architectures). For another release, the digest is
+# skopeo inspect --format "{{.Digest}}" docker://docker.io/library/alpine:<tag>
+ALPINE=docker.io/library/alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+podman run --rm --arch arm64 -v "$OUT:/out" "$ALPINE" sh -euc '
 R=/root/fs
 apk add -q e2fsprogs
 apk add -q --root $R --initdb --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories alpine-base linux-virt
