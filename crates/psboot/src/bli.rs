@@ -379,6 +379,15 @@ fn with(o: &mut Opts, a: &Asked, c: &Conf) {
     o.menu = Some(own.unwrap_or(theirs)).map(|t| if t == DISABLED { 0 } else { t });
 }
 
+/// The entries asked for by name, as [`apply`] takes them, and LoaderEntrySysFail.
+#[cfg(feature = "net")]
+pub(crate) fn names() -> Vec<String> {
+    let (a, c) = (asked(), conf_read());
+    let saved = |n: &Option<String>| if n.as_deref() == Some(SAVED) { a.last.clone() } else { n.clone() };
+    let named = [a.entry.clone(), a.preferred.clone(), c.preferred.clone(), saved(&a.default), saved(&c.default)];
+    named.into_iter().chain([a.sysfail.clone()]).flatten().collect()
+}
+
 /// LoaderEntrySysFail after a failure of the firmware: before anything else asked for.
 pub fn sysfail() -> Option<Want> {
     asked().sysfail.clone().map(|name| Want { name, good: false, once: false })

@@ -1,5 +1,6 @@
-//! Network boot: a wired link up by DHCP, then BLS entries listed at psboot.url= (or a DHCP boot file that is a
-//! URL), else PXELINUX's configuration by TFTP, its Linux entries made BLS entries.
+//! Network boot, when asked for ([`asked_for`], or the Network menu opened): a wired link up by DHCP, then BLS
+//! entries listed at psboot.url= (or a DHCP boot file that is a URL), else PXELINUX's configuration by TFTP, its
+//! Linux entries made BLS entries.
 use crate::{Opts, Picked, Place, Plugin, Root, Submenu, has_modules, load_modules, log, scratch, title, ui};
 use psboot_bootcfg::syslinux;
 use psboot_core::cpio;
@@ -26,7 +27,7 @@ const MENU: Place = Place::Menu(MENU_ID);
 /// The URLs the Network menu takes.
 const SCHEMES: [&str; 3] = [HTTPS, HTTP, TFTP];
 /// How long a link and an address, then the roots, are waited for when the network is asked for; and the roots
-/// when it is not but a cable is in.
+/// when Wi-Fi started it and a cable is in.
 const ASKED: Duration = Duration::from_secs(30);
 const CABLE: Duration = Duration::from_secs(3);
 /// A list of entries.
@@ -41,8 +42,10 @@ type Fetched = Result<(String, String, Pins), String>;
 
 struct State {
     url: Option<String>,
-    /// psboot.url= or psboot.root=net names it, or a Wi-Fi network was picked: the roots wait for it.
+    /// [`asked_for`], or a Wi-Fi network was picked: the roots wait for it.
     asked: bool,
+    /// It was started once, which opening the Network menu does only then.
+    tried: bool,
     /// The entries, once fetched.
     done: Option<Receiver<Fetched>>,
     started: bool,
@@ -65,8 +68,16 @@ struct Source {
 
 pub struct Network(Mutex<State>);
 
-const NET_STATE: State =
-    State { url: None, asked: false, done: None, started: false, base: None, pins: BTreeMap::new(), typed: None };
+const NET_STATE: State = State {
+    url: None,
+    asked: false,
+    tried: false,
+    done: None,
+    started: false,
+    base: None,
+    pins: BTreeMap::new(),
+    typed: None,
+};
 
 pub static NET: Network = Network(Mutex::new(NET_STATE));
 
@@ -175,7 +186,7 @@ fn start(s: &mut State) {
     }
     let (tx, rx) = channel();
     let url = s.url.clone();
-    (s.started, s.done) = (true, Some(rx));
+    (s.started, s.tried, s.done) = (true, true, Some(rx));
     thread::spawn(move || {
         load_modules("net");
         let _ = tx.send(entries(url));
@@ -456,6 +467,17 @@ fn entry_doubt(source: Option<(String, bool)>, url: Option<&str>, uki: bool, loc
     }
 }
 
+/// Whether the network is asked for: psboot.url= (`url`), psboot.root=net, psboot itself started from the network
+/// (`fetched`), or an entry to boot (`wanted`) that is one psboot names from PXELINUX's configuration.
+fn asked_for(url: bool, root: Option<&str>, fetched: bool, wanted: &[String]) -> bool {
+    url || root == Some("net") || fetched || wanted.iter().any(|w| w.starts_with("pxe-"))
+}
+
+/// psboot was started from the network, as its stub says.
+fn started_from_network() -> bool {
+    ["StubDeviceURL", "LoaderDeviceURL"].iter().any(|v| psboot_core::efivar::text(v).is_some())
+}
+
 /// A host boots the entry itself (psboot.handoff=, a browser's page): the network is its own.
 fn host_boots() -> bool {
     #[cfg(feature = "handoff")]
@@ -475,11 +497,18 @@ impl Plugin for Network {
 
     fn early(&self, o: &Opts) {
         let url = crate::signed_option("url");
-        let asked = url.is_some() || o.root.as_deref() == Some("net");
+        let wanted: Vec<String> = o.entry.iter().cloned().collect();
+        let asked = asked_for(url.is_some(), o.root.as_deref(), started_from_network(), &wanted);
         let mut s = self.0.lock().unwrap();
         (s.url, s.asked) = (url, asked);
-        if asked || has_modules("net") {
+        if asked {
             start(&mut s);
+        } else if has_modules("net") {
+            // The drivers and the links only, for the icon to show a cable.
+            thread::spawn(|| {
+                load_modules("net");
+                net::cables(Duration::from_secs(10));
+            });
         }
     }
 
@@ -488,19 +517,21 @@ impl Plugin for Network {
         (o.root.as_deref() == Some("net")).then(|| DIR.into())
     }
 
-    /// The menu waits for them only when the network is asked for, and a moment when a cable is in.
+    /// The menu waits for them only when the network is asked for (the entries to boot are known now), and a
+    /// moment when Wi-Fi started it and a cable is in.
     fn roots(&self) -> Vec<Root> {
-        let asked = {
+        let (asked, started) = {
             let mut s = self.0.lock().unwrap();
+            s.asked |= asked_for(false, None, false, &crate::bli::names());
             // A plugin on a disk may have brought the drivers.
-            if has_modules("net") {
+            if s.asked && (!s.tried || has_modules("net")) {
                 start(&mut s);
             }
-            s.asked
+            (s.asked, s.started)
         };
         let wait = match asked {
             true => ASKED,
-            false if net::wired().is_some() => CABLE,
+            false if started && net::wired().is_some() => CABLE,
             false => Duration::ZERO,
         };
         self.fetched(wait)
@@ -511,15 +542,18 @@ impl Plugin for Network {
         self.fetched(Duration::ZERO)
     }
 
-    /// The Network menu, last in Advanced: with an address, or entries from before there was one.
+    /// The Network menu, last in Advanced: with an address, or entries from before there was one; else where there
+    /// are drivers for it, which opening it starts.
     fn submenu(&self) -> Option<Submenu> {
-        let from = {
+        let (from, started) = {
             let s = self.0.lock().unwrap();
-            s.base.clone().or(s.typed.clone().map(|t| t.0))
+            (s.base.clone().or(s.typed.clone().map(|t| t.0)), s.started)
         };
         let root = match (net::lease(), from) {
             (Some((_, l)), _) => l.ip.to_string(),
             (None, Some(from)) => origin(&from).into(),
+            (None, None) if started => "Asking for an address".into(),
+            (None, None) if has_modules("net") || net::wired().is_some() => "Not connected".into(),
             (None, None) => return None,
         };
         let look = Look::system("network", "Network", ui::accent::NETWORK);
@@ -556,6 +590,13 @@ impl Plugin for Network {
     /// also when it was started without drivers of its own (built in, as in a browser).
     fn items(&self, place: Place) -> Vec<ui::Item> {
         if place == MENU {
+            // The menu is open: the network is asked for.
+            let mut s = self.0.lock().unwrap();
+            if !s.tried {
+                s.asked = true;
+                start(&mut s);
+            }
+            drop(s);
             let look = Look::system("network", "Other", ui::accent::NETWORK);
             return vec![ui::Item {
                 title: "Other…".into(),
@@ -576,8 +617,10 @@ impl Plugin for Network {
             return vec![];
         }
         let ip = net::lease().filter(|(i, _)| Some(i) == wired.as_ref()).map(|(_, l)| l.ip.to_string());
+        let started = self.0.lock().unwrap().started;
         let root = match (&wired, ip) {
             (Some(_), Some(ip)) => ip,
+            (Some(i), None) if !started => format!("{i}: cable in"),
             (Some(i), None) => format!("{i}: no address yet"),
             (None, _) => "No cable".into(),
         };
@@ -596,7 +639,17 @@ impl Plugin for Network {
         if place == MENU {
             return self.other();
         }
-        let s = net::status();
+        // Picked with a cable in, it is asked for.
+        let begun = {
+            let mut s = self.0.lock().unwrap();
+            let begin = !s.started && net::wired().is_some();
+            if begin {
+                s.asked = true;
+                start(&mut s);
+            }
+            begin
+        };
+        let s = if begun { "Asking for an address".into() } else { net::status() };
         ui::tell(title(), "Wired network", if s.is_empty() { "No cable" } else { &s });
         Picked::Nothing
     }
@@ -605,6 +658,16 @@ impl Plugin for Network {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asked_for_only_when_asked() {
+        let none: [String; 0] = [];
+        assert!(!asked_for(false, None, false, &none));
+        assert!(!asked_for(false, Some("LABEL=root"), false, &["fedora*".into()]));
+        assert!(asked_for(true, None, false, &none) && asked_for(false, Some("net"), false, &none));
+        assert!(asked_for(false, None, true, &none));
+        assert!(asked_for(false, None, false, &["fedora".into(), "pxe-linux".into()]));
+    }
 
     #[test]
     fn files_stay_below() {

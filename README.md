@@ -159,7 +159,9 @@ code (`crates/psboot-plugin`); under Secure Boot firmware, keymaps, programs and
 - `pad`: game pads' drivers and button profiles (`pads/<name>` in its directory adds one); a pad no profile fits goes
   by place with an Xbox pad's names, and a pad's left stick works as its d-pad
 - `keymap`: keyboard layouts for `psboot.keymap=`
-- `net`: network boot from `psboot.url=`, the DHCP boot file, or PXE
+- `net`: network boot from `psboot.url=`, the DHCP boot file, or PXE; the network comes up only when asked for:
+  `psboot.url=`, `psboot.root=net`, psboot itself started from the network, a PXE entry (`pxe-…`) to boot, Wi-Fi
+  networks handed to psboot, or the Network menu or the wired icon opened (before that the icon shows only the cable)
 - `wifi`: the same over Wi-Fi
 - `https`: `https://` URLs, checked against Mozilla's roots and `/etc/psboot/certs/*.pem`
 - `files`: a file browser that boots a kernel, UKI, BLS entry file or ISO image
