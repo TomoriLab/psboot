@@ -575,8 +575,7 @@ impl Jobs {
 pub(crate) struct Job(u64);
 
 /// A [`Job`] from now on: `stop` asks its work to end at its next safe point, and does not wait for that.
-// Until the installer takes one for its child.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "install"), allow(dead_code))]
 pub(crate) fn job(stop: impl Fn() + Send + Sync + 'static) -> Job {
     Job(JOBS.lock().unwrap_or_else(|e| e.into_inner()).add(Arc::new(stop)))
 }

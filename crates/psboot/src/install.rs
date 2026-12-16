@@ -1011,36 +1011,6 @@ fn failed(doing: Doing, last: &[String]) -> String {
     format!("{}\n\nThe whole log: {whole}", last.join("\n"))
 }
 
-/// How many of the installer's children run now.
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
-
-/// Has the installer's running child stop at its next safe point ([`Installer::cancel`]) and waits until it ended,
-/// `wait` at most: before the machine is shut down or restarted under it. Whether none runs any more, which is so at
-/// once when none ran. A child that is still running after `wait` is left to run.
-#[allow(dead_code)]
-pub(crate) fn stop_and_wait(wait: Duration) -> bool {
-    stop_with(wait, &|| {
-        if let Some(i) = installer() {
-            i.cancel()
-        }
-    })
-}
-
-fn stop_with(wait: Duration, cancel: &dyn Fn()) -> bool {
-    if RUNNING.load(Ordering::SeqCst) == 0 {
-        return true;
-    }
-    cancel();
-    let end = Instant::now() + wait;
-    while RUNNING.load(Ordering::SeqCst) > 0 {
-        if Instant::now() >= end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    true
-}
-
 /// The child's output into `log`, a line at a time, and once it ends whether it succeeded.
 fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Option<bool>>> {
     let ok = Arc::new(Mutex::new(None));
@@ -1068,10 +1038,14 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
         })
         .collect();
     let done = ok.clone();
-    RUNNING.fetch_add(1, Ordering::SeqCst);
+    // The power button asks the child to stop and waits for it.
+    let job = crate::job(|| {
+        if let Some(i) = installer() {
+            i.cancel()
+        }
+    });
     std::thread::spawn(move || {
         let status = child.wait();
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
         // A process the child left behind may keep the pipes open.
         let end = Instant::now() + READERS;
         while threads.iter().any(|t| !t.is_finished()) && Instant::now() < end {
@@ -1084,6 +1058,7 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
         }
         *done.lock().unwrap() = Some(status.is_ok_and(|s| s.success()));
         *log.ended.lock().unwrap() = true;
+        drop(job);
     });
     ok
 }
@@ -1187,7 +1162,7 @@ impl Screens for Ui {
 
     fn confirm(&mut self, label: &str, note: &str) -> bool {
         self.0 = None;
-        ui::confirm(title(), label, note)
+        ui::confirm_to(title(), label, note, "stop")
     }
 }
 

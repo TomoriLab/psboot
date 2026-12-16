@@ -121,7 +121,13 @@ fn submenu(place: Place) -> Pick {
         return Pick::Again;
     }
     let shown: Vec<ui::Item> = found.iter().map(|f| f.item.clone()).collect();
-    match ui::choose(ui::Menu { title: title(), entries: &shown, back: true, ..Default::default() }) {
+    match ui::choose(ui::Menu {
+        title: title(),
+        entries: &shown,
+        back: true,
+        shell: console().is_some(),
+        ..Default::default()
+    }) {
         ui::Choice::Boot(i) => found.get(i).map_or(Pick::Again, |f| Pick::Item(f.plugin, place, f.n)),
         ui::Choice::Shell => shell(),
         _ => Pick::Again,
@@ -139,7 +145,13 @@ fn advanced(roots: &[Root]) -> Pick {
     let (found, own) = (items(Place::Advanced), submenus());
     let mut shown: Vec<ui::Item> = found.iter().map(|f| f.item.clone()).collect();
     shown.extend(own.iter().map(|(_, m)| m.item.clone()));
-    match ui::choose(ui::Menu { title: title(), entries: &shown, back: true, ..Default::default() }) {
+    match ui::choose(ui::Menu {
+        title: title(),
+        entries: &shown,
+        back: true,
+        shell: console().is_some(),
+        ..Default::default()
+    }) {
         ui::Choice::Boot(i) => match (found.get(i), own.get(i.saturating_sub(found.len()))) {
             (Some(f), _) => Pick::Item(f.plugin, Place::Advanced, f.n),
             (None, Some((p, m))) => opened(*p, m, roots, None),
@@ -280,6 +292,7 @@ fn opened(p: &dyn Plugin, m: &Submenu, roots: &[Root], secs: Option<u64>) -> Pic
         secs: secs.filter(|_| !at.is_empty()),
         notes: &notes,
         back: true,
+        shell: console().is_some(),
         news: &news,
         hot: &hot,
         ..Default::default()
@@ -687,7 +700,11 @@ fn ended(h: ui::Hot, r: Resume, at: &[At]) -> Pick {
             let entries: Vec<(&str, &str)> = at.iter().map(|a| (a.name.as_str(), a.title.as_str())).collect();
             ui::read(title(), "Status", &keys::status(&entries));
         }
-        (ui::Hot::Firmware, Some(f)) if !ui::confirm(title(), "Restart into the firmware's setup?", "") => drop(f),
+        (ui::Hot::Firmware, Some(f))
+            if !ui::confirm_to(title(), "Restart into the firmware's setup?", "", "restart") =>
+        {
+            drop(f)
+        }
         (_, Some(f)) => return Pick::Item(f.plugin, Place::Power, f.n),
         (_, None) => {}
     }

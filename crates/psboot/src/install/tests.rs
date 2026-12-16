@@ -1229,28 +1229,6 @@ fn ends_when_the_child_does() {
     k.saw(&["watch Saving: x: \u{fffd} said / x: done"]);
 }
 
-/// Before a shutdown: a running child is asked to stop and waited for; one that does not end in time is said so.
-#[test]
-fn stopped_and_waited_for() {
-    let child = |script: &str| StandIn { script: script.into(), ..Default::default() }.child().unwrap();
-    let asked = std::sync::atomic::AtomicUsize::new(0);
-    let ask = || {
-        asked.fetch_add(1, Ordering::SeqCst);
-    };
-    let log = Arc::new(Log::default());
-    follow(child("sleep 0.3"), log.clone(), "install");
-    assert!(stop_with(Duration::from_secs(30), &ask));
-    assert!(
-        log.ended() || {
-            std::thread::sleep(READERS * 2);
-            log.ended()
-        }
-    );
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
-    follow(child("sleep 3"), Arc::new(Log::default()), "install");
-    assert!(!stop_with(Duration::from_millis(100), &ask));
-}
-
 /// psboot-install's own screens: Install says that nothing is erased, and the drives it cannot use are listed
 /// grey after the others, each with why.
 #[test]
