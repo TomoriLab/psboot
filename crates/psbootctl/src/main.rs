@@ -26,8 +26,9 @@ fn usage() -> &'static str {
                                          EFI/BOOT/BOOT<ARCH>.EFI without EFI variables, under U-Boot, or with
                                          --removable (over another boot loader than systemd-boot: --force)
        psbootctl update [<psboot.efi>]   psboot where it is on the ESP when <psboot.efi> is newer (as bootctl
-                                         update: never older), with psboot/uboot-shim from beside it, and
-                                         psbootctl; --graceful: no error without an ESP or psboot on it
+                                         update: never older), with psboot/uboot-shim and the plugins that are
+                                         on the ESP from beside it, and psbootctl; --graceful: no error without
+                                         an ESP or psboot on it
        psbootctl remove                  EFI/psboot and its boot entries; psboot/ and EFI/BOOT stay
        psbootctl config [set <word>... | unset <key>...]
                                          psboot/config on the ESP: kernel command line words, psboot.* options
@@ -242,7 +243,7 @@ fn update(o: &Opts, given: Option<&str>) -> Result {
         return Err(format!("psboot is not on {}: psbootctl install", esp.display()));
     }
     let new = version(&data);
-    let mut older = false;
+    let (mut older, mut wrote) = (false, false);
     for p in there {
         let have = read(&p)?;
         let had = version(&have);
@@ -250,11 +251,15 @@ fn update(o: &Opts, given: Option<&str>) -> Result {
             println!("{}: the same", p.display());
         } else if newer(&new, &had) {
             put(&p, &data)?;
+            wrote = true;
             println!("{}: psboot {new} from {} (was {had})", p.display(), src.display());
         } else {
             older = true;
             println!("{}: {had} there, not older than {new}: left", p.display());
         }
+    }
+    if !older {
+        refresh_plugins(&esp, &src, wrote)?;
     }
     let shim = src.with_file_name("uboot-shim");
     let to = esp.join(SHIM);
@@ -266,6 +271,36 @@ fn update(o: &Opts, given: Option<&str>) -> Result {
         }
     }
     refresh_self(&data);
+    Ok(())
+}
+
+/// The plugins on the ESP, where psboot reads them: psboot's directory and the ones in it.
+fn plugins(esp: &Path) -> Vec<PathBuf> {
+    let list = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let top = list(&esp.join("psboot"));
+    let mut v: Vec<PathBuf> = top.iter().filter(|p| p.is_dir()).flat_map(|d| list(d)).chain(top.clone()).collect();
+    v.retain(|p| p.extension().is_some_and(|x| x == "psb") && p.is_file());
+    v.sort();
+    v
+}
+
+/// Each plugin on the ESP made the one of its name beside `src`, which the psboot there loads: none is added. One
+/// without a file there is left, and named when `said`.
+fn refresh_plugins(esp: &Path, src: &Path, said: bool) -> Result {
+    for to in plugins(esp) {
+        let from = src.with_file_name(to.file_name().unwrap());
+        if !from.is_file() {
+            if said {
+                println!("{}: no {} to update it from: left", to.display(), from.display());
+            }
+            continue;
+        }
+        let b = read(&from)?;
+        if read(&to)? != b {
+            put(&to, &b)?;
+            println!("{}: from {}", to.display(), from.display());
+        }
+    }
     Ok(())
 }
 
@@ -476,5 +511,23 @@ mod tests {
         assert!(newer("0.10.0", "0.9.3"));
         assert!(newer("0.1.0", ""));
         assert!(!newer("", "0.1.0"));
+    }
+
+    #[test]
+    fn plugins_on_the_esp_are_refreshed_and_none_is_added() {
+        let d = std::env::temp_dir().join(format!("psbootctl-plugins-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (esp, src) = (d.join("esp"), d.join("lib/psboot.efi"));
+        for (f, b) in [("esp/psboot/plugins/a.psb", "old"), ("esp/psboot/b.psb", "old"), ("esp/psboot/c.psb", "mine")] {
+            put(&d.join(f), b.as_bytes()).unwrap();
+        }
+        for f in ["lib/a.psb", "lib/b.psb", "lib/new.psb"] {
+            put(&d.join(f), b"new").unwrap();
+        }
+        refresh_plugins(&esp, &src, true).unwrap();
+        let text = |f: &str| fs::read_to_string(esp.join(f)).unwrap();
+        assert_eq!([text("psboot/plugins/a.psb"), text("psboot/b.psb"), text("psboot/c.psb")], ["new", "new", "mine"]);
+        assert_eq!(plugins(&esp).len(), 3);
+        fs::remove_dir_all(&d).unwrap();
     }
 }
