@@ -112,7 +112,7 @@ pub fn owned(top: &Path, uuid: &str) -> Owned {
     let kernels = format!("{KERNELS}/");
     let mut files: Vec<String> = vec![];
     for p in mine.iter().flat_map(|(_, e)| e.iter().flat_map(bls::entry_files)).filter_map(|p| named(&p)) {
-        let under = p.len() > kernels.len() && same(&p[..kernels.len()], &kernels);
+        let under = p.len() > kernels.len() && p.get(..kernels.len()).is_some_and(|start| same(start, &kernels));
         if under && !theirs.iter().any(|t| same(t, &p)) && !files.iter().any(|f| same(f, &p)) {
             files.push(p);
         }
@@ -320,6 +320,21 @@ mod tests {
                 "loader/entries/",
                 "loader/entries/junk.conf"
             ]
+        );
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// A path whose tenth byte is inside a character is not under EFI/Linux/: only the entry goes.
+    #[test]
+    fn a_name_that_is_not_ascii() {
+        let t = std::env::temp_dir().join(format!("psboot-install-esp-utf8-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let entry = format!("linux /EFI/Linuxé/vmlinuz\ninitrd /EFI/Linux/ü/initrd\noptions root=UUID={A}\n");
+        tree(&t, &[("loader/entries/a.conf", &entry), ("EFI/Linuxé/vmlinuz", "k"), ("EFI/Linux/ü/initrd", "i")]);
+        let o = owned(&t, A);
+        assert_eq!(
+            (o.entries, o.files),
+            (vec!["loader/entries/a.conf".to_string()], vec!["EFI/Linux/ü/initrd".into()])
         );
         fs::remove_dir_all(&t).unwrap();
     }
