@@ -464,8 +464,8 @@ static SETUP: OnceLock<(&'static str, Vec<&'static dyn Plugin>)> = OnceLock::new
 
 /// psboot's own `psboot.<key>` options and the menu's.
 #[cfg_attr(not(feature = "commands"), allow(dead_code))]
-pub(crate) const OWN: [&str; 10] =
-    ["root", "entry", "menu", "wait", "shell", "count", "theme", "ui", "rotate", "keymap"];
+pub(crate) const OWN: [&str; 11] =
+    ["root", "entry", "menu", "wait", "shell", "count", "theme", "ui", "rotate", "keymap", "kexec_device_timeout"];
 
 /// The ones psboot/config comes too late for: only the kernel's command line sets them.
 #[cfg_attr(not(feature = "commands"), allow(dead_code))]
@@ -682,8 +682,8 @@ const MENU_AFTER: Duration = Duration::from_secs(3);
 /// No device came or went and no driver loaded for this long: a root that is not there yet is no disk's that is
 /// being found, and one without entries will do ([`Search::settle`]).
 const SETTLED: Duration = Duration::from_secs(1);
-/// How long a kexec waits at most for the devices to have [`SETTLED`].
-const KEXEC_SETTLE: Duration = Duration::from_secs(3);
+/// How long a kexec waits at most for the devices to have [`SETTLED`] when `psboot.kexec_device_timeout=` does not say.
+const KEXEC_DEVICE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Where [`find_root`] is in its wait: a look when it is time, by the loop that waits for the root or by the
 /// menu each second.
@@ -1089,12 +1089,12 @@ pub fn run(title: &'static str, plugins: Vec<&'static dyn Plugin>) -> ! {
 }
 
 /// The hidden menu was not asked for as psboot started: a key held when the entry is about to start still shows it
-/// ([`late_key`]).
+/// ([`late_key_menu`]).
 static LATE: AtomicBool = AtomicBool::new(false);
 
 /// A keyboard that came after [`held`] looked (USB ones after a warm reboot, a Mac's seconds late) and a key held on
 /// it: psboot again, with the boot menu.
-fn late_key() {
+fn late_key_menu() {
     if !LATE.load(Ordering::Relaxed) || !ui::key_down() {
         return;
     }
@@ -1107,17 +1107,23 @@ fn late_key() {
     fail(format!("cannot start psboot again: {e}"))
 }
 
-/// Waits until the devices have [`SETTLED`], [`KEXEC_SETTLE`] at most: a kexec in the middle of a device's start
-/// (a USB-C port's and the adapter behind it, the built-in keyboard's) leaves it half set up to the next kernel,
-/// which may not bring it up then.
-fn settle() {
-    let end = Instant::now() + KEXEC_SETTLE;
-    if !modules::settled(SETTLED) {
-        log!("devices are still coming: the kexec waits for them, {} s at most", KEXEC_SETTLE.as_secs());
+/// Waits until the devices have [`SETTLED`], [`kexec_device_timeout`] at most: a kexec in the middle of a device's
+/// start (a USB-C port's and the adapter behind it, the built-in keyboard's) leaves it half set up to the next
+/// kernel, which may not bring it up then.
+fn device_wait() {
+    let most = kexec_device_timeout(psboot_core::option("kexec_device_timeout").as_deref());
+    let end = Instant::now() + most;
+    if !modules::settled(SETTLED) && !most.is_zero() {
+        log!("devices are still coming: the kexec waits for them, {} s at most", most.as_secs());
     }
     while !modules::settled(SETTLED) && Instant::now() < end {
         sleep(Duration::from_millis(50));
     }
+}
+
+/// `psboot.kexec_device_timeout=` in seconds, else [`KEXEC_DEVICE_TIMEOUT`].
+fn kexec_device_timeout(v: Option<&str>) -> Duration {
+    v.and_then(|v| v.parse().ok()).map_or(KEXEC_DEVICE_TIMEOUT, Duration::from_secs)
 }
 
 /// Boots the entry chosen, on its root on /mnt.
@@ -1259,8 +1265,8 @@ pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -
     let loaded = checked(b, loaded);
     let measured = || b.stub.loaded(&loaded, &initrd, cmdline);
     let before = || {
-        late_key();
-        settle();
+        late_key_menu();
+        device_wait();
         stop();
         if own {
             bli::exec_time();
@@ -1356,7 +1362,7 @@ pub(crate) fn switch(title: &str, initrd: &Path) -> String {
         return "psboot's kernel runs only what psboot is the first process of, or its /init's PSBOOT_SWITCH".into();
     }
     log!("booting {title} on psboot's kernel");
-    late_key();
+    late_key_menu();
     let measured = match measure::switched(initrd) {
         Ok(m) => m,
         Err(e) => return format!("{}: {e}", initrd.display()),
@@ -1477,6 +1483,14 @@ mod tests {
         let both = Some("lockdown=integrity nr_cpus=1");
         assert_eq!(stub_added("lockdown=integrity nr_cpus=1 quiet nr_cpus=1", both), 2);
         assert_eq!(stub_added("nr_cpus=1 quiet", Some("nr_cpus=1")), 1);
+    }
+
+    #[test]
+    fn the_kexec_device_timeout_as_the_option_says() {
+        assert_eq!(kexec_device_timeout(None), Duration::from_secs(3));
+        assert_eq!(kexec_device_timeout(Some("10")), Duration::from_secs(10));
+        assert_eq!(kexec_device_timeout(Some("0")), Duration::ZERO);
+        assert_eq!(kexec_device_timeout(Some("x")), Duration::from_secs(3));
     }
 
     #[test]
