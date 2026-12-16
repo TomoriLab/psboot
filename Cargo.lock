@@ -741,6 +741,7 @@ name = "psboot-bootc-layout"
 version = "0.1.0"
 dependencies = [
  "psboot-core",
+ "psboot-formats",
 ]
 
 [[package]]

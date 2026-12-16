@@ -1,13 +1,17 @@
 //! bootc's systems. ostree: an entry's tree is the deployment its ostree= links to, whose name stays after
 //! updates. composefs: composefs= or composefs.digest= names the image, which is the id; the tree is the image
 //! itself, its files' data in the repository's objects.
-use psboot_core::bls::{Deployment, Layout};
+use psboot_core::bls::Layout;
 use psboot_core::disk::{mount_ro, umount};
 use std::ffi::{CStr, OsStr};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+/// What an entry of bootc's boots, and the container image an origin file names. psboot-formats keeps them for
+/// psboot-ps5's payload, which has no psboot-core; other users name them from here.
+pub use psboot_formats::{bls::Deployment, origin};
 
 pub struct Bootc;
 
