@@ -117,6 +117,10 @@ jobs:
             tests/driver/target
           key: cargo-x86_64-${{ steps.tools.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-x86_64-${{ steps.tools.outputs.rustc }}-
+      # Cargo takes this checkout's crates as built when their builds are newer than their files: so are a cache's
+      # that main saved after this checkout, of main's code. The files' time is now, after any cache's.
+      - name: The checkout's files newer than the cache's builds
+        run: git ls-files -z | xargs -0 touch -c
       - name: psboot for PCs and boards, on its kernel
         run: |
           # psboot.efi's version, by which psbootctl update orders them: the commit's time, not the clock's.
@@ -299,6 +303,9 @@ jobs:
             winpe/target
           key: cargo-aarch64-${{ steps.tools.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-aarch64-${{ steps.tools.outputs.rustc }}-
+      # As in the build job: cargo builds this checkout's crates again, whatever the cache's builds' time.
+      - name: The checkout's files newer than the cache's builds
+        run: git ls-files -z | xargs -0 touch -c
       - name: psboot for PCs and boards, on its kernel
         run: |
           BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --abbrev=12 --format=%cdg%h)"
