@@ -32,6 +32,8 @@ const PSM_INTR: u16 = 0x13;
 static STATUS: Mutex<String> = Mutex::new(String::new());
 /// Pads that may connect, the ones with pairings: their addresses and names.
 static PEERS: Mutex<Vec<([u8; 6], String)>> = Mutex::new(vec![]);
+/// Devices connected now that are no pads, by their class.
+static OTHERS: Mutex<Vec<[u8; 6]>> = Mutex::new(vec![]);
 /// Pads connected now.
 static PADS: Mutex<Vec<[u8; 6]>> = Mutex::new(vec![]);
 
@@ -260,7 +262,26 @@ fn connected(peer: [u8; 6]) {
     set(format!("{} connected", show(peer)));
 }
 
-/// What the adapter says about a pad, for the menu.
+/// The class of device in a connected event's EIR data, when it has one.
+fn class(mut eir: &[u8]) -> Option<u32> {
+    // Each part: how long the rest of it is, its type, its data.
+    while let [len, kind, rest @ ..] = eir {
+        let data = rest.get(..usize::from(*len).checked_sub(1)?)?;
+        if let (0x0d, [a, b, c]) = (kind, data) {
+            return Some(u32::from_le_bytes([*a, *b, *c, 0]));
+        }
+        eir = &rest[data.len()..];
+    }
+    None
+}
+
+/// Whether a class of device is neither a pad's nor one that says nothing: its major class is not Peripheral,
+/// Miscellaneous or Uncategorized. A headphone paired with the same adapter looks for its host too.
+fn other(class: u32) -> bool {
+    !matches!(class >> 8 & 0x1f, 0 | 5 | 0x1f)
+}
+
+/// What the adapter says about a pad, for the menu. What is no pad comes and goes in the trace alone.
 fn event(m: &Mgmt, index: u16) {
     let mut r = [0u8; 512];
     let Ok(n) = recv(&m.fd, &mut r) else { return };
@@ -269,18 +290,27 @@ fn event(m: &Mgmt, index: u16) {
         return;
     }
     let p = &r[6..n];
-    let who = |at: usize| show(p[at..at + 6].try_into().unwrap());
+    let peer: [u8; 6] = p[..6].try_into().unwrap();
+    let who = show(peer);
     // LE: phones and the like nearby, with addresses that change.
     if p[6] != 0 {
         return;
     }
+    let mut others = OTHERS.lock().unwrap();
     match u(0) {
-        mgmt::DEVICE_CONNECTED => set(format!("{} connected", who(0))),
+        // After the address and its type: flags, the EIR data's length, the data.
+        mgmt::DEVICE_CONNECTED if p.get(13..).and_then(class).is_some_and(other) => {
+            note(format!("{who} is no pad"));
+            others.retain(|o| *o != peer);
+            others.push(peer);
+        }
+        mgmt::DEVICE_DISCONNECTED if others.contains(&peer) => others.retain(|o| *o != peer),
+        mgmt::CONNECT_FAILED | mgmt::AUTH_FAILED if others.contains(&peer) => {}
+        mgmt::DEVICE_CONNECTED => set(format!("{who} connected")),
         mgmt::DEVICE_DISCONNECTED => {
-            PADS.lock().unwrap().retain(|a| a[..] != p[..6]);
+            PADS.lock().unwrap().retain(|a| *a != peer);
             fail(format!(
-                "{} disconnected ({})",
-                who(0),
+                "{who} disconnected ({})",
                 match p[7] {
                     1 => "timeout",
                     2 => "by psboot",
@@ -290,8 +320,8 @@ fn event(m: &Mgmt, index: u16) {
                 }
             ))
         }
-        mgmt::CONNECT_FAILED => fail(format!("{} could not connect: {:#04x}", who(0), p[7])),
-        mgmt::AUTH_FAILED => fail(format!("{} authentication failed: {:#04x}", who(0), p[7])),
+        mgmt::CONNECT_FAILED => fail(format!("{who} could not connect: {:#04x}", p[7])),
+        mgmt::AUTH_FAILED => fail(format!("{who} authentication failed: {:#04x}", p[7])),
         _ => {}
     }
 }
@@ -329,5 +359,18 @@ mod tests {
     #[test]
     fn page_scan() {
         assert_eq!(super::page_scan(), [0, 0, 2, 1, 0, 1, 0, 2, 0x12, 0, 2, 0, 2, 0x12, 0]);
+    }
+
+    #[test]
+    fn a_headphone_is_no_pad() {
+        // A name, then the class: a DualSense's, a headset's, a phone's; none, and data cut short.
+        let eir = |class: [u8; 3]| [&[5, 0x09, b'W', b'H', b'-', b'1', 4, 0x0d][..], &class].concat();
+        assert_eq!(super::class(&eir([0x08, 0x25, 0x00])), Some(0x002508));
+        assert!(!super::other(0x002508) && super::other(0x240404) && super::other(0x5a020c));
+        assert!(!super::other(0) && !super::other(0x001f00));
+        assert_eq!(super::class(&[5, 0x09, b'W', b'H', b'-', b'1']), None);
+        assert_eq!(super::class(&[4, 0x0d, 0x08]), None);
+        assert_eq!(super::class(&[0, 0x0d, 0x08, 0x25, 0x00]), None);
+        assert_eq!(super::class(&[]), None);
     }
 }
