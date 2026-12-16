@@ -16,12 +16,28 @@ pub struct Entry {
     pub bootif: bool,
 }
 
+/// An APPEND line: its words but `-`, and the initrds an `initrd=` among them names.
+fn appended(v: &str) -> (String, Option<Vec<String>>) {
+    let (mut words, mut initrd): (Vec<&str>, _) = (vec![], None);
+    for w in v.split_whitespace().filter(|&w| w != "-") {
+        match w.strip_prefix("initrd=") {
+            Some(i) => initrd = Some(i.split(',').map(Into::into).collect()),
+            None => words.push(w),
+        }
+    }
+    (words.join(" "), initrd)
+}
+
 /// The entries in order, the default one first; `include` reads a file INCLUDE names.
 pub fn entries(cfg: &str, include: &mut dyn FnMut(&str) -> Option<String>) -> Vec<Entry> {
     let mut list: Vec<Entry> = vec![];
     let mut default = String::new();
     let mut lines: Vec<String> = cfg.lines().rev().map(String::from).collect();
     let (mut text, mut included) = (false, 0);
+    // APPEND and IPAPPEND before the first LABEL are for every entry that has none of its own.
+    let (mut all, mut all_bootif) = ((String::new(), None), false);
+    // The entries with an APPEND of their own.
+    let mut own: Vec<bool> = vec![];
     while let Some(line) = lines.pop() {
         let line = line.trim();
         let (k, v) = line.split_once(char::is_whitespace).map_or((line, ""), |(k, v)| (k, v.trim()));
@@ -41,7 +57,10 @@ pub fn entries(cfg: &str, include: &mut dyn FnMut(&str) -> Option<String>) -> Ve
         let e = list.last_mut();
         match (k.as_str(), e) {
             ("include", _) => more(v.split_whitespace().next().unwrap_or_default()),
-            ("label", _) => list.push(Entry { label: v.into(), ..Default::default() }),
+            ("label", _) => {
+                list.push(Entry { label: v.into(), bootif: all_bootif, ..Default::default() });
+                own.push(false);
+            }
             ("default", _) => default = v.split_whitespace().next().unwrap_or_default().into(),
             ("menu", e) => {
                 let (w, rest) = v.split_once(char::is_whitespace).map_or((v, ""), |(w, r)| (w, r.trim()));
@@ -55,17 +74,32 @@ pub fn entries(cfg: &str, include: &mut dyn FnMut(&str) -> Option<String>) -> Ve
             ("kernel" | "linux", Some(e)) => e.kernel = v.into(),
             ("initrd", Some(e)) => e.initrd = v.split(',').map(Into::into).collect(),
             ("append", Some(e)) => {
-                let mut words: Vec<&str> = vec![];
-                for w in v.split_whitespace().filter(|&w| w != "-") {
-                    match w.strip_prefix("initrd=") {
-                        Some(i) => e.initrd = i.split(',').map(Into::into).collect(),
-                        None => words.push(w),
-                    }
+                let (words, initrd) = appended(v);
+                e.append = words;
+                if let Some(i) = initrd {
+                    e.initrd = i;
                 }
-                e.append = words.join(" ");
+                if let Some(o) = own.last_mut() {
+                    *o = true;
+                }
             }
+            ("append", None) => all = appended(v),
             ("ipappend" | "sysappend", Some(e)) => e.bootif = v.parse::<u32>().is_ok_and(|n| n & 2 != 0),
+            ("ipappend" | "sysappend", None) => all_bootif = v.parse::<u32>().is_ok_and(|n| n & 2 != 0),
             _ => {}
+        }
+    }
+    for (e, own) in list.iter_mut().zip(own) {
+        if !own {
+            e.append = all.0.clone();
+            if let (true, Some(i)) = (e.initrd.is_empty(), &all.1) {
+                e.initrd = i.clone();
+            }
+        }
+        // What follows the kernel's name on its line goes to it, before what APPEND adds.
+        if let Some((kernel, args)) = e.kernel.clone().split_once(char::is_whitespace) {
+            e.append = format!("{} {}", args.trim(), e.append).trim().into();
+            e.kernel = kernel.into();
         }
     }
     list.retain(|e| !e.kernel.is_empty() && !e.kernel.to_ascii_lowercase().ends_with(".c32"));
@@ -116,6 +150,17 @@ mod tests {
         assert_eq!(e[1].append, "ip=dhcp");
         assert!(e[1].bootif && !e[0].bootif);
         assert_eq!(entries("default b\nlabel a\nkernel a\nlabel b\nkernel b\n", &mut |_| None)[0].label, "b");
+        // APPEND and IPAPPEND before the first LABEL, and what follows a kernel's name; a menu of another file
+        // is no kernel.
+        let cfg = "ipappend 2\nappend initrd=all.img console=ttyS0\nlabel a\n kernel a quiet\n\
+            label b\n kernel b\n append -\n ipappend 0\nlabel c\n kernel c single\n append rw\n initrd c.img\n\
+            label more\n kernel vesamenu.c32 more.cfg\n";
+        let e = entries(cfg, &mut |_| None);
+        let got: Vec<_> =
+            e.iter().map(|e| (e.kernel.as_str(), e.append.as_str(), e.initrd.join(","), e.bootif)).collect();
+        let want =
+            [("a", "quiet console=ttyS0", "all.img", true), ("b", "", "", false), ("c", "single rw", "c.img", true)];
+        assert_eq!(got, want.map(|(k, a, i, b)| (k, a, i.to_string(), b)));
         // Debian's: menu.cfg includes live.cfg; help text is no keywords.
         let read = &mut |f: &str| {
             (f == "live.cfg")
