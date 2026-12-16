@@ -148,7 +148,7 @@ pub fn choose(menu: Menu) -> Choice {
     // The screen the menu had when it went for news: shown again without going back to the console.
     let mut out = crate::out::kept().unwrap_or_else(|| Out::new(tty, screen));
     let mut cur = out.cursor();
-    let mut inputs = Inputs::new(serial().then(Term::open).flatten());
+    let mut inputs = Inputs::resumed(serial().then(Term::open).flatten());
     inputs.scan();
     out.pad(inputs.pad());
     // Input stops the countdown.
@@ -217,6 +217,8 @@ pub fn choose(menu: Menu) -> Choice {
         }
         let mut picked = None;
         let (events, acts) = inputs.events(Duration::from_millis(if even { 33 } else { 100 }), &mut cur);
+        // A key held since before the menu is none of its keys, but stops the countdown.
+        touched |= inputs.held();
         if !acts.is_empty() {
             touched = true;
             // Pointing picks the entry under the cursor, clicking boots it.
@@ -276,6 +278,7 @@ pub fn choose(menu: Menu) -> Choice {
     };
     beep::stop();
     if matches!(choice, Choice::News(..)) {
+        inputs.carry();
         crate::out::keep(out);
         return choice;
     }
