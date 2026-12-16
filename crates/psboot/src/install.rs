@@ -190,7 +190,7 @@ impl Plugin for Install {
         };
         match outcome {
             Outcome::Nothing => Picked::Nothing,
-            Outcome::Boot => Picked::Rescan,
+            Outcome::Boot | Outcome::Failed => Picked::Rescan,
             Outcome::Restart => {
                 let e = crate::power(crate::Power::Restart);
                 ui::tell(title(), "Could not restart", &e);
@@ -484,6 +484,8 @@ pub(crate) trait Screens {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Outcome {
     Nothing,
+    /// An install or a removal failed or was stopped: the drives' partitions may not be the ones the menu read.
+    Failed,
     /// The installed system is among the entries once the disks are read again.
     Boot,
     Restart,
@@ -840,7 +842,7 @@ fn run(s: &mut dyn Screens, i: &dyn Installer, settings: &str, head: &str, net: 
         }
     };
     if !run_child(s, i, child, head, Doing::Install) {
-        return Outcome::Nothing;
+        return Outcome::Failed;
     }
     let lines = [line("Boot it", "From the menu's entries", "disk"), line("Restart", "", "power")];
     match s.choose("Installed", &lines, 0) {

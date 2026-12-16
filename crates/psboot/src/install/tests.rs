@@ -466,7 +466,8 @@ fn a_stored_image_cancelled_and_failed() {
     let keys = [Some(0), Some(0), Some(2), Some(1)];
     let mut k = Keys { answers: keys.into_iter().collect(), cancel: true, stop: true, ..Default::default() };
     let o = flow(&mut k, &i, &|_| found(None), None);
-    assert_eq!(o, Outcome::Nothing);
+    // The menu reads the drives again: the installer may have changed their partitions.
+    assert_eq!(o, Outcome::Failed);
     assert!(*i.cancelled.lock().unwrap());
     let started = i.started.lock().unwrap();
     assert_eq!(started[0].1, None);
@@ -1006,6 +1007,10 @@ fn removed_from_the_menu() {
         "Delete partition 5 of nvme0n1 for good? [0]",
         "watch Removing fedora on nvme0n1: psboot-install: deleted",
     ]);
+    // One that fails: the drives are read again.
+    let failing = StandIn { script: "exit 1".into(), free: true, ..Default::default() };
+    let mut k = Keys::new(&[Some(0), Some(1), Some(1)]);
+    assert_eq!(free::remove_flow(&mut k, &failing, &look(d.clone()), &system, &none), Outcome::Failed);
     // None: said so.
     let mut k = Keys::default();
     free::remove_flow(&mut k, &i, &look(free_drives()), &system, &none);

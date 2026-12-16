@@ -431,7 +431,7 @@ pub(crate) fn remove_flow(
         };
         return match run_child(s, i, child, &format!("Removing {}", our_title(o)), Doing::Remove) {
             true => Outcome::Boot,
-            false => Outcome::Nothing,
+            false => Outcome::Failed,
         };
     }
 }
