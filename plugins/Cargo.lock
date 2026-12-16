@@ -160,6 +160,13 @@ name = "psboot-chain"
 version = "0.1.0"
 
 [[package]]
+name = "psboot-clock"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+]
+
+[[package]]
 name = "psboot-efiboot"
 version = "0.1.0"
 dependencies = [
@@ -183,6 +190,7 @@ name = "psboot-https"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "psboot-clock",
  "psboot-net",
  "psboot-plugin",
  "psboot-url",

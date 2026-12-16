@@ -770,6 +770,13 @@ name = "psboot-chain"
 version = "0.1.0"
 
 [[package]]
+name = "psboot-clock"
+version = "0.1.0"
+dependencies = [
+ "rustls",
+]
+
+[[package]]
 name = "psboot-core"
 version = "0.1.0"
 dependencies = [
@@ -829,6 +836,7 @@ dependencies = [
  "libc",
  "psboot-blk",
  "psboot-bootc-layout",
+ "psboot-clock",
  "psboot-core",
  "psboot-formats",
  "psboot-images",
@@ -888,10 +896,13 @@ dependencies = [
 name = "psboot-registry"
 version = "0.1.0"
 dependencies = [
+ "psboot-clock",
  "psboot-images",
+ "rustls",
  "ruzstd",
  "serde_json",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

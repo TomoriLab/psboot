@@ -16,6 +16,7 @@ libc.workspace = true
 # write: the table target=free adds a partition to. Built apart from psboot, which writes none.
 psboot-blk = { workspace = true, features = ["write"] }
 psboot-bootc-layout.workspace = true
+psboot-clock = { path = "../psboot-clock" }
 psboot-core.workspace = true
 psboot-formats.workspace = true
 psboot-images.workspace = true

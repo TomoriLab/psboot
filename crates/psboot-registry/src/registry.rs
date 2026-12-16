@@ -17,7 +17,7 @@ pub(crate) fn agent() -> &'static ureq::Agent {
         let mut c = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_recv_response(Some(Duration::from_secs(30)));
-        if let Some(pem) = crate::test_hook("PSBOOT_REGISTRY_CA").and_then(|p| std::fs::read(p).ok()) {
+        if let Some(pem) = test_ca() {
             let certs = ureq::tls::parse_pem(&pem)
                 .filter_map(|i| match i {
                     Ok(ureq::tls::PemItem::Certificate(c)) => Some(c),
@@ -29,6 +29,20 @@ pub(crate) fn agent() -> &'static ureq::Agent {
         }
         c.build().into()
     })
+}
+
+/// The tests' certificate authority, in PEM (PSBOOT_REGISTRY_CA), in place of webpki's roots.
+fn test_ca() -> Option<Vec<u8>> {
+    crate::test_hook("PSBOOT_REGISTRY_CA").and_then(|p| std::fs::read(p).ok())
+}
+
+/// [`test_ca`] as rustls takes roots.
+pub(crate) fn test_roots() -> Option<Vec<rustls::pki_types::TrustAnchor<'static>>> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(CertificateDer::pem_slice_iter(&test_ca()?).flatten());
+    Some(roots.roots)
 }
 
 pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
@@ -78,16 +92,19 @@ pub fn head(url: &str) -> Result<Head, String> {
 }
 
 /// The Date header of the answer image's registry gives to GET /v2/, whatever its status: its time, for a machine
-/// whose clock is not set.
+/// whose clock is not set. Over https its certificates may be ones that are not valid yet by that clock
+/// (psboot_clock::NotYetValid), on a connection nothing else is read from.
 pub fn date(image: &str) -> Result<String, String> {
     date_at(&Repo::of(&Reference::parse(image)?).endpoint)
 }
 
 fn date_at(endpoint: &str) -> Result<String, String> {
-    let url = format!("{endpoint}/v2/");
-    let r = agent().get(&url).config().http_status_as_error(false).build().call().map_err(|e| format!("{url}: {e}"))?;
-    let d = r.headers().get("date").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("{url}: no Date"))?;
-    Ok(d.trim().to_string())
+    crate::date::asked("GET", &format!("{endpoint}/v2/"))
+}
+
+/// As [`date`], of the answer `url`'s server gives to HEAD for it.
+pub fn date_of(url: &str) -> Result<String, String> {
+    crate::date::asked("HEAD", url)
 }
 
 #[cfg(test)]
@@ -477,6 +494,7 @@ mod tests {
     fn date_header() {
         let e = answering("HTTP/1.1 401 Unauthorized\r\nDate: Sun, 13 Dec 2026 23:30:00 GMT \r\n");
         assert_eq!(date_at(&e).unwrap(), "Sun, 13 Dec 2026 23:30:00 GMT");
+        assert_eq!(date_of(&format!("{e}/SHA256SUMS")).unwrap(), "Sun, 13 Dec 2026 23:30:00 GMT");
         let e = answering("HTTP/1.1 200 OK\r\n");
         assert!(date_at(&e).unwrap_err().ends_with("/v2/: no Date"));
     }

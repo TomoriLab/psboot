@@ -8,7 +8,9 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::net::{Ipv4Addr, SocketAddrV4};
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
+use psboot_clock::NotYetValid;
 use psboot_net::http1::{self, Bad, Error};
 use psboot_plugin::{self as host, GetError, Status};
 use rustix::fd::OwnedFd;
@@ -22,6 +24,8 @@ use rustls::unbuffered::{AppDataRecord, ConnectionState, EncodeError, EncryptErr
 const RECORD: usize = 18 << 10;
 const CERTS: &str = "/etc/psboot/certs";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// The most of the answer that says a server's time that is read.
+const HEAD_MAX: usize = 64 << 10;
 /// The whole download's: a server that sends a byte now and then does not hold the boot menu forever.
 const DEADLINE: Duration = Duration::from_secs(1800);
 
@@ -99,19 +103,69 @@ fn fetch(url: &str, out: &OwnedFd, max: u64, headers: &[String]) -> Result<u64, 
     })
 }
 
+/// The time a server said, seconds since 1970, and the monotonic clock's seconds then; 0: none asked yet.
+static SAID: AtomicU64 = AtomicU64::new(0);
+static SAID_AT: AtomicU64 = AtomicU64::new(0);
+
+fn built() -> u64 {
+    env!("BUILT").parse().unwrap_or(0)
+}
+
+/// The machine's clock; before [`built`] on one that keeps none.
+fn clock() -> u64 {
+    rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec.max(0) as u64
+}
+
+/// The time certificates are checked at: the clock's, but not before the plugin was built, nor before what a server
+/// said ([`ask_time`]) and the time gone since.
+fn time(clock: u64, built: u64, said: u64, since: u64) -> u64 {
+    let said = if said == 0 { 0 } else { said.saturating_add(since) };
+    clock.max(built).max(said)
+}
+
 #[derive(Debug)]
 struct Clock;
 
 impl rustls::time_provider::TimeProvider for Clock {
-    /// Not before the plugin was built: some machines have no clock that keeps time.
     fn current_time(&self) -> Option<UnixTime> {
-        let now = rustix::time::clock_gettime(rustix::time::ClockId::Realtime).tv_sec.max(0) as u64;
-        let built: u64 = env!("BUILT").parse().unwrap_or(0);
-        Some(UnixTime::since_unix_epoch(Duration::from_secs(now.max(built))))
+        let since = now().as_secs().saturating_sub(SAID_AT.load(Ordering::Relaxed));
+        let t = time(clock(), built(), SAID.load(Ordering::Relaxed), since);
+        Some(UnixTime::since_unix_epoch(Duration::from_secs(t)))
     }
 }
 
-fn config() -> Result<Arc<rustls::ClientConfig>, String> {
+/// On a machine whose clock is not set, the time `host` says, once: a certificate issued after the plugin was built
+/// is not valid yet at the build's time. The server is asked on a connection of its own, which takes such a
+/// certificate and checks everything else as ever (psboot_clock, as psboot's installer does it); the file comes on
+/// one checked as usual, at the time learned. A server that does not say leaves the build's time.
+fn ask_time(host: &str, port: u16, end: Duration) -> Result<(), String> {
+    if clock() >= built() || SAID.load(Ordering::Relaxed) != 0 {
+        return Ok(());
+    }
+    // A host that cannot be reached is not tried twice.
+    let mut c = Conn::connect(host, port, end, true)?;
+    let authority = if port == 443 { host.to_string() } else { format!("{host}:{port}") };
+    let unset = "https: the clock is not set";
+    let date = match c.date(&authority) {
+        Ok(d) => d,
+        Err(e) => {
+            host::log(&format!("{unset}, and {host}'s time: {e}"));
+            return Ok(());
+        }
+    };
+    match psboot_clock::http_date(&date).and_then(|s| psboot_clock::decide(clock(), built(), Some(s))) {
+        Some(t) if t > built() => {
+            SAID_AT.store(now().as_secs(), Ordering::Relaxed);
+            SAID.store(t, Ordering::Relaxed);
+            host::log(&format!("{unset}: certificates are checked as of {date}, as {host} says"));
+        }
+        _ => host::log(&format!("{unset}, and {host}'s time, {date:?}, is none after this plugin's build")),
+    }
+    Ok(())
+}
+
+/// The roots and the checks of a connection: with `not_yet_valid`, the one that asks a server its time.
+fn config(not_yet_valid: bool) -> Result<Arc<rustls::ClientConfig>, String> {
     let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     for pem in certs() {
         for c in CertificateDer::pem_slice_iter(&pem).flatten() {
@@ -121,12 +175,14 @@ fn config() -> Result<Arc<rustls::ClientConfig>, String> {
         }
     }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let c = rustls::ClientConfig::builder_with_details(provider, Arc::new(Clock))
+    let c = rustls::ClientConfig::builder_with_details(provider.clone(), Arc::new(Clock))
         .with_safe_default_protocol_versions()
-        .map_err(err)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(c))
+        .map_err(err)?;
+    let c = match not_yet_valid {
+        false => c.with_root_certificates(roots),
+        true => c.dangerous().with_custom_certificate_verifier(Arc::new(NotYetValid::new(roots, provider)?)),
+    };
+    Ok(Arc::new(c.with_no_client_auth()))
 }
 
 /// The .pem files in CERTS; one bigger than 1 MiB is left out.
@@ -164,6 +220,11 @@ struct Conn {
 
 impl Conn {
     fn open(host: &str, port: u16, end: Duration) -> Result<Conn, String> {
+        ask_time(host, port, end)?;
+        Conn::connect(host, port, end, false)
+    }
+
+    fn connect(host: &str, port: u16, end: Duration, not_yet_valid: bool) -> Result<Conn, String> {
         let ip: Ipv4Addr = match host.parse() {
             Ok(ip) => ip,
             Err(_) => host::resolve(host)?.parse().map_err(err)?,
@@ -172,7 +233,7 @@ impl Conn {
         wait(&fd, end)?;
         net::connect(&fd, &SocketAddrV4::new(ip, port)).map_err(|e| format!("{host}: {e}"))?;
         let name = ServerName::try_from(host.to_string()).map_err(err)?;
-        let tls = UnbufferedClientConnection::new(config()?, name).map_err(err)?;
+        let tls = UnbufferedClientConnection::new(config(not_yet_valid)?, name).map_err(err)?;
         Ok(Conn {
             tls,
             fd,
@@ -185,6 +246,28 @@ impl Conn {
             eof: false,
             cut: false,
         })
+    }
+
+    /// The Date header of the server's answer to a HEAD for /, whatever its status.
+    fn date(&mut self, authority: &str) -> Result<String, String> {
+        use http1::Conn as _;
+        let ask = format!("HEAD / HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: psboot\r\nConnection: close\r\n\r\n");
+        self.send(ask.as_bytes())?;
+        let mut head = vec![];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() <= HEAD_MAX {
+            let more = self.fill()?.to_vec();
+            if more.is_empty() {
+                break;
+            }
+            self.consume(more.len());
+            head.extend_from_slice(&more);
+        }
+        let head = String::from_utf8_lossy(&head);
+        let mut lines = head.split("\r\n\r\n").next().unwrap_or_default().lines();
+        if !lines.next().is_some_and(|status| status.starts_with("HTTP/")) {
+            return Err("no HTTP answer".into());
+        }
+        psboot_clock::date_header(lines).ok_or_else(|| "no Date".into())
     }
 
     /// Runs TLS until `data` is sent, or with none until it brings something to read or ends.
@@ -350,6 +433,16 @@ mod tests {
         assert_eq!(to("https://a/b", "http://x/"), "http://x/");
         assert_eq!(to("https://a/b/c", "/login?next=https://a/b/c"), "https://a/login?next=https://a/b/c");
         assert_eq!(to("https://a/b/c", "//cdn.a/x"), "https://cdn.a/x");
+    }
+
+    #[test]
+    fn the_time_certificates_are_checked_at() {
+        // A clock that is set; one that is not, before a server said the time and 5 seconds after.
+        assert_eq!(time(2000, 1000, 0, 5), 2000);
+        assert_eq!(time(76, 1000, 0, 5), 1000);
+        assert_eq!(time(76, 1000, 3000, 5), 3005);
+        assert_eq!(time(4000, 1000, 3000, 5), 4000);
+        assert!(built() > 1_700_000_000 && clock() >= built());
     }
 
     #[test]
