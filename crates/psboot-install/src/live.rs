@@ -137,7 +137,8 @@ pub fn description(dir: &Path) -> Option<Description> {
 }
 
 /// The live files of the image `reference` at `digest`, in the store's layout `dir` on a file system `fs` with
-/// `free` bytes free: made once, its blobs checked first. Live files of another digest there are replaced.
+/// `free` bytes free: made once, its blobs checked first. Live files of another digest there are replaced: once the
+/// new ones are whole when there is room for both, else before they are written.
 pub fn make(dir: &Path, reference: &str, digest: &str, fs: FileSystem, free: Option<u64>) -> Res {
     make_split(dir, reference, digest, free, (fs.max_file(), RESERVE))
 }
@@ -157,9 +158,10 @@ pub fn make_split(dir: &Path, reference: &str, digest: &str, free: Option<u64>, 
     }
     let layers: u64 = image.layers.iter().filter_map(|l| l.size).sum();
     let need = layers * PER_LAYER;
-    // What is there now goes before the new ones are written.
+    // What is there now stays until the new ones are whole, unless they need its room.
     let old = if done.exists() { size_of(&done) } else { 0 };
-    let free = free.map(|f| f + old);
+    let first = old > 0 && free.is_some_and(|f| f < need);
+    let free = free.map(|f| if first { f + old } else { f });
     log(&format!("live files for {reference}: about {} MiB, into {}", need >> 20, done.display()));
     if let Some(f) = free.filter(|&f| f < need) {
         return Err(format!(
@@ -169,7 +171,8 @@ pub fn make_split(dir: &Path, reference: &str, digest: &str, free: Option<u64>, 
             layers >> 20
         ));
     }
-    if done.exists() {
+    if first {
+        log(&format!("{}: no room beside the live files there; they are removed first", done.display()));
         fs::remove_dir_all(&done).map_err(io(&done))?;
     }
     fs::create_dir_all(&part).map_err(io(&part))?;
@@ -177,6 +180,9 @@ pub fn make_split(dir: &Path, reference: &str, digest: &str, free: Option<u64>, 
     if let Err(e) = r {
         let _ = fs::remove_dir_all(&part);
         return Err(e);
+    }
+    if done.exists() {
+        fs::remove_dir_all(&done).map_err(io(&done))?;
     }
     fs::rename(&part, &done).map_err(io(&part))?;
     log(&format!("live files for {reference}: {}", done.display()));
@@ -387,6 +393,15 @@ mod tests {
         let before = fs::metadata(live.join("root.0.squashfs")).unwrap().modified().unwrap();
         make(&l, image, &digest, FileSystem::Fat, None).unwrap();
         assert_eq!(fs::metadata(live.join("root.0.squashfs")).unwrap().modified().unwrap(), before);
+        // Live files of another image stay while the new ones cannot be made, and go once they are.
+        fs::write(live.join(live::DESCRIPTION), "another image's").unwrap();
+        let need = PER_LAYER * ["l1", "l2"].iter().map(|f| fs::metadata(t.join(f)).unwrap().len()).sum::<u64>();
+        let e = make(&l, image, &digest, FileSystem::Fat, Some(need)).unwrap_err();
+        assert!(e.starts_with("the drive is full"), "{e}");
+        assert_eq!(fs::read_to_string(live.join(live::DESCRIPTION)).unwrap(), "another image's");
+        assert!(live.join("root.0.squashfs").exists() && !l.join(live::PART).exists());
+        make(&l, image, &digest, FileSystem::Fat, None).unwrap();
+        assert_eq!(description(&live).unwrap().digest, digest);
         // Split small, as the tests' QEMU run has it: every directory in every file, each other file in one.
         fs::remove_dir_all(&live).unwrap();
         make_split(&l, image, &digest, None, (64 << 10, (64 << 10) - 266)).unwrap();
