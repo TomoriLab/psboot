@@ -4,8 +4,10 @@
 # partition table. Its TLS has C in it: musl-gcc (Debian's and Ubuntu's musl-tools) compiles it.
 # Usage: build/install.sh x86_64|aarch64 -> target/<arch>-unknown-linux-musl/release/psboot-install
 #   FEATURES=<feature>,...  psboot's, as build/rust.sh takes them: checked with them
+#   PSBOOT_FEATURES=        as FEATURES=, which it wins over
 #   PSBOOT_SOURCES=<dir>    build/sources.sh's downloads, no network (a Rust without musl's std: build/musl.sh)
 set -eu
+FEATURES=${PSBOOT_FEATURES:-${FEATURES:-}}
 m=$1-unknown-linux-musl
 if command -v rustup > /dev/null; then
     rustup component add rust-src

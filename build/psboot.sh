@@ -10,8 +10,13 @@
 #   UBOOT_SHIM=<file>  uefi/build.sh's (KEPT= as it takes it), made there: on the ESP, and on x86_64 the uefi plugin's
 #   BUILD=<build>      the UKIs' version, as psboot-build takes it, and psboot's own (its menu's v); default: the
 #                      checkout's commit by its time, 20261214050521g78a93b37ae51
+#   PSBOOT_WITH=, PSBOOT_HOSTAP=, PSBOOT_BUILD_ID=  as WITH=, HOSTAP=, BUILD=, which they win over
 # psboot-build's other inputs pass through.
 set -eu
+WITH=${PSBOOT_WITH-${WITH-bt,keymap,net,pad,wifi}}
+HOSTAP=${PSBOOT_HOSTAP:-${HOSTAP:-}} BUILD=${PSBOOT_BUILD_ID:-${BUILD:-}}
+# psboot-build takes this script's ARCH, WITH, NAME, STUB and BUILD, not the ones under PSBOOT_ names it reads first.
+unset PSBOOT_ARCH PSBOOT_WITH PSBOOT_NAME PSBOOT_STUB PSBOOT_BUILD_ID
 arch=$1
 case "$arch" in
 x86_64 | aarch64) ;;
@@ -56,7 +61,7 @@ if [ -n "$shim" ]; then
     [ "$arch" != x86_64 ] || export UBOOT_SHIM="$shim"
 fi
 
-export ARCH="$arch" WITH="${WITH-bt,keymap,net,pad,wifi}"
+export ARCH="$arch" WITH
 export PSBOOT_FILES="$g/libpsboot_files.so" PSBOOT_BOOTC="$g/libpsboot_bootc.so" PSBOOT_HTTPS="$g/libpsboot_https.so" \
     PSBOOT_WINDOWS="$g/libpsboot_windows.so" PSBOOT_LIVE="$r/psboot-live" PSBOOTCTL="$r/psbootctl" \
     PSBOOT_WINPE="${d:-winpe/target}/$arch-pc-windows-msvc/release/psboot-winpe.exe" \

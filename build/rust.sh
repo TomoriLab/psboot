@@ -6,7 +6,9 @@
 #        -> target/<arch>-unknown-linux-musl/release/{psboot,psboot-live,psbootctl,psboot-build},
 #           plugins/target/<arch>-unknown-linux-gnu/release/*.so
 #   FEATURES=<feature>,...  psboot's cargo features besides its default ones (install: a platform's that ships psboot-install)
+#   PSBOOT_FEATURES=        as FEATURES=, which it wins over
 set -eu
+FEATURES=${PSBOOT_FEATURES:-${FEATURES:-}}
 m=$1-unknown-linux-musl g=$1-unknown-linux-gnu
 if command -v rustup > /dev/null; then
     rustup component add rust-src

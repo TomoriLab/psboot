@@ -1,13 +1,13 @@
 #!/bin/bash
 # Usage: build/kernel.sh <out>                psboot's kernel as <out>/lib/modules/<kver>/ (vmlinuz, modules)
 #        build/kernel.sh update [<version>]  kernel/<arch>.config and kernel/version brought to that release
-# ARCH=x86_64|aarch64 (default: this machine's), KERNEL_SRC=<dir to keep the unpacked source in>
+# PSBOOT_ARCH= or ARCH=x86_64|aarch64 (default: this machine's), KERNEL_SRC=<dir to keep the unpacked source in>
 # KERNEL_TREE=<kernel source, used as it is, in place of kernel/version's>, KERNEL_CONFIG=<file: lines after kernel/<arch>.config's>
 # PSBOOT_SOURCES=<dir: build/sources.sh's downloads, no network>, PSBOOT_JOBS=<make jobs, default nproc>
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-ARCH="${ARCH:-$(uname -m)}"
+ARCH="${PSBOOT_ARCH:-${ARCH:-$(uname -m)}}"
 case "$ARCH" in
 x86_64) KARCH=x86_64 IMAGE=arch/x86/boot/bzImage TARGET=bzImage ;;
 aarch64) KARCH=arm64 IMAGE=arch/arm64/boot/vmlinuz.efi TARGET=vmlinuz.efi ;;

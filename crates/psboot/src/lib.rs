@@ -453,7 +453,8 @@ pub(crate) fn plugins() -> &'static [&'static dyn Plugin] {
 /// This psboot's version, as its UKI's .psbver says it: the crate's, with BUILD where it was built with BUILD=
 /// (build/psboot.sh).
 pub(crate) fn version() -> String {
-    psboot_core::uki::version(env!("CARGO_PKG_VERSION"), option_env!("BUILD").unwrap_or_default())
+    let build = option_env!("PSBOOT_BUILD_ID").or(option_env!("BUILD"));
+    psboot_core::uki::version(env!("CARGO_PKG_VERSION"), build.unwrap_or_default())
 }
 
 pub(crate) fn uefi_stand_in() -> bool {

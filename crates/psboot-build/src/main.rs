@@ -165,6 +165,8 @@ PSBOOTCTL=<psbootctl>   in the UKI (made on STUB without ukify, a shell then run
 BUILD=<build>           the UKI's version, <next patch release>~<build>, by which psbootctl update orders them
 SIGN_KEY=<key.pem>      with SIGN_CERT=<cert.pem>: the UKI signed (by ukify) and the plugins
 UKIFY_ARGS=<args>       more ukify arguments (the UKI is then made by ukify)
+PSBOOT_<NAME>=          as <NAME>= (each above but SETS and PSBOOTCTL), which it wins over; BUILD's is
+                        PSBOOT_BUILD_ID
 A set's programs (each given, or the set makes no plugin):",
     );
     for s in sets().unwrap_or_default().iter().filter(|s| !s.bins.is_empty()) {
@@ -227,8 +229,31 @@ fn plain(vmlinuz: &Path, to: &Path) -> Result {
         .and_then(|k| copy(&k, to))
 }
 
+/// The inputs that are read as PSBOOT_<name> too, which wins; BUILD as PSBOOT_BUILD_ID, since PSBOOT_BUILD names
+/// psboot-build itself in the scripts. Not SETS: for cargo, PSBOOT_SETS is the built-in sets' directory.
+const LONG: [&str; 13] = [
+    "ARCH",
+    "KVER",
+    "NAME",
+    "WITH",
+    "BUSYBOX",
+    "FIRMWARE",
+    "INITRD_ONLY",
+    "PLUGINS",
+    "STUB",
+    "BUILD",
+    "SIGN_KEY",
+    "SIGN_CERT",
+    "UKIFY_ARGS",
+];
+
 fn env(k: &str) -> String {
-    std::env::var(k).unwrap_or_default()
+    let long = match k {
+        "BUILD" => Some("PSBOOT_BUILD_ID".into()),
+        k if LONG.contains(&k) => Some(format!("PSBOOT_{k}")),
+        _ => None,
+    };
+    long.and_then(|l| std::env::var(l).ok()).or_else(|| std::env::var(k).ok()).unwrap_or_default()
 }
 
 fn build(psboot: &str, tree: &str, out: &str, cmdline: &str) -> Result {
