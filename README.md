@@ -105,7 +105,8 @@ loader.conf as systemd-boot reads it:
 
 Windows, macOS, the firmware's setup, Restart and Shut down have systemd-boot's ids (`auto-windows`, `auto-osx`,
 `auto-reboot-to-firmware-setup`, `auto-reboot`, `auto-poweroff`) for `bootctl` and
-`systemctl reboot --boot-loader-entry=`; the last three only for one boot.
+`systemctl reboot --boot-loader-entry=`; the last three only for one boot. Picked in the menu, Windows and macOS
+ask first, as they restart into their own boot loader; picked by those ids or the countdown, they do not.
 
 | Option | |
 |---|---|

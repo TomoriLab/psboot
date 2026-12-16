@@ -153,10 +153,11 @@ if [ "$ARCH" != aarch64 ] && group uefi && have "uefi, uefi-kms, efi, windows, w
     WIN="$W/efi.img" KEYS=ret FW=uefi run efi "PSBOOT-QEMU-FINAL initrd=.final\.img console=$CON psboot-test=efi" "psboot.root=LABEL=EFIPROG"
     told efi -E "psboot: booting EFI program on /dev/vd[a-z]1: Boot[0-9A-F]{4} next" ||
         { echo "efi: not by BootNext"; grep -a "psboot: \(booting\|EFI\|Cannot\)" "$OUT/efi.log"; exit 1; }
-    # Windows, the menu's first with no entries: BootNext to the Boot#### Windows made for itself, then a restart.
+    # Windows, the menu's first with no entries: asked first, then BootNext to the Boot#### Windows made for itself, then a
+    # restart.
     if have windows PSBOOT_WINDOWS; then
         win_disk
-        BOOT_VARS="$W/win.json" WIN="$W/win.img" KEYS=ret FW=uefi run windows "PSBOOT-QEMU-FINAL console=$CON psboot-test=windows" "psboot.root=LABEL=WIN"
+        BOOT_VARS="$W/win.json" WIN="$W/win.img" KEYS=ret STEPS="psboot: Restart into Windows?:ret" FW=uefi run windows "PSBOOT-QEMU-FINAL console=$CON psboot-test=windows" "psboot.root=LABEL=WIN"
         told windows "psboot: booting Windows on /dev/vd[a-z]1: Boot0077 (Windows Boot Manager) next" ||
             { echo "windows: not by its own boot option"; grep -a "psboot: \(windows\|booting\)" "$OUT/windows.log"; exit 1; }
         # A WIM in the file browser: after a restart psboot-stub serves boot manager, BCD, boot.sdi and WIM on FAT.
