@@ -1166,6 +1166,42 @@ pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -
     failed_boot(format!("kexec failed for {}: {err}", b.file.display()))
 }
 
+/// The archive `initrd` over `root`. It is unpacked whole in `staged` first, a new directory on `root`'s file system,
+/// so that one that does not unpack (no archive, no memory left for it) leaves `root` as it was; then its files are
+/// moved over `root`'s.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+fn unpack_over(initrd: &Path, root: &Path, staged: &Path) -> io::Result<()> {
+    let _ = fs::remove_dir_all(staged);
+    let moved = fs::create_dir_all(staged)
+        .and_then(|()| psboot_core::cpio::unpack_file(initrd, staged))
+        .and_then(|()| move_over(staged, root, false))
+        .and_then(|()| move_over(staged, root, true));
+    let _ = fs::remove_dir_all(staged);
+    moved
+}
+
+/// Moves what is in `from` over what is in `to` when `go`, else only says whether all of it can go there. A
+/// directory goes into the one there, through `to`'s own links as an unpack there would; a file or a link takes
+/// the place of one.
+fn move_over(from: &Path, to: &Path, go: bool) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let refused = |at: &Path, why: &str| io::Error::other(format!("{}: {why}", at.display()));
+    let one_fs = fs::metadata(from)?.dev() == fs::metadata(to)?.dev();
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        match (e.file_type()?.is_dir(), fs::symlink_metadata(&dst).ok()) {
+            (true, Some(_)) if dst.is_dir() => move_over(&src, &dst, go)?,
+            (true, Some(_)) => return Err(refused(&dst, "not a directory")),
+            (false, Some(there)) if there.is_dir() => return Err(refused(&dst, "a directory")),
+            _ if !one_fs => return Err(refused(&dst, "on another file system")),
+            _ if go => fs::rename(&src, &dst)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Boots the archive `initrd` on the kernel that runs, without kexec: its files over psboot's initramfs, then its
 /// /init as the first process, with no mount of psboot's but /dev, /proc and /sys. psboot is that process, or the
 /// one that started psboot said in PSBOOT_SWITCH which exit status has it start /init in its own place (psboot-build's
@@ -1177,7 +1213,7 @@ pub(crate) fn switch(title: &str, initrd: &Path) -> String {
     }
     log!("booting {title} on psboot's kernel");
     late_key();
-    if let Err(e) = psboot_core::cpio::unpack_file(initrd, Path::new("/")) {
+    if let Err(e) = unpack_over(initrd, Path::new("/"), Path::new(scratch::SWITCH)) {
         return format!("{}: {e}", initrd.display());
     }
     let _ = fs::remove_file(initrd);
@@ -1432,6 +1468,32 @@ mod tests {
         let mut s = Search::new(ROOT_WAIT, t0);
         let (dev, at, _) = waited(&mut s, t0, ROOT_WAIT, found, None);
         assert_eq!((dev, at), (Some("/dev/unlisted".into()), UNLISTED_WAIT), "without a menu");
+    }
+
+    #[test]
+    fn an_initrd_that_does_not_unpack_leaves_the_root() {
+        use psboot_core::cpio::{Entry, FILE, write};
+        let d = std::env::temp_dir().join(format!("psboot-switch-{}", std::process::id()));
+        let (root, initrd, staged) = (d.join("root"), d.join("initrd"), d.join("root/staged"));
+        fs::create_dir_all(root.join("usr/lib")).unwrap();
+        std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
+        fs::write(root.join("init"), "old").unwrap();
+        let file = |name, data| Entry::new(name, FILE | 0o755, data);
+        // What is no archive after its first file, and a file where the root has a directory.
+        let mut cut = write([file("init", b"new")]).unwrap();
+        cut.extend([b'x'; 128]);
+        for bad in [cut, write([file("init", b"new"), file("usr", b"")]).unwrap()] {
+            fs::write(&initrd, bad).unwrap();
+            assert!(unpack_over(&initrd, &root, &staged).is_err());
+            assert_eq!(fs::read(root.join("init")).unwrap(), b"old");
+            assert!(!staged.exists());
+        }
+        fs::write(&initrd, write([file("init", b"new"), file("lib/m", b"m"), file("etc/x", b"x")]).unwrap()).unwrap();
+        unpack_over(&initrd, &root, &staged).unwrap();
+        let read = |f: &str| fs::read(root.join(f)).unwrap();
+        assert_eq!((read("init"), read("usr/lib/m"), read("etc/x")), (b"new".to_vec(), b"m".to_vec(), b"x".to_vec()));
+        assert!(!staged.exists());
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

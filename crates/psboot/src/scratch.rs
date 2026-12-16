@@ -38,3 +38,6 @@ pub const NET_LIST: &str = "/run/psboot-list";
 pub const WIFI_CONF: &str = "/run/psboot-wifi.conf";
 #[cfg(feature = "wifi")]
 pub const WPA_CLIENT: &str = "/run/psboot-wpa-";
+/// An initrd that boots on psboot's kernel, unpacked: on the file system of /, which its files then move over.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+pub const SWITCH: &str = "/psboot-switch";
