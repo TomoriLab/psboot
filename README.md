@@ -61,7 +61,8 @@ order; without EFI variables or under U-Boot as `EFI/BOOT/BOOTX64.EFI`. `psbootc
 `psbootctl --graceful update <psboot.efi>` works as `bootctl --graceful update` does in systemd-boot-update.service:
 an OS image that ships psboot.efi runs it every boot, and it replaces the copies on the ESP only with a newer one (by
 the UKI's `.psbver` section, else psboot-stub's version), never an older one after a rollback; `psboot/uboot-shim`
-comes along from beside it.
+comes along from beside it, and so does each plugin (`*.psb`) that is on the ESP already, from the file of the same
+name beside it.
 
 `bootctl status` shows it under "Boot Loaders Listed in EFI Variables"; under "Available Boot Loaders on ESP", with
 its version, only from `EFI/BOOT`.
