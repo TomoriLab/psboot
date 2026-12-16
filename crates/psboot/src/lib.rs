@@ -1323,10 +1323,15 @@ pub(crate) fn switch(title: &str, initrd: &Path) -> String {
     }
     log!("booting {title} on psboot's kernel");
     late_key();
-    if let Err(e) = unpack_over(initrd, Path::new("/"), Path::new(scratch::SWITCH)) {
+    let measured = match measure::switched(initrd) {
+        Ok(m) => m,
+        Err(e) => return format!("{}: {e}", initrd.display()),
+    };
+    if let Err(e) = unpack_over(&measured, Path::new("/"), Path::new(scratch::SWITCH)) {
         return format!("{}: {e}", initrd.display());
     }
     let _ = fs::remove_file(initrd);
+    let _ = fs::remove_file(measured);
     stop();
     let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     let mut points: Vec<&str> = mounts.lines().filter_map(|l| l.split(' ').nth(4)).collect();
