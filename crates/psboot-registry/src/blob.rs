@@ -60,8 +60,14 @@ impl<'a> BlobReader<'a> {
         let range = format!("bytes={}-", self.pos);
         let headers: &[(&str, &str)] = if self.pos > 0 { &[("Range", &range)] } else { &[] };
         let r = get(&self.blob.repo, &self.blob.url, headers)?;
-        if self.pos > 0 && r.status() != 206 {
-            return Err(format!("HTTP {} to a Range request", r.status()));
+        if self.pos > 0 {
+            if r.status() != 206 {
+                return Err(format!("HTTP {} to a Range request", r.status()));
+            }
+            let range = r.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or_default();
+            if !resumes(range, self.pos, self.blob.size) {
+                return Err(format!("Content-Range {range:?} to a request for bytes from {}", self.pos));
+            }
         }
         Ok(Box::new(r.into_body().into_reader()))
     }
@@ -77,6 +83,15 @@ impl<'a> BlobReader<'a> {
             log(&format!("{} of {} MiB, {:.1} MiB/s", self.pos >> 20, self.blob.size >> 20, self.rate()));
         }
     }
+}
+
+/// Whether a Content-Range (`bytes 5-9/10`, its length maybe `*`) is of a blob of `size` bytes from byte `pos` on.
+fn resumes(range: &str, pos: u64, size: u64) -> bool {
+    let Some((span, total)) = range.trim().strip_prefix("bytes ").and_then(|r| r.split_once('/')) else {
+        return false;
+    };
+    let from = span.split_once('-').and_then(|(from, _)| from.trim().parse().ok());
+    from == Some(pos) && (total.trim() == "*" || total.trim().parse() == Ok(size))
 }
 
 impl Read for BlobReader<'_> {
@@ -185,5 +200,19 @@ mod tests {
         r.verify().unwrap();
         assert_eq!(got, b"0123456789");
         assert!(start.elapsed() >= STALL && start.elapsed() < STALL * 10, "{:?}", start.elapsed());
+    }
+
+    /// Resumed, a range that is not the one asked for is not taken for the rest of the blob.
+    #[test]
+    fn another_range_is_refused() {
+        assert!(resumes("bytes 5-9/10", 5, 10) && resumes(" bytes 5-9/* ", 5, 10));
+        for bad in ["bytes 0-9/10", "bytes 5-9/11", "bytes 4-9/10", "5-9/10", "bytes */10", ""] {
+            assert!(!resumes(bad, 5, 10), "{bad}");
+        }
+        let b = stalling(b"0123456789", 4, |_| "bytes 0-5/10".into());
+        let mut r = BlobReader::new(&b);
+        r.pos = 5;
+        let e = r.open().err().unwrap();
+        assert_eq!(e, "Content-Range \"bytes 0-5/10\" to a request for bytes from 5");
     }
 }
