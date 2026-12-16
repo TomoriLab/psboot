@@ -1,6 +1,6 @@
 #!/bin/sh
 # What the build downloads, into <dir>, for builds without network (PSBOOT_SOURCES=<dir>): the kernel and its signed
-# checksums, hostap's wpa_supplicant and hostapd, U-Boot at uefi/u-boot.rev, and the libunwind build/rust.sh
+# checksums, hostap's wpa_supplicant and hostapd, U-Boot at uefi/u-boot.rev, and the libunwind build/musl.sh
 # builds when rust-src has none. Checked where they are used.
 # Usage: build/sources.sh <dir>
 set -eu
@@ -15,7 +15,7 @@ h=$(sed -n 's/^V=//p' "$here/build/hostap.sh")
 for p in wpa_supplicant hostapd; do
     curl -sSfL "https://w1.fi/releases/$p-$h.tar.gz" -o "$out/$p-$h.tar.gz"
 done
-u=$(sed -n 's/.* v=\([0-9.]*\) .*/\1/p' "$here/build/rust.sh")
+u=$(sed -n 's/.* v=\([0-9.]*\) .*/\1/p' "$here/build/musl.sh")
 curl -sSfL "https://github.com/llvm/llvm-project/releases/download/llvmorg-$u/libunwind-$u.src.tar.xz" \
     -o "$out/libunwind-$u.src.tar.xz"
 rev=$(cat "$here/uefi/u-boot.rev")
