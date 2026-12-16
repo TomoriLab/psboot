@@ -42,6 +42,11 @@ impl<A> Hint<A> {
     const fn unless(self, state: u8) -> Hint<A> {
         Hint { unless: state, ..self }
     }
+
+    /// Whether it is shown in a screen's `state`.
+    fn now(&self, state: u8) -> bool {
+        self.when & !state == 0 && self.unless & state == 0
+    }
 }
 
 /// What the keys and buttons do on a screen, and its hints.
@@ -110,9 +115,13 @@ impl<A: Copy + PartialEq> Screen<A> {
 
     /// The hints for the screen in `state`.
     pub(crate) fn hints(&self, state: u8) -> Vec<Shown<'static>> {
-        let now = |h: &&Hint<A>| h.when & !state == 0 && h.unless & state == 0;
         let shown = |h: &Hint<A>| Shown { pad: h.acts.iter().map(|&a| self.on(a)).collect(), key: h.key, what: h.what };
-        self.hints.iter().filter(now).map(shown).collect()
+        self.hints.iter().filter(|h| h.now(state)).map(shown).collect()
+    }
+
+    /// What a click on one of them does, by its place: the first of what it is for.
+    pub(crate) fn hint(&self, state: u8, i: usize) -> Option<A> {
+        self.hints.iter().filter(|h| h.now(state)).nth(i).and_then(|h| h.acts.first().copied())
     }
 }
 

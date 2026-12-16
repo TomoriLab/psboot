@@ -378,6 +378,12 @@ impl Out {
         self.pic.as_ref().and_then(|p| p.layout.hit(cur.x, cur.y))
     }
 
+    /// The hint under the cursor, by its place among the screen's.
+    pub(crate) fn hint(&self, cur: &Cursor) -> Option<usize> {
+        let at = |h: &&(usize, gfx::Rect)| h.1.contains(cur.x, cur.y);
+        self.pic.as_ref().and_then(|p| p.cache.hints.iter().find(at).map(|h| h.0))
+    }
+
     /// The entry above or below in the picture; the one before or after in the list.
     pub(crate) fn step(&self, sel: usize, n: usize, down: bool) -> usize {
         match &self.pic {
@@ -508,12 +514,12 @@ impl Out {
     }
 
     /// Text to read, from row `first`; the first row shown and the rows a page holds.
-    pub(crate) fn page(&mut self, title: &str, head: &str, text: &str, first: usize) -> (usize, usize) {
+    pub(crate) fn page(&mut self, title: &str, head: &str, text: &str, first: usize, cur: &Cursor) -> (usize, usize) {
         match &mut self.pic {
             Some(p) => {
                 let keys = bind::READ.hints(0);
                 let r = look::page(&mut p.c, &mut p.f, &mut p.cache, &p.theme, title, head, text, first, &keys);
-                self.fresh(&Cursor::new(0, 0));
+                self.fresh(cur);
                 r
             }
             None => {

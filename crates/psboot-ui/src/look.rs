@@ -83,6 +83,8 @@ pub struct Cache {
     got: Vec<Option<Got>>,
     /// A pad's buttons that are shapes, by name, size and colour.
     buttons: HashMap<(String, usize, u32), Option<Sprite>>,
+    /// Where the hints drawn last are, each by its place among those asked for.
+    pub hints: Vec<(usize, Rect)>,
     /// The mark on what is not to be trusted, and its size.
     warning: Option<(usize, Option<Sprite>)>,
 }
@@ -232,16 +234,20 @@ fn button_glyph(
     w
 }
 
-/// The hints along the bottom, centred on `mid`, their baseline at `y`.
+/// The hints along the bottom, centred on `mid`, their baseline at `y`. Where each is, for a click on it, is kept
+/// in `cache`.
 fn hints(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, mid: f32, y: f32, s: f32, hints: &[Shown]) {
     let (size, fs, gap) = (30.0 * s, 22.0 * s, 10.0 * s);
-    let hints = bind::lines(hints, cache.pad.as_ref());
+    let pad = cache.pad.as_ref();
+    let line = |(i, h)| Some((i, bind::lines(std::slice::from_ref(h), pad).pop()?));
+    let hints: Vec<(usize, (String, &str, &str))> = hints.iter().enumerate().filter_map(line).collect();
     let mut draw = |mut c: Option<&mut Canvas>, f: &mut Fonts, x0: f32| {
-        let mut x = x0;
-        for (i, (pad, key, what)) in hints.iter().enumerate() {
-            if i > 0 {
+        let (mut x, mut at) = (x0, vec![]);
+        for (n, (i, (pad, key, what))) in hints.iter().enumerate() {
+            if n > 0 {
                 x += 40.0 * s;
             }
+            let from = x;
             let g = button_glyph(c.as_deref_mut(), f, cache, pad, x, y - fs * 0.36, size, t.dim);
             x += g + if g > 0.0 { gap } else { 0.0 };
             for (text, bold) in [(*key, true), (*what, false)].into_iter().filter(|p| !p.0.is_empty()) {
@@ -250,11 +256,14 @@ fn hints(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, mid: f32, 
                 }
                 x += f.width(bold, fs, text) + gap;
             }
+            // A little more than it is drawn on: half the room to the next one, and as high as two rows of it.
+            let (m, mid) = (20.0 * s - gap, y - fs * 0.36);
+            at.push((*i, Rect { x: from - m, y: mid - size, w: x - gap - from + 2.0 * m, h: 2.0 * size }));
         }
-        x - gap - x0
+        (x - gap - x0, at)
     };
-    let w = draw(None, f, 0.0);
-    draw(Some(c), f, mid - w / 2.0);
+    let w = draw(None, f, 0.0).0;
+    cache.hints = draw(Some(c), f, mid - w / 2.0).1;
 }
 
 fn centre(c: &mut Canvas, f: &mut Fonts, bold: bool, size: f32, cx: f32, y: f32, color: u32, s: &str, max: f32) {
@@ -859,6 +868,7 @@ fn keyboard(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, osk: &O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::Key;
     use psboot_core::icon::Look;
     use std::io::Write;
 
@@ -1185,6 +1195,14 @@ mod tests {
             &bind::CONFIRM.hints(0),
         );
         keep(&c, ".confirm");
+        // A click on a hint: each has its place, the ones not drawn without a pad keep theirs.
+        let at = cache.hints.clone();
+        assert_eq!(at.iter().map(|h| h.0).collect::<Vec<_>>(), [0, 1]);
+        assert!(at[0].1.x + at[0].1.w <= at[1].1.x && at[0].1.contains(at[0].1.x + 30.0, foot(&c) - 8.0));
+        assert_eq!([0, 1, 2].map(|i| bind::CONFIRM.hint(0, i)), [Some(Key::Boot), Some(Key::Back), None]);
+        page(&mut c, &mut f, &mut cache, &t, "psboot", "Log", "a line", 0, &bind::READ.hints(0));
+        assert_eq!(cache.hints.iter().map(|h| h.0).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(bind::READ.hint(0, 2), Some(bind::Read::Done));
         // A question and a note longer than a row, and a note that leaves the keyboard its room.
         let label = "Could not write the boot files to the EFI system partition of Samsung SSD 990 PRO 2TB";
         let note = "The drive is full, or it stopped answering. ".repeat(6);
