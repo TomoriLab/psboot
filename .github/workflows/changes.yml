@@ -28,6 +28,8 @@ jobs:
         run: |
           run=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # On its own line: a failed listing fails the job, and no test is skipped for it.
+            files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')"
             run=false
             IFS='|' read -ra globs <<<"$PATHS"
             while read -r f; do
@@ -36,6 +38,6 @@ jobs:
                 # shellcheck disable=SC2053 # a glob
                 [[ $f == $g ]] && run=true
               done
-            done < <(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')
+            done <<<"$files"
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
