@@ -22,7 +22,7 @@ use psboot_images::store::{self as layout, DIR};
 use std::io::{BufRead, BufReader, Read};
 use std::process::Child;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use psboot_blk::drives::Drive;
 pub use psboot_blk::free::Room;
@@ -116,6 +116,8 @@ const UPDATE_ITEM: &str = "Update psboot…";
 const JSON_MAX: u64 = 4 << 20;
 /// How many of the log's last lines a failure shows.
 const FAILED_LINES: usize = 40;
+/// How long the child's output is read on after it ended.
+const READERS: Duration = Duration::from_secs(1);
 /// Where psboot-install's `auto` keeps its whole log, and so a platform's installer on it.
 const INSTALL_LOG: &str = "/tmp/psboot-install.log";
 
@@ -943,8 +945,11 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
         .map(|r| {
             let log = log.clone();
             std::thread::spawn(move || {
-                for l in BufReader::new(r).lines().map_while(Result::ok) {
-                    if log.add(&l) {
+                // Read to the pipe's end whatever the bytes: a child that cannot write on never ends.
+                for l in BufReader::new(r).split(b'\n').map_while(Result::ok) {
+                    let l = String::from_utf8_lossy(&l);
+                    let l = l.trim_end_matches('\r');
+                    if log.add(l) {
                         log!("{noun}: {l}");
                     }
                 }
@@ -953,8 +958,12 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
         .collect();
     let done = ok.clone();
     std::thread::spawn(move || {
-        threads.into_iter().for_each(|t| drop(t.join()));
         let status = child.wait();
+        // A process the child left behind may keep the pipes open.
+        let end = Instant::now() + READERS;
+        while threads.iter().any(|t| !t.is_finished()) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         if let Ok(s) = &status
             && !s.success()
         {

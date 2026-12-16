@@ -1160,3 +1160,15 @@ fn steps_and_progress() {
     assert_eq!(k.now, Some(Now { step: "Writing".into(), percent: Some(50.0), detail: String::new() }));
     assert_eq!(Doing::Store.first(), "Getting ready");
 }
+
+/// A process the child leaves behind with its pipes does not keep the screen up; bytes that are no UTF-8 are read.
+#[test]
+fn ends_when_the_child_does() {
+    let script = "printf 'x: \\377 said\\n'; sleep 20 & echo x: done";
+    let i = StandIn { script: script.into(), ..Default::default() };
+    let mut k = Keys::default();
+    let start = std::time::Instant::now();
+    assert!(run_child(&mut k, &i, i.child().unwrap(), "Saving", Doing::Store));
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    k.saw(&["watch Saving: x: \u{fffd} said / x: done"]);
+}
