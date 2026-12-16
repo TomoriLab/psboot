@@ -48,6 +48,15 @@ fn interfaces() -> Vec<String> {
 
 /// The interface DHCP gave an address on, and the Wi-Fi device; None: no network.
 pub fn network(ssid: Option<&str>, psk: Option<&str>) -> Option<(String, Option<String>)> {
+    join(ssid, psk, false)
+}
+
+/// [`network`] for an install, which may outlast the lease: udhcpc stays to renew it.
+pub(crate) fn network_renewed(ssid: Option<&str>, psk: Option<&str>) -> Option<(String, Option<String>)> {
+    join(ssid, psk, true)
+}
+
+fn join(ssid: Option<&str>, psk: Option<&str>, renew: bool) -> Option<(String, Option<String>)> {
     if let Some(up) = &config().net {
         return Some((up.clone(), None));
     }
@@ -106,7 +115,12 @@ pub fn network(ssid: Option<&str>, psk: Option<&str>) -> Option<(String, Option<
             }
             log(&format!("DHCP on {n}, try {round} of {DHCP_ROUNDS}"));
             let script = me.to_string_lossy();
-            if ok("udhcpc", &["-i", n, "-n", "-q", "-t", DHCP_TRIES, "-T", DHCP_TIMEOUT, "-s", &script]) {
+            let mut args = vec!["-i", n, "-n", "-t", DHCP_TRIES, "-T", DHCP_TIMEOUT, "-s", &script];
+            // Without -q it goes to the background once it has a lease.
+            if !renew {
+                args.push("-q");
+            }
+            if ok("udhcpc", &args) {
                 return Some((n.clone(), wifi));
             }
         }
@@ -147,6 +161,10 @@ pub fn dhcp_event(event: &str) {
     let var = |k: &str| std::env::var(k).unwrap_or_default();
     let (iface, ip) = (var("interface"), var("ip"));
     if !matches!(event, "deconfig" | "bound" | "renew") {
+        return;
+    }
+    // A lease renewed for the same address keeps it, and the connections on it.
+    if event == "renew" && fs::read_to_string(ADDR).is_ok_and(|a| a == ip) {
         return;
     }
     ok("ip", &["addr", "flush", "dev", &iface]);

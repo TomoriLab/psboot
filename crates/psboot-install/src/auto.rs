@@ -1,7 +1,7 @@
 //! The install a loader's stage-1 runs with the settings it hands over: on the drive the settings' `target=` names,
 //! as the platform has it. Exit 2: no network, stage-1 reboots.
 use crate::config::config;
-use crate::net::{ADDR, address, network, write_private};
+use crate::net::{ADDR, address, network_renewed, write_private};
 use crate::platform::{names, platform};
 use crate::root::Root;
 use crate::target::{self, Target};
@@ -94,7 +94,7 @@ pub fn run(root: &str) -> Res {
     };
     let missing = r.stored.missing(image);
     crate::step("Connecting to the network");
-    let Some((up, wifi)) = network(ssid, psk) else {
+    let Some((up, wifi)) = network_renewed(ssid, psk) else {
         let check =
             format!("check the Wi-Fi{} or plug in the ethernet cable", ssid.map_or(String::new(), |s| format!(" {s}")));
         if missing.is_empty() {
