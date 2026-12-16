@@ -95,6 +95,7 @@ impl Keys {
                 Press::Shift => {}
             }
         }
+        dirty |= out.caps(self.mods.caps);
         (keys, dirty || self.shown != was)
     }
 }

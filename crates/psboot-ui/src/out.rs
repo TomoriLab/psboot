@@ -194,6 +194,8 @@ pub(crate) struct Pic {
 pub(crate) struct Out {
     tty: File,
     pub(crate) pic: Option<Pic>,
+    /// Caps Lock is on, as the keys typed have it.
+    caps: bool,
     /// The pad whose buttons the hints name.
     pad: Option<pad::Profile>,
 }
@@ -241,7 +243,7 @@ impl Out {
         // The last picture's screen, still showing it: the next is drawn over it.
         if let Some(px) = crate::logo::unpark() {
             crate::logo::stop();
-            return Out { tty, pic: Some(Pic::new(px)), pad: None };
+            return Out { tty, pic: Some(Pic::new(px)), pad: None, caps: false };
         }
         let ui = option("ui");
         let order: &[&str] = match ui.as_deref() {
@@ -263,7 +265,7 @@ impl Out {
                     // The log over the boot logo stops once the picture has the screen: no console between.
                     crate::logo::stop();
                     log!("menu through {how}");
-                    return Out { tty, pic: Some(Pic::new(p)), pad: None };
+                    return Out { tty, pic: Some(Pic::new(p)), pad: None, caps: false };
                 }
                 Err(e) => log!("no {how} menu: {e}"),
             }
@@ -281,7 +283,7 @@ impl Out {
     pub(crate) fn text(mut tty: File) -> Out {
         crate::logo::stop();
         let _ = tty.write_all(b"\x1b[2J");
-        Out { tty, pic: None, pad: None }
+        Out { tty, pic: None, pad: None, caps: false }
     }
 
     /// The pad there is now; true when it is another than before, for the hints to be drawn again.
@@ -294,6 +296,15 @@ impl Out {
             p.cache.pad = self.pad.clone();
         }
         true
+    }
+
+    /// Whether Caps Lock is on now; true when that changed, for a field to be drawn again.
+    pub(crate) fn caps(&mut self, on: bool) -> bool {
+        let was = std::mem::replace(&mut self.caps, on);
+        if let Some(p) = &mut self.pic {
+            p.cache.caps = on;
+        }
+        was != on
     }
 
     pub(crate) fn cursor(&self) -> Cursor {
@@ -411,9 +422,11 @@ impl Out {
             }
             None => {
                 let (t, at) = typed.unwrap_or_default();
-                let typed = caret(t, at, size(&self.tty).1.saturating_sub(4));
+                let caps = if self.caps { format!("   [{}]", look::CAPS) } else { String::new() };
+                let typed = caret(t, at, size(&self.tty).1.saturating_sub(4 + caps.len()));
                 let (title, label, note) = (safe(title), safe(label), safe(note));
-                let s = format!("\x1b[H\x1b[J\n  {title}\n\n  {label}\n\n  {typed}\n\n  {note}\n").replace('•', "*");
+                let s =
+                    format!("\x1b[H\x1b[J\n  {title}\n\n  {label}\n\n  {typed}{caps}\n\n  {note}\n").replace('•', "*");
                 let _ = self.tty.write_all(s.as_bytes());
             }
         }

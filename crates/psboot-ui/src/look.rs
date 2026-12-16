@@ -17,6 +17,8 @@ const TITLE: f32 = 34.0;
 const TEXT: f32 = 24.0;
 const ROW: f32 = 34.0;
 const FOOT: f32 = 48.0;
+/// What a field says while Caps Lock is on.
+pub(crate) const CAPS: &str = "Caps Lock";
 /// How wide text to read is at most.
 const READING_WIDTH: f32 = 1600.0;
 
@@ -83,6 +85,8 @@ pub struct Cache {
     got: Vec<Option<Got>>,
     /// A pad's buttons that are shapes, by name, size and colour.
     buttons: HashMap<(String, usize, u32), Option<Sprite>>,
+    /// Caps Lock is on, for a field to say so.
+    pub caps: bool,
     /// Where the hints drawn last are, each by its place among those asked for.
     pub hints: Vec<(usize, Rect)>,
     /// The mark on what is not to be trusted, and its size.
@@ -676,17 +680,39 @@ fn window(f: &mut Fonts, size: f32, s: &str, at: usize, max: f32) -> (String, us
     (shown, at - a + usize::from(a > 0))
 }
 
-/// A field with the line being typed in it, `text` in bold after `label`, a caret at char `at`.
-fn field(c: &mut Canvas, f: &mut Fonts, t: &Theme, x: f32, y: f32, w: f32, h: f32, label: &str, text: &str, at: usize) {
+/// A field with the line being typed in it, `text` in bold after `label`, a caret at char `at`; `caps`: Caps Lock
+/// is on, which it says at its end.
+fn field(
+    c: &mut Canvas,
+    f: &mut Fonts,
+    t: &Theme,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    text: &str,
+    at: usize,
+    caps: bool,
+) {
     let s = c.scale();
     // In parts of its height, 72 at 1080 lines when it is the one thing asked.
     let (u, mid) = (h / 72.0, y + h / 2.0);
     let (size, base) = (34.0 * u, mid + 12.0 * u);
     c.rounded(x, y, w, h, h / 2.0, t.selection, t.selection_alpha);
     c.outline(x, y, w, h, h / 2.0, 2.0 * s, t.selection, (t.selection_alpha * 2.5).min(1.0));
+    let mut room = w - 60.0 * u;
+    if caps {
+        let (fs, ph) = (20.0 * u, 36.0 * u);
+        let pw = f.width(true, fs, CAPS) + ph;
+        let px = x + w - 18.0 * u - pw;
+        c.outline(px, mid - ph / 2.0, pw, ph, ph / 2.0, (1.5 * s).max(1.5), t.dim, 0.9);
+        f.text(c, true, fs, px + ph / 2.0, mid + fs * 0.36, t.dim, CAPS);
+        room -= pw + 6.0 * u;
+    }
     let lw = f.text(c, false, size, x + 32.0 * u, base, t.dim, label);
     let x = x + 32.0 * u + lw;
-    let (shown, at) = window(f, size, text, at, w - 60.0 * u - lw);
+    let (shown, at) = window(f, size, text, at, room - lw);
     f.text(c, true, size, x, base, t.text, &shown);
     let before: String = shown.chars().take(at).collect();
     c.rounded(x + f.width(true, size, &before), mid - 22.0 * u, 3.0 * s, 44.0 * u, 0.0, t.text, 0.8);
@@ -743,7 +769,7 @@ pub fn console(
         f.text(c, false, size, x + bw - mw, 70.0 * s, t.dim, &more);
     }
     if let Some((prompt, text, at)) = typed {
-        field(c, f, t, x, y, bw, h, prompt, text, at);
+        field(c, f, t, x, y, bw, h, prompt, text, at, cache.caps);
     }
     (per, osk.map(|o| keyboard(c, f, cache, t, o, keys_top, unit)).unwrap_or_default())
 }
@@ -784,7 +810,7 @@ pub fn entry(
     for (i, l) in lines.iter().enumerate().skip(first).take(room) {
         let y = top + step * (i - first) as f32;
         if i == at.0 {
-            field(c, f, t, x, y, bw, h, "", l, at.1);
+            field(c, f, t, x, y, bw, h, "", l, at.1, cache.caps);
         } else {
             let l = f.fit(false, size, l, bw - 60.0 * u);
             f.text(c, false, size, x + 32.0 * u, y + h / 2.0 + 12.0 * u, t.dim, &l);
@@ -826,7 +852,7 @@ pub fn prompt(
         return vec![];
     };
     let (y, h) = (top + 110.0 * s, 72.0 * s);
-    field(c, f, t, mid - bw / 2.0, y, bw, h, "", typed, at);
+    field(c, f, t, mid - bw / 2.0, y, bw, h, "", typed, at, cache.caps);
     // No more rows than leave the keyboard on the screen.
     let unit = (bw / osk::WIDTH).min(80.0 * s);
     let under = if osk.is_some() { osk::HEIGHT as f32 * unit + 52.0 * s } else { 0.0 };
@@ -1216,5 +1242,12 @@ mod tests {
         keep(&c, ".ask");
         let low = boxes.iter().map(|b| b.y + b.h).fold(0.0, f32::max);
         assert!(boxes.len() == osk.caps().len() && low < foot(&c) - 30.0, "{low}");
+        // Caps Lock says so in the field, and nowhere else.
+        let before = c.px.clone();
+        cache.caps = true;
+        prompt(&mut c, &mut f, &mut cache, &t, "fedora-bootc", label, Some(("", 0)), &note, Some(&osk), &keys);
+        keep(&c, ".caps");
+        let changed: Vec<usize> = (0..before.len()).filter(|&i| c.px[i] != before[i]).collect();
+        assert!(!changed.is_empty() && changed.iter().all(|i| i / c.w < boxes[0].y as usize && i % c.w > c.w / 2));
     }
 }

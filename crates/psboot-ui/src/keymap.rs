@@ -116,12 +116,22 @@ pub(crate) fn typed(code: u16, shift: bool, altgr: bool, caps: bool) -> Option<c
     NOW.lock().unwrap().1.as_ref().unwrap_or(&US).typed(code, shift, altgr, caps)
 }
 
+/// What the numeric keypad's keys type, as with Num Lock on, whatever the keymap: 7 to the dot are in a row.
+fn keypad(code: u16) -> Option<char> {
+    match code {
+        KEY_KPASTERISK => Some('*'),
+        KEY_KPSLASH => Some('/'),
+        KEY_KP7..=KEY_KPDOT => "789-456+1230.".chars().nth(usize::from(code - KEY_KP7)),
+        _ => None,
+    }
+}
+
 impl Keymap {
-    /// Caps Lock is Shift for a key whose shifted character is its plain one in capitals. Space is a space
-    /// where the keymap does not say.
+    /// Caps Lock is Shift for a key whose shifted character is its plain one in capitals. Space is a space and the
+    /// keypad types its digits where the keymap does not say.
     fn typed(&self, code: u16, shift: bool, altgr: bool, caps: bool) -> Option<char> {
         let Some((_, c)) = self.keys.iter().find(|k| k.0 == code) else {
-            return (code == KEY_SPACE).then_some(' ');
+            return if code == KEY_SPACE { Some(' ') } else { keypad(code) };
         };
         let at = if altgr && self.altgr { 2 } else { 0 };
         let letter = matches!((c[at], c[at + 1]), (Some(l), Some(u)) if l != u && l.to_uppercase().eq([u]));
@@ -167,6 +177,9 @@ mod tests {
     fn us() {
         assert_eq!(typing(&US, false, "P S B O O T SPACE +1 0 BACKSLASH +BACKSLASH +SLASH ^A"), "psboot !0\\|?a");
         assert_eq!(typing(&US, true, "Q +Q 1 SEMICOLON 102ND"), "Qq1;");
+        // The keypad, with any keymap and whatever is held.
+        assert_eq!(typing(&US, false, "71 72 73 74 75 76 77 78 79 80 81 82 83 55 98"), "789-456+1230.*/");
+        assert_eq!(typing(&file("fr"), true, "+79 ^82 1"), "10&");
     }
 
     #[test]
