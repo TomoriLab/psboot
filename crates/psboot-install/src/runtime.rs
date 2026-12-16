@@ -98,13 +98,25 @@ fn unpack_stored(runtime: &str, l: &Layout, dir: &Path) -> Res {
     unpack(tar, dir).map_err(|e| format!("{runtime}: {e}"))
 }
 
+/// A runtime a registry is asked for is named by its digest: under a tag the registry gives what it has now, which
+/// would run as root. A build with the tests' hooks takes a tag.
+pub(crate) fn by_digest(runtime: &str) -> Res {
+    let digest = runtime.split_once("@sha256:").map(|(_, d)| d);
+    if digest.is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Ok(());
+    }
+    if cfg!(feature = "test-hooks") {
+        log("the runtime is named by a tag, not a digest: whatever the registry has under it now");
+        return Ok(());
+    }
+    Err(format!("the installer runtime {runtime} is named by a tag, not by its digest (name@sha256:…): not run"))
+}
+
 /// The runtime into dir, by way of a file beside it: unpacked as root only once its digest is checked.
 fn fetch(runtime: &str, dir: &Path) -> Res {
+    by_digest(runtime)?;
     step("Downloading the installer");
     log(&format!("getting the installer runtime {runtime} from {}", registry_of(runtime)));
-    if !runtime.contains("@sha256:") {
-        log("it is named by a tag, not a digest: whatever the registry has under it now");
-    }
     let blob = find_layer(runtime)?;
     let packed = dir.with_extension("tar.zst");
     let r = checked(&blob, &packed).and_then(|tar| unpack(tar, dir).map_err(|e| e.to_string()));
@@ -425,5 +437,14 @@ mod tests {
                       wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n";
         assert_eq!(super::default_routes(routes), ["eth0", "wlan0"]);
         assert!(super::default_routes("Iface\tDestination\n").is_empty());
+    }
+
+    #[test]
+    fn a_runtime_by_its_digest_only() {
+        let digest = format!("ghcr.io/o/runtime@sha256:{}", "0a".repeat(32));
+        assert_eq!(super::by_digest(&digest), Ok(()));
+        for tag in ["ghcr.io/o/runtime:latest", "ghcr.io/o/runtime", "ghcr.io/o/runtime@sha256:0a", "x@sha256:"] {
+            assert_eq!(super::by_digest(tag).is_err(), !cfg!(feature = "test-hooks"), "{tag}");
+        }
     }
 }
