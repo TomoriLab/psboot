@@ -46,7 +46,7 @@ fn serial(id: u64) -> String {
 }
 
 /// ext4, btrfs, xfs, vfat, exfat, ntfs or iso9660 from the first [`PROBE`] bytes; exfat's and ntfs' labels are
-/// elsewhere.
+/// elsewhere, and vfat's is its boot sector's: [`probe_at`] reads the root directory's.
 pub fn fs_in(b: &[u8]) -> Option<Fs> {
     let text =
         |r: &[u8]| String::from_utf8_lossy(r.split(|&c| c == 0).next().unwrap_or_default()).trim_end().to_string();
@@ -97,6 +97,7 @@ pub fn probe_at(f: &File, at: u64) -> Option<Fs> {
     let label = match fs.kind {
         "exfat" => exfat_label(f, &b, at),
         "ntfs" => ntfs_label(f, &b, at),
+        "vfat" => vfat_label(f, &b, at),
         _ => None,
     };
     if let Some(l) = label {
@@ -119,6 +120,57 @@ pub fn hibernated_in(b: &[u8]) -> bool {
 pub fn hibernated(dev: &Path) -> bool {
     let mut b = Vec::with_capacity(SWAP_PAGES[4]);
     File::open(dev).and_then(|f| f.take(SWAP_PAGES[4] as u64).read_to_end(&mut b)).is_ok() && hibernated_in(&b)
+}
+
+/// The volume label among the directory entries `dir`, and whether the directory ends in them.
+fn fat_label_in(dir: &[u8]) -> (Option<String>, bool) {
+    for e in dir.as_chunks::<32>().0 {
+        match (e[0], e[11]) {
+            (0, _) => return (None, true),
+            (0xe5, _) => {}
+            // A volume label, and no part of a long name, which has that bit too.
+            (first, attr) if attr & 0x3f != 0x0f && attr & 0x18 == 0x08 => {
+                let mut name = e[..11].to_vec();
+                name[0] = if first == 0x05 { 0xe5 } else { first };
+                return (Some(String::from_utf8_lossy(&name).trim_end().to_string()), true);
+            }
+            _ => {}
+        }
+    }
+    (None, false)
+}
+
+/// The volume label entry in the root directory, which Windows sets and blkid reads; None when there is none.
+fn vfat_label(f: &File, b: &[u8], base: u64) -> Option<String> {
+    let sector = le(b, 0x0b, 2).filter(|s| s.is_power_of_two() && (512..=4096).contains(s))?;
+    let cluster = le(b, 0x0d, 1)?.checked_mul(sector).filter(|&c| c > 0)?;
+    let (fat, fats) = (le(b, 0x0e, 2)? * sector, le(b, 0x10, 1)?);
+    let read = |dir: &mut [u8], at: u64| f.read_exact_at(dir, base.checked_add(at)?).ok();
+    let found = |l: Option<String>| l.filter(|l| !l.is_empty());
+    let fat_sectors = le(b, 0x16, 2)?;
+    if fat_sectors != 0 {
+        // FAT12 and FAT16: the root directory follows the FATs.
+        let mut dir = vec![0; (le(b, 0x11, 2)? * 32).min(LABEL_READ) as usize];
+        read(&mut dir, fat + fats * fat_sectors * sector)?;
+        return found(fat_label_in(&dir).0);
+    }
+    let data = fat.checked_add(fats.checked_mul(le(b, 0x24, 4)?)?.checked_mul(sector)?)?;
+    let (mut n, mut dir) = (le(b, 0x2c, 4)?, vec![0; cluster.min(LABEL_READ) as usize]);
+    // As blkid: the root directory's first 100 clusters.
+    for _ in 0..100 {
+        if !(2..0x0fff_fff8).contains(&n) {
+            break;
+        }
+        read(&mut dir, data.checked_add((n - 2).checked_mul(cluster)?)?)?;
+        match fat_label_in(&dir) {
+            (None, false) => {}
+            (label, _) => return found(label),
+        }
+        let mut next = [0u8; 4];
+        read(&mut next, fat + n * 4)?;
+        n = u64::from(u32::from_le_bytes(next) & 0x0fff_ffff);
+    }
+    None
 }
 
 /// The volume label entry in the root directory's first cluster.
@@ -225,6 +277,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A FAT's label is its root directory's, as Windows sets it and blkid reads it; without one there, the
+    /// boot sector's.
+    #[test]
+    fn vfat_root_label() {
+        let dir = std::env::temp_dir().join(format!("psboot-probe-fat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (bits, kib) in [("12", "4096"), ("16", "16384"), ("32", "66000")] {
+            let f = dir.join(bits);
+            let mut c = Command::new("mkfs.vfat");
+            c.args(["-n", "BOOT", "-F", bits, "-C"]).arg(&f).arg(kib).stdout(std::process::Stdio::null());
+            assert!(c.status().unwrap().success(), "FAT{bits}");
+            assert_eq!(probe(&f).unwrap().label, "BOOT");
+            let mut b = std::fs::read(&f).unwrap();
+            let at = b.windows(12).position(|w| w == b"BOOT       \x08").unwrap();
+            b[at..at + 11].copy_from_slice(b"WINDOWS 10 ");
+            std::fs::write(&f, &b).unwrap();
+            assert_eq!(probe(&f).unwrap().label, "WINDOWS 10", "FAT{bits}");
+            b[at] = 0xe5;
+            std::fs::write(&f, &b).unwrap();
+            assert_eq!(probe(&f).unwrap().label, "BOOT", "FAT{bits}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Superblocks of every kind with garbage around their magic, whole or cut short: no panic.
     #[test]
     fn garbage() {
@@ -271,7 +347,7 @@ mod tests {
                         let (mut e, mut n) = (b.clone(), b.clone());
                         (e[0x6c], e[0x6d]) = (x, y);
                         (n[0x40], n[0x0d]) = (x, y);
-                        let _ = (exfat_label(&f, &e, 0), ntfs_label(&f, &n, 1 << 20));
+                        let _ = (exfat_label(&f, &e, 0), ntfs_label(&f, &n, 1 << 20), vfat_label(&f, &n, 1 << 20));
                     }
                 }
             }
