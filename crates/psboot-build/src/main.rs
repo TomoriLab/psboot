@@ -752,14 +752,26 @@ shell() {
         setsid -c sh <>"$tty" >&0 2>&1
     fi
 }
-# Leaving the shell goes back to the menu. Locked down (Secure Boot) there is no shell; a kernel without
+# Leaving the shell goes back to the menu. Locked down or under Secure Boot there is no shell; a kernel without
 # securityfs is locked down by its command line.
 locked() {
+    secure_boot && return 0
     if [ -e /sys/kernel/security/lockdown ]; then
         ! grep -q '\[none\]' /sys/kernel/security/lockdown
     else
         grep -qE '(^| )lockdown=(integrity|confidentiality)( |$)' /proc/cmdline
     fi
+}
+# As psboot has it: SecureBoot 1 and SetupMode not 1; a SecureBoot variable that does not read counts as 1.
+secure_boot() {
+    [ -d /sys/firmware/efi ] || return 1
+    v=/sys/firmware/efi/efivars
+    [ -n "$(ls $v 2>/dev/null)" ] || mount -t efivarfs efivarfs $v 2>/dev/null
+    g=8be4df61-93ca-11d2-aa0d-00e098032b8c
+    [ -e $v/SecureBoot-$g ] || return 1
+    b=$(dd if=$v/SecureBoot-$g bs=1 skip=4 count=1 2>/dev/null | tr '\000\001' 01)
+    [ "$b" = 1 ] || [ -z "$b" ] || return 1
+    [ "$(dd if=$v/SetupMode-$g bs=1 skip=4 count=1 2>/dev/null | tr '\000\001' 01)" != 1 ]
 }
 # What psboot started, which its plugins stop.
 stopped() {
