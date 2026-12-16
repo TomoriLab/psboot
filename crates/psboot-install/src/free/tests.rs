@@ -372,23 +372,28 @@ fn refused_tables() {
     assert_eq!(fs::read(&img).unwrap(), good);
     let _ = fs::remove_file(&img);
 
-    // An unused slot before a used one; slots out of the disk's order.
+    // On an Apple Silicon disk an unused slot before a used one, and slots out of the disk's order; on a PC's disk
+    // the first unused slot.
     let (img, f) = image("gap", 64 * MIB);
     let p = img.display();
-    tool(
-        "sfdisk",
-        &["--quiet"],
-        &img,
-        &format!("label: gpt\n{p}1 : start=2048, size=2048\n{p}3 : start=4096, size=2048\n"),
-    );
-    refused(&f, "slot 2 of its table is unused, and a partition comes after it");
-    tool(
-        "sfdisk",
-        &["--quiet"],
-        &img,
-        &format!("label: gpt\n{p}1 : start=8192, size=2048\n{p}2 : start=2048, size=2048\n"),
-    );
-    refused(&f, "its table is not in the disk's order: partition 2 comes before partition 1 on the disk");
+    for (isc, slot_then) in [(format!(", type={APPLE_ISC}"), None), (String::new(), Some(2))] {
+        let script = format!("label: gpt\n{p}1 : start=2048, size=2048{isc}\n{p}3 : start=4096, size=2048\n");
+        tool("sfdisk", &["--quiet"], &img, &script);
+        match slot_then {
+            None => refused(&f, "slot 2 of its table is unused, and a partition comes after it"),
+            Some(n) => assert_eq!(plan(&f, 512, None, "x").unwrap().1.n, n),
+        }
+    }
+    for (isc, slot_then) in [(format!(", type={APPLE_ISC}"), None), (String::new(), Some(3))] {
+        let script = format!("label: gpt\n{p}1 : start=8192, size=2048\n{p}2 : start=2048, size=2048{isc}\n");
+        tool("sfdisk", &["--quiet"], &img, &script);
+        match slot_then {
+            None => {
+                refused(&f, "its table is not in the disk's order: partition 2 comes before partition 1 on the disk")
+            }
+            Some(n) => assert_eq!(plan(&f, 512, None, "x").unwrap().1.n, n),
+        }
+    }
     let _ = fs::remove_file(&img);
 }
 
@@ -398,8 +403,8 @@ fn verified_not(img: &Path) {
     assert!(!String::from_utf8_lossy(&o.stdout).contains("No errors detected."));
 }
 
-/// Free space between partitions is used, the partition after it moved up; ours are removed in any order, only
-/// ours.
+/// Free space between partitions is used on a PC's disk, in the first unused slot, no other partition's number
+/// changed; ours are removed in any order, only ours, and their slots are left unused.
 #[test]
 fn between_partitions_and_removed_in_any_order() {
     let (img, f) = image("between", 64 * MIB);
@@ -409,20 +414,22 @@ fn between_partitions_and_removed_in_any_order() {
     let home = slot(&before, 512, 2);
     let mut added = vec![];
     for (label, size) in [("a", 10 * MIB), ("b", 5 * MIB)] {
-        let (was, e, _) = plan(&f, 512, Some(size), label).unwrap();
+        let (was, e, place) = plan(&f, 512, Some(size), label).unwrap();
+        assert!(!place.contains("becomes"), "{place}");
         add(&f, 512, &was, &e).unwrap();
         verified(&img, 512);
         added.push(e);
     }
     let names: Vec<String> = listed(&img, 512).into_iter().map(|p| p.4).collect();
-    assert_eq!(names, ["esp", "psboot:a", "psboot:b", "home"]);
-    assert_eq!(slot(&fs::read(&img).unwrap(), 512, 4), home);
-    assert!(removal(&f, 512, 4, None).unwrap_err().contains("its name does not start with psboot:"));
-    assert_eq!(removal(&f, 512, 3, Some("psboot:a")).unwrap_err(), "partition 3 is named psboot:b, not psboot:a");
-    for n in [2, 2] {
+    assert_eq!(names, ["esp", "home", "psboot:a", "psboot:b"]);
+    assert_eq!(slot(&fs::read(&img).unwrap(), 512, 2), home);
+    assert!(removal(&f, 512, 2, None).unwrap_err().contains("its name does not start with psboot:"));
+    assert_eq!(removal(&f, 512, 3, Some("psboot:b")).unwrap_err(), "partition 3 is named psboot:a, not psboot:b");
+    for n in [3, 4] {
         let (was, _) = removal(&f, 512, n, None).unwrap();
         delete(&f, 512, &was, n).unwrap();
         verified(&img, 512);
+        assert_eq!(slot(&fs::read(&img).unwrap(), 512, 2), home);
     }
     let after = fs::read(&img).unwrap();
     assert_eq!(outside(&before, &after, 512, &added.iter().collect::<Vec<_>>()), Vec::<u64>::new());
@@ -665,6 +672,32 @@ fn the_kernel_keeps_the_table_on_a_loop_device() {
     let names: Vec<String> =
         gpt::both(&File::open(&l.dev).unwrap(), 4096).unwrap().1.into_iter().map(|e| e.name).collect();
     assert_eq!(names[4..], ["psboot:bazzite", "RecoveryOSContainer"]);
+    drop(l);
+    let _ = fs::remove_file(&img);
+}
+
+/// On a loop device with a PC's table, free space before a partition that is mounted: a root added in the first
+/// unused slot and removed again while it stays mounted, its number the same, in the table and in the kernel.
+#[test]
+#[ignore = "needs root and losetup"]
+fn a_pcs_partitions_keep_their_numbers_on_a_loop_device() {
+    let (img, _f) = image("pcloop", 64 * MIB);
+    let script = "label: gpt\nstart=2048, size=2048, type=uefi, name=esp\nstart=100000, size=20000, name=home\n";
+    tool("sfdisk", &["--quiet"], &img, script);
+    let Some(mut l) = Loop::new(&img, 512) else { return };
+    let size = fs::metadata(&img).unwrap().len();
+    l.kernel_has_the_table(512);
+    tool("mkfs.ext4", &["-q", "-F"], Path::new(&l.part(2)), "");
+    l.mount(2);
+    let (was, e, _) = plan(&File::open(&l.dev).unwrap(), 512, Some(16 * MIB), "fedora").unwrap();
+    assert!(e.first_lba < was[1].first_lba);
+    assert_eq!(e.n, 3);
+    super::put(&l.dev, 512, size, &was, &e).unwrap();
+    l.kernel_has_the_table(512);
+    remove(&l.dev, 3, Some("psboot:fedora"), None, true).unwrap();
+    l.kernel_has_the_table(512);
+    l.umount();
+    assert_eq!(gpt::both(&File::open(&l.dev).unwrap(), 512).unwrap().1, was);
     drop(l);
     let _ = fs::remove_file(&img);
 }

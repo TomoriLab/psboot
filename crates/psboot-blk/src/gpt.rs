@@ -644,7 +644,7 @@ pub fn shifted(old: &[u8], now: &[u8], n: u32, added: bool, k: u32) -> bool {
 #[cfg(feature = "write")]
 pub fn shift(f: &File, sector: u64, was: &[Entry], n: u32, e: Option<&Entry>) -> io::Result<()> {
     let changed = |why: String| io::Error::new(io::ErrorKind::InvalidData, format!("gpt: {why}"));
-    let (mut p, mut b) = halves(f, sector).map_err(changed)?;
+    let (p, b) = halves(f, sector).map_err(changed)?;
     let len = p.h.n * p.h.size;
     let old = p.entries[..len].to_vec();
     if used(&old, p.h.size) != was {
@@ -676,9 +676,51 @@ pub fn shift(f: &File, sector: u64, was: &[Entry], n: u32, e: Option<&Entry>) ->
     if !shifted(&old, &now, n, e.is_some(), k) {
         return Err(invalid("the entries would not be the old ones moved".into()));
     }
-    let crc = crc32(&now);
+    rewrite(f, sector, (p, b), &now, |now| shifted(&old, now, n, e.is_some(), k), "not the old ones moved")
+}
+
+/// Partition `e` put in slot `e.n` of the GPT on `f`, which is unused, or, for None, partition `n` taken out of its
+/// slot; no other slot changes, and the slots need not be in the disk's order. It is written and read back as
+/// [`shift`] does it, and refused as it is, but for the order of the slots.
+#[cfg(feature = "write")]
+pub fn fill(f: &File, sector: u64, was: &[Entry], n: u32, e: Option<&Entry>) -> io::Result<()> {
+    let changed = |why: String| io::Error::new(io::ErrorKind::InvalidData, format!("gpt: {why}"));
+    let (p, b) = halves(f, sector).map_err(changed)?;
+    let old = p.entries[..p.h.n * p.h.size].to_vec();
+    if used(&old, p.h.size) != was {
+        return Err(changed("the partitions are not the ones read before".into()));
+    }
+    let used_now = was.iter().any(|x| x.n == n);
+    let slot = |i: u32| (i as usize - 1) * 128..i as usize * 128;
+    let mut now = old.clone();
+    match e {
+        Some(e) if e.n == n && (1..=p.h.n as u32).contains(&n) && !used_now => {
+            now[slot(n)].copy_from_slice(&entry_bytes(e))
+        }
+        None if used_now => now[slot(n)].fill(0),
+        _ => return Err(invalid(format!("slot {n}: no partition to put there or to take out"))),
+    }
+    let (l, _) = both(f, sector).map_err(changed)?;
+    check(&l, &used(&now, 128), f.metadata()?.len().max(seek_end(f))).map_err(invalid)?;
+    rewrite(f, sector, (p, b), &now, |read| read == now, "not the ones written")
+}
+
+/// `now` written as the entries of both copies of the GPT on `f`, which [`halves`] read as `p` and `b`, in the order
+/// [`shift`] gives. Both copies read back have to pass `ok`; else the error says that their entries are `not` so.
+#[cfg(feature = "write")]
+fn rewrite(
+    f: &File,
+    sector: u64,
+    (mut p, mut b): (Half, Half),
+    now: &[u8],
+    ok: impl Fn(&[u8]) -> bool,
+    not: &str,
+) -> io::Result<()> {
+    let changed = |why: String| io::Error::new(io::ErrorKind::InvalidData, format!("gpt: {why}"));
+    let len = now.len();
+    let crc = crc32(now);
     for half in [&mut b, &mut p] {
-        half.entries[..len].copy_from_slice(&now);
+        half.entries[..len].copy_from_slice(now);
         let s = &mut half.sector;
         put(s, 88, crc as u64, 4);
         put(s, 16, 0, 4);
@@ -689,8 +731,8 @@ pub fn shift(f: &File, sector: u64, was: &[Entry], n: u32, e: Option<&Entry>) ->
         f.sync_data()?;
     }
     let (p, b) = halves(f, sector).map_err(|e| changed(format!("read back: {e}")))?;
-    if [&p, &b].iter().any(|h| !shifted(&old, &h.entries[..len], n, e.is_some(), k)) {
-        return Err(changed("read back, its entries are not the old ones moved".into()));
+    if [&p, &b].iter().any(|h| !ok(&h.entries[..len])) {
+        return Err(changed(format!("read back, its entries are {not}")));
     }
     Ok(())
 }
@@ -999,6 +1041,38 @@ mod write_tests {
             let holed = [was[0].clone(), Entry { n: 3, ..theirs.clone() }];
             write(&f, &l, &holed).unwrap();
             assert_eq!(kind(shift(&f, sector, &holed, 2, Some(&new))), io::ErrorKind::InvalidData);
+            let _ = std::fs::remove_file(&img);
+        }
+    }
+
+    /// A partition put in an unused slot and taken out again, nothing else in the table moved: slots that are not
+    /// in the disk's order, and one unused before a used one, are fine.
+    #[test]
+    fn a_slot_filled() {
+        for sector in [512u64, 4096] {
+            let (img, f) = image(&format!("fill-{sector}"), 8 << 20);
+            let last = (8 << 20) / sector - 1;
+            let l = Layout::new(sector, 0, last, 128, DISK);
+            let mib = (1 << 20) / sector;
+            let holed = [part(1, ESP, 5 * mib, 6 * mib - 1, "esp"), part(3, LINUX_DATA, mib, 2 * mib - 1, "theirs")];
+            write(&f, &l, &holed).unwrap();
+            let before = std::fs::read(&img).unwrap();
+            let new = part(2, LINUX_DATA, 3 * mib, 4 * mib - 1, "psboot:x");
+            fill(&f, sector, &holed, 2, Some(&new)).unwrap();
+            let now = [holed[0].clone(), new.clone(), holed[1].clone()];
+            assert_eq!(both(&f, sector), Ok((l.clone(), now.to_vec())));
+            // Refused, nothing written: a used slot, slot 0, a slot past the table's, nothing to take out.
+            let kind = |r: io::Result<()>| r.unwrap_err().kind();
+            let at = |n: u32| Entry { n, ..part(n, LINUX_DATA, 6 * mib, 7 * mib - 1, "y") };
+            let after = std::fs::read(&img).unwrap();
+            assert_eq!(kind(fill(&f, sector, &now, 3, Some(&at(3)))), io::ErrorKind::InvalidInput);
+            assert_eq!(kind(fill(&f, sector, &now, 0, Some(&at(0)))), io::ErrorKind::InvalidInput);
+            assert_eq!(kind(fill(&f, sector, &now, 129, Some(&at(129)))), io::ErrorKind::InvalidInput);
+            assert_eq!(kind(fill(&f, sector, &now, 4, None)), io::ErrorKind::InvalidInput);
+            assert_eq!(kind(fill(&f, sector, &holed, 4, Some(&at(4)))), io::ErrorKind::InvalidData);
+            assert_eq!(std::fs::read(&img).unwrap(), after);
+            fill(&f, sector, &now, 2, None).unwrap();
+            assert_eq!(std::fs::read(&img).unwrap(), before);
             let _ = std::fs::remove_file(&img);
         }
     }

@@ -1,7 +1,7 @@
 //! psboot-install: psboot's own installer, psboot_install with the generic platform ([`psboot_install::generic`]),
 //! as psboot's "Install Linux…" runs it: a new partition in a drive's free space, nothing on another partition
-//! changed but the number of those after it; `remove` deletes one again; `update` puts psboot's new boot files on its
-//! ESP.
+//! changed but, on a Mac's disk, the number of those after it; `remove` deletes one again; `update` puts
+//! psboot's new boot files on its ESP.
 use psboot_images::installer::CONF;
 use psboot_install::generic::{self, GENERIC};
 use psboot_install::platform::{self, Platform};
@@ -12,7 +12,7 @@ use std::process::exit;
 
 const USAGE: &str = "\
 Installs a Linux image from an image list in a new partition in a drive's free space, nothing on the drive's
-other partitions changed but the number of those after it: psboot's Install Linux… runs it.
+other partitions changed but, on a Mac's disk, the number of those after it: psboot's Install Linux… runs it.
 
 Usage:
   psboot-install auto ROOT --settings FILE [--net IFACE]

@@ -1,7 +1,7 @@
 //! psboot's own installer, psboot-install, where a platform's build put it in psboot's initramfs with its config
 //! (psboot_images::installer): the image in a new partition in a drive's free space, sized here, nothing on another
-//! partition changed but the number of those after it, composefs's boot files on psboot's ESP beside psboot's; and
-//! "Remove Linux…", which deletes such a partition again, with its boot entries on that ESP.
+//! partition changed but, on a Mac's disk, the number of those after it, composefs's boot files on psboot's ESP
+//! beside psboot's; and "Remove Linux…", which deletes such a partition again, with its boot entries on that ESP.
 use super::{Doing, Drive, Found, Installer, Line, Outcome, Room, Screens, Target, line, model, run_child, size};
 use crate::log;
 use crate::stores::{part_node, with_store};
