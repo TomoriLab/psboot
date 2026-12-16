@@ -92,7 +92,8 @@ none does, or the last two say 0 (`menu-hidden`), there is no menu, as in system
   firmware, which has the keyboard sooner than Linux on some machines
 - no root is found, or an entry did not start
 
-loader.conf as systemd-boot reads it:
+loader.conf as systemd-boot reads it, with the keys in `loader/keys/` beside it, from the ESP psboot was started from;
+where that has neither, from the root the menu starts on:
 
 - `preferred`, `default`, `editor`, `auto-entries`, `auto-firmware`, `auto-reboot`, `auto-poweroff`
 - `beep`: a PC's speaker; not under Secure Boot
