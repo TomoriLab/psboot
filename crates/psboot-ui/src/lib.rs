@@ -33,7 +33,7 @@ mod typing;
 
 pub use beep::beeps;
 pub use bind::{Hot, keys};
-pub use dialogs::{Busy, busy, confirm, read, show, tell};
+pub use dialogs::{Busy, busy, confirm, confirm_to, read, show, tell};
 pub use input::{held, key_down, key_held};
 pub use logo::{entry as logo_entry, now as logo_log_now, start as logo_log};
 pub use menu::{Bar, Choice, Item, Menu, Typed, again, choose, let_go};

@@ -162,9 +162,11 @@ PLUGINS=<set>,...       the only plugins to make, default every set not in WITH
 SETS=<dir>              more sets, or ones in place of the built-in ones
 STUB=<psboot-stub.efi>  the UKI's stub in place of systemd-stub
 PSBOOTCTL=<psbootctl>   in the UKI (made on STUB without ukify, a shell then runs it)
-BUILD=<build>           the UKI's version, <crate version>+<build>, by which psbootctl update orders them
+BUILD=<build>           the UKI's version, <release>+<build>, by which psbootctl update orders them
 SIGN_KEY=<key.pem>      with SIGN_CERT=<cert.pem>: the UKI signed (by ukify) and the plugins
 UKIFY_ARGS=<args>       more ukify arguments (the UKI is then made by ukify)
+PSBOOT_<NAME>=          as <NAME>= (each above but SETS and PSBOOTCTL), which it wins over; BUILD's is
+                        PSBOOT_BUILD_ID
 A set's programs (each given, or the set makes no plugin):",
     );
     for s in sets().unwrap_or_default().iter().filter(|s| !s.bins.is_empty()) {
@@ -176,6 +178,12 @@ A set's programs (each given, or the set makes no plugin):",
 
 fn copy(from: &Path, to: &Path) -> Result {
     fs::copy(from, to).map(|_| ()).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// depmod, also where PATH lacks /usr/sbin (a user's shell on Debian).
+fn depmod() -> Command {
+    let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("depmod").exists()));
+    Command::new(if found { "depmod" } else { "/usr/sbin/depmod" })
 }
 
 fn run(c: &mut Command) -> Result {
@@ -221,8 +229,31 @@ fn plain(vmlinuz: &Path, to: &Path) -> Result {
         .and_then(|k| copy(&k, to))
 }
 
+/// The inputs that are read as PSBOOT_<name> too, which wins; BUILD as PSBOOT_BUILD_ID, since PSBOOT_BUILD names
+/// psboot-build itself in the scripts. Not SETS: for cargo, PSBOOT_SETS is the built-in sets' directory.
+const LONG: [&str; 13] = [
+    "ARCH",
+    "KVER",
+    "NAME",
+    "WITH",
+    "BUSYBOX",
+    "FIRMWARE",
+    "INITRD_ONLY",
+    "PLUGINS",
+    "STUB",
+    "BUILD",
+    "SIGN_KEY",
+    "SIGN_CERT",
+    "UKIFY_ARGS",
+];
+
 fn env(k: &str) -> String {
-    std::env::var(k).unwrap_or_default()
+    let long = match k {
+        "BUILD" => Some("PSBOOT_BUILD_ID".into()),
+        k if LONG.contains(&k) => Some(format!("PSBOOT_{k}")),
+        _ => None,
+    };
+    long.and_then(|l| std::env::var(l).ok()).or_else(|| std::env::var(k).ok()).unwrap_or_default()
 }
 
 fn build(psboot: &str, tree: &str, out: &str, cmdline: &str) -> Result {
@@ -253,7 +284,7 @@ fn build(psboot: &str, tree: &str, out: &str, cmdline: &str) -> Result {
                 return Err(format!("{}: no such kernel", kdir.display()));
             }
             if !kdir.join("modules.dep").exists() {
-                run(Command::new("depmod").arg("-b").arg(r.parent().unwrap().parent().unwrap()).arg(&kver))?;
+                run(depmod().arg("-b").arg(r.parent().unwrap().parent().unwrap()).arg(&kver))?;
             }
             Some((kdir, kver))
         }
@@ -450,7 +481,7 @@ fn stage<'a>(
             add(&format!("lib/modules/{kver}/{f}"), None, mode_of(&kdir.join(f)), &b)?;
         }
     }
-    run(Command::new("depmod").arg("-b").arg(w).arg(kver))?;
+    run(depmod().arg("-b").arg(w).arg(kver))?;
     for e in fs::read_dir(w.join("lib/modules").join(kver)).map_err(|e| e.to_string())?.flatten() {
         if e.file_name().to_string_lossy().starts_with("modules.") {
             files.insert(e.path(), (None, 0o644));
@@ -548,9 +579,14 @@ fn kernel(arch: &str, tree: &Path, kdir: &Path, kver: &str, out: &Path) -> Resul
 /// it under Secure Boot.
 const SIGNED: &str = "lockdown=integrity";
 
-/// The UKI's version of a build: in CI `nightly.<commit's UTC time, YYYYMMDDhhmmss>-g<commit>`.
+/// The UKI's .sbat when psboot-build makes it, as ukify's when neither stub nor kernel has one: shim checks it.
+const SBAT: &str = "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md
+uki,1,UKI,uki,1,https://uapi-group.org/specifications/specs/unified_kernel_image/
+";
+
+/// The UKI's version of a build: `<commit's UTC time, YYYYMMDDhhmm>g<commit>` (build/psboot.sh).
 fn version(build: &str) -> Option<String> {
-    Some(build).filter(|b| !b.is_empty()).map(|b| format!("{}+{b}", env!("CARGO_PKG_VERSION")))
+    Some(build).filter(|b| !b.is_empty()).map(|b| psboot_core::uki::version(env!("CARGO_PKG_VERSION"), b))
 }
 
 /// SIGN_KEY= and SIGN_CERT=, which sign the UKI and the plugins: both or neither.
@@ -562,7 +598,7 @@ fn signing(key: &str, cert: &str) -> Result<Option<(String, String)>> {
     }
 }
 
-/// PSBOOTCTL= gzipped, for the UKI's [`psboot_core::uki::CTL`] section.
+/// PSBOOTCTL= gzipped, for the UKI's [`psboot_formats::pe::CTL`] section.
 fn psbootctl() -> Result<Option<Vec<u8>>> {
     let c = env("PSBOOTCTL");
     if c.is_empty() {
@@ -604,11 +640,12 @@ fn uki(
         if !cmdline.is_empty() {
             parts.push((".cmdline", cmdline.as_bytes()));
         }
+        parts.extend([(".uname", kver.as_bytes()), (".sbat", SBAT.as_bytes())]);
         parts.extend([(".initrd", &initrd[..]), (".linux", &linux[..])]);
         if let Some(c) = &ctl {
-            parts.push((psboot_core::uki::CTL, c));
+            parts.push((psboot_formats::pe::CTL, c));
         }
-        let b = psboot_core::uki::build(&read(Path::new(&stub))?, &parts).map_err(|e| format!("{stub}: {e}"))?;
+        let b = psboot_formats::pe::build(&read(Path::new(&stub))?, &parts).map_err(|e| format!("{stub}: {e}"))?;
         return fs::write(to, b).map_err(|e| format!("{}: {e}", to.display()));
     }
     let mut u = Command::new("ukify");
@@ -626,7 +663,7 @@ fn uki(
     if let Some(c) = &ctl {
         let gz = dir.join("psbctl.gz");
         fs::write(&gz, c).map_err(|e| format!("{}: {e}", gz.display()))?;
-        u.arg(format!("--section={}:@{}", psboot_core::uki::CTL, gz.display()));
+        u.arg(format!("--section={}:@{}", psboot_formats::pe::CTL, gz.display()));
     }
     if let Some((key, cert)) = keys {
         u.args(["--secureboot-private-key", key, "--secureboot-certificate", cert]);
@@ -715,14 +752,26 @@ shell() {
         setsid -c sh <>"$tty" >&0 2>&1
     fi
 }
-# Leaving the shell goes back to the menu. Locked down (Secure Boot) there is no shell; a kernel without
+# Leaving the shell goes back to the menu. Locked down or under Secure Boot there is no shell; a kernel without
 # securityfs is locked down by its command line.
 locked() {
+    secure_boot && return 0
     if [ -e /sys/kernel/security/lockdown ]; then
         ! grep -q '\[none\]' /sys/kernel/security/lockdown
     else
         grep -qE '(^| )lockdown=(integrity|confidentiality)( |$)' /proc/cmdline
     fi
+}
+# As psboot has it: SecureBoot 1 and SetupMode not 1; a SecureBoot variable that does not read counts as 1.
+secure_boot() {
+    [ -d /sys/firmware/efi ] || return 1
+    v=/sys/firmware/efi/efivars
+    [ -n "$(ls $v 2>/dev/null)" ] || mount -t efivarfs efivarfs $v 2>/dev/null
+    g=8be4df61-93ca-11d2-aa0d-00e098032b8c
+    [ -e $v/SecureBoot-$g ] || return 1
+    b=$(dd if=$v/SecureBoot-$g bs=1 skip=4 count=1 2>/dev/null | tr '\000\001' 01)
+    [ "$b" = 1 ] || [ -z "$b" ] || return 1
+    [ "$(dd if=$v/SetupMode-$g bs=1 skip=4 count=1 2>/dev/null | tr '\000\001' 01)" != 1 ]
 }
 # What psboot started, which its plugins stop.
 stopped() {
@@ -778,7 +827,7 @@ fn uki_of(stub: &str, out: &str, args: &[&str]) -> Result {
     let parts = sections(args)?;
     let parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, b)| (n.as_str(), &b[..])).collect();
     let b = fs::read(stub).map_err(|e| format!("{stub}: {e}"))?;
-    let b = psboot_core::uki::build(&b, &parts).map_err(|e| format!("{stub}: {e}"))?;
+    let b = psboot_formats::pe::build(&b, &parts).map_err(|e| format!("{stub}: {e}"))?;
     fs::write(out, b).map_err(|e| format!("{out}: {e}"))
 }
 
@@ -949,10 +998,17 @@ mod tests {
     }
 
     #[test]
+    fn sbat_is_shims_csv() {
+        assert!(SBAT.starts_with("sbat,1,") && SBAT.ends_with('\n'));
+        assert!(SBAT.lines().all(|l| l.split(',').count() == 6));
+    }
+
+    #[test]
     fn build_version() {
         assert_eq!(version(""), None);
-        let v = version("nightly.20261209000000-gabc1234").unwrap();
-        assert_eq!(v, format!("{}+nightly.20261209000000-gabc1234", env!("CARGO_PKG_VERSION")));
+        let v = version("20261209000000gabc1234").unwrap();
+        assert_eq!(v, format!("{}+20261209000000gabc1234", env!("CARGO_PKG_VERSION")));
+        assert!(psboot_core::uki::newer(&v, env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

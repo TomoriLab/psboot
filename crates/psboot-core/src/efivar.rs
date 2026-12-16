@@ -41,10 +41,22 @@ pub fn there() -> bool {
     true
 }
 
-/// Whether the firmware enforces Secure Boot: it is on, and not in setup mode.
+/// Whether the firmware enforces Secure Boot: it is on, and not in setup mode. A SecureBoot variable that is
+/// there but does not read counts as on.
 pub fn secure_boot() -> bool {
-    let byte = |n| fs::read(path(&name(n, GLOBAL))).ok().and_then(|v| v.get(4).copied());
-    there() && enforced(byte("SecureBoot"), byte("SetupMode"))
+    if !there() {
+        return false;
+    }
+    let read = |n| fs::read(path(&name(n, GLOBAL)));
+    enforced(secure_boot_byte(read("SecureBoot")), read("SetupMode").ok().and_then(|v| v.get(4).copied()))
+}
+
+fn secure_boot_byte(read: io::Result<Vec<u8>>) -> Option<u8> {
+    match read {
+        Ok(v) => Some(v.get(4).copied().unwrap_or(1)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(1),
+    }
 }
 
 fn enforced(secure_boot: Option<u8>, setup_mode: Option<u8>) -> bool {
@@ -126,5 +138,16 @@ mod tests {
         assert!(
             !super::enforced(Some(1), Some(1)) && !super::enforced(Some(0), Some(0)) && !super::enforced(None, None)
         );
+    }
+
+    #[test]
+    fn a_secure_boot_variable_that_does_not_read_is_on() {
+        use std::io::{Error, ErrorKind};
+        let byte = super::secure_boot_byte;
+        assert_eq!(byte(Err(Error::from(ErrorKind::NotFound))), None);
+        assert_eq!(byte(Err(Error::from(ErrorKind::PermissionDenied))), Some(1));
+        assert_eq!(byte(Err(Error::other("EIO"))), Some(1));
+        assert_eq!(byte(Ok(vec![6, 0, 0, 0])), Some(1));
+        assert_eq!(byte(Ok(vec![6, 0, 0, 0, 0])), Some(0));
     }
 }

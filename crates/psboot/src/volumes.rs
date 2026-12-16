@@ -1,8 +1,8 @@
-//! Roots in LUKS volumes and on LVM ([`psboot_dm`]): a locked volume asks its passphrase, and a trusted entry's
-//! initrd gets it.
+//! Roots in LUKS volumes and on LVM ([`psboot_dm`]): a locked volume asks its passphrase, and a trusted entry whose
+//! root is in that volume gets it in its initrd.
 use crate::Plugin;
 #[cfg(feature = "luks")]
-use crate::{Boot, Picked, Place, fail, log, title, ui};
+use crate::{Boot, Picked, Place, failed_boot, log, title, ui};
 #[cfg(feature = "luks")]
 use psboot_dm::luks;
 #[cfg(feature = "luks")]
@@ -36,9 +36,10 @@ fn unlock() -> bool {
         let label = format!("Passphrase for {}", names.join(", "));
         log!("{label}?");
         let Some(pass) = ui::secret(title(), &label, &note) else { return false };
+        let pass = luks::Secret::new(pass.into_bytes());
         let mut opened = false;
         for v in &locked {
-            match v.open(pass.as_bytes()) {
+            match v.open(&pass) {
                 Ok(o) => opened |= o,
                 Err(e) => log!("{}: {e}", v.dev.display()),
             }
@@ -90,7 +91,7 @@ impl Plugin for Volumes {
             }
             return;
         }
-        b.initrd =
-            luks::with_keys(&b.initrd, &b.dev).unwrap_or_else(|e| fail(format!("cannot add the passphrases: {e}")));
+        b.initrd = luks::with_keys(&b.initrd, &b.dev)
+            .unwrap_or_else(|e| failed_boot(format!("cannot add the passphrases: {e}")));
     }
 }

@@ -1,12 +1,13 @@
 #!/bin/bash
 # Usage: build/kernel.sh <out>                psboot's kernel as <out>/lib/modules/<kver>/ (vmlinuz, modules)
 #        build/kernel.sh update [<version>]  kernel/<arch>.config and kernel/version brought to that release
-# ARCH=x86_64|aarch64 (default: this machine's), KERNEL_SRC=<dir to keep the unpacked source in>
+# PSBOOT_ARCH= or ARCH=x86_64|aarch64 (default: this machine's), KERNEL_SRC=<dir to keep the unpacked source in>
 # KERNEL_TREE=<kernel source, used as it is, in place of kernel/version's>, KERNEL_CONFIG=<file: lines after kernel/<arch>.config's>
+# PSBOOT_SOURCES=<dir: build/sources.sh's downloads, no network>, PSBOOT_JOBS=<make jobs, default nproc>
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-ARCH="${ARCH:-$(uname -m)}"
+ARCH="${PSBOOT_ARCH:-${ARCH:-$(uname -m)}}"
 case "$ARCH" in
 x86_64) KARCH=x86_64 IMAGE=arch/x86/boot/bzImage TARGET=bzImage ;;
 aarch64) KARCH=arm64 IMAGE=arch/arm64/boot/vmlinuz.efi TARGET=vmlinuz.efi ;;
@@ -19,7 +20,7 @@ update)
     V="${2:-$V}"
     [ -z "${KERNEL_TREE:-}${KERNEL_CONFIG:-}" ] || { echo "update: kernel.org's source and kernel/$ARCH.config alone" >&2 && exit 1; }
     ;;
-"") sed -n '2,5s/^# //p' "$0" >&2 && exit 2 ;;
+"") sed -n '2,6s/^# //p' "$0" >&2 && exit 2 ;;
 *) OUT="$(realpath -m "$1")" && mkdir -p "$OUT" ;;
 esac
 
@@ -35,13 +36,14 @@ elif [ "$(cat "$SRC/.psboot-version" 2>/dev/null)" != "$V" ]; then
     fi
     rm -rf "$SRC" && mkdir -p "$SRC"
     url="https://cdn.kernel.org/pub/linux/kernel/v${V%%.*}.x"
-    curl -sSfL "$url/linux-$V.tar.xz" -o "$TMP/linux.tar.xz"
+    get() { if [ -n "${PSBOOT_SOURCES:-}" ]; then cp "$PSBOOT_SOURCES/$1" "$TMP/$1"; else curl -sSfL "$url/$1" -o "$TMP/$1"; fi; }
+    get "linux-$V.tar.xz" && get sha256sums.asc
     # kernel.org's checksum autosigner signs sha256sums.asc.
     gpg -q --dearmor < "$HERE/kernel/kernel.org-autosigner.asc" > "$TMP/keyring.gpg"
-    curl -sSfL "$url/sha256sums.asc" | gpgv -q --keyring "$TMP/keyring.gpg" --output - | grep " linux-$V.tar.xz$" |
-        sed "s|linux-$V.tar.xz|$TMP/linux.tar.xz|" | sha256sum -c --quiet
-    tar -xJf "$TMP/linux.tar.xz" -C "$SRC" --strip-components=1
-    rm "$TMP/linux.tar.xz"
+    gpgv -q --keyring "$TMP/keyring.gpg" --output - "$TMP/sha256sums.asc" | grep " linux-$V.tar.xz$" |
+        sed "s|linux-$V.tar.xz|$TMP/linux-$V.tar.xz|" | sha256sum -c --quiet
+    tar -xJf "$TMP/linux-$V.tar.xz" -C "$SRC" --strip-components=1
+    rm "$TMP/linux-$V.tar.xz"
     echo "$V" > "$SRC/.psboot-version"
 fi
 k() { make -s -C "$SRC" ARCH="$KARCH" "$@"; }
@@ -69,7 +71,7 @@ done
     exit 1
 }
 
-k -j"$(nproc)" "$TARGET" modules
+k -j"${PSBOOT_JOBS:-$(nproc)}" "$TARGET" modules
 rm -rf "$OUT/lib/modules"
 k INSTALL_MOD_PATH="$OUT" INSTALL_MOD_STRIP=1 modules_install
 KVER="$(k kernelrelease)"

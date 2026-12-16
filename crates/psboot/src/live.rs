@@ -221,7 +221,7 @@ fn boot(t: &Try) -> String {
             let (dev, spec, id, extra, trusted) = (PathBuf::new(), String::new(), String::new(), vec![], false);
             let file = kernel.clone();
             let stub = Stub::other();
-            crate::launch(Boot { dev, spec, id, title, kernel, initrd, options, extra, file, trusted, stub })
+            crate::boot::launch(Boot { dev, spec, id, title, kernel, initrd, options, extra, file, trusted, stub })
         }
         Err(e) => {
             let _ = fs::remove_dir_all(&dir);
@@ -260,7 +260,7 @@ fn read(p: &Path, max: u64) -> Result<Vec<u8>, String> {
     if m.len() > max {
         return Err(format!("{}: more than {} MiB", p.display(), max >> 20));
     }
-    fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
+    psboot_core::read_file(p, max).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// The live /init, what tells it where the image is, and the modules' cpio's files.

@@ -84,6 +84,30 @@ pub fn quote(s: &str) -> String {
 /// Lists and objects nest this deep: the parser recurses, and its input can be anyone's.
 const DEPTH: usize = 64;
 
+/// How long the number at the start of `b` is, as JSON writes one: `-`, a whole part with no 0 before it, then a
+/// fraction and an exponent that have digits when they are there.
+fn number(b: &[u8]) -> Option<usize> {
+    let digits = |at: usize| b[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut i = (b.first() == Some(&b'-')) as usize;
+    let whole = digits(i);
+    if whole == 0 || (whole > 1 && b[i] == b'0') {
+        return None;
+    }
+    i += whole;
+    if b.get(i) == Some(&b'.') {
+        let n = digits(i + 1);
+        (n > 0).then_some(())?;
+        i += 1 + n;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let sign = matches!(b.get(i + 1), Some(b'+' | b'-')) as usize;
+        let n = digits(i + 1 + sign);
+        (n > 0).then_some(())?;
+        i += 1 + sign + n;
+    }
+    Some(i)
+}
+
 struct Parser<'a>(&'a [u8], usize);
 
 impl Parser<'_> {
@@ -144,7 +168,7 @@ impl Parser<'_> {
             b'f' => self.word("false", Json::Bool(false)),
             b'n' => self.word("null", Json::Null),
             _ => {
-                let n = self.0[self.1..].iter().take_while(|b| b"+-.eE0123456789".contains(b)).count();
+                let n = number(&self.0[self.1..])?;
                 let t = core::str::from_utf8(&self.0[self.1..self.1 + n]).ok()?;
                 let v: f64 = t.parse().ok()?;
                 // One past what a float holds is no number: it would be an infinity, or a 0 that was not written.
@@ -181,10 +205,11 @@ impl Parser<'_> {
                                 u32::from_str_radix(h, 16).ok()
                             };
                             let mut u = hex(self)?;
-                            // A surrogate pair.
+                            // A surrogate pair: the second is a low one, or it is no character.
                             if (0xd800..0xdc00).contains(&u) && self.0[self.1..].starts_with(b"\\u") {
                                 self.1 += 2;
-                                u = 0x10000 + ((u - 0xd800) << 10) + hex(self)?.checked_sub(0xdc00)?;
+                                let low = hex(self).filter(|l| (0xdc00..0xe000).contains(l))?;
+                                u = 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
                             }
                             char::from_u32(u)?
                         }
@@ -227,5 +252,20 @@ mod tests {
         let deep = |n: usize| Json::parse(&format!("{}1{}", "[".repeat(n), "]".repeat(n)));
         assert!(deep(DEPTH).is_some() && deep(DEPTH + 1).is_none() && deep(50_000).is_none());
         assert!(Json::parse(&"{\"a\":".repeat(50_000)).is_none() && Json::parse(r#""\ud800\u0041""#).is_none());
+    }
+
+    /// Numbers as JSON writes them and no others; of surrogates, a high one and then a low one.
+    #[test]
+    fn numbers_and_surrogates() {
+        assert_eq!(
+            Json::parse("[0, -0, 10, 1.5, -2e3, 2E+3, 25e-1]"),
+            Json::parse("[0, 0, 10, 1.5, -2000, 2000, 2.5]")
+        );
+        let not = ["+1", "01", "-01", ".5", "1.", "-.5", "1e", "1e+", "-", "1.e2", "1.5.2", "0x1", "--1", "1-2"];
+        assert!(not.iter().all(|n| Json::parse(n).is_none()));
+        // Escapes of UTF-16 units, a space between them.
+        let escaped = |units: &str| Json::parse(&format!("\"\\u{}\"", units.replace(' ', "\\u")));
+        assert_eq!(escaped("d83d de00"), Some(Json::Str("\u{1f600}".into())));
+        assert!(["d800 ffff", "d800 e000", "d800 d800", "dc00", "d800"].iter().all(|u| escaped(u).is_none()));
     }
 }

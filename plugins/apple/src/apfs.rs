@@ -28,7 +28,7 @@ pub fn gpt(read: &dyn Fn(u64, &mut [u8]) -> bool, sector: u64) -> Vec<Part> {
         return vec![];
     }
     let mut t = vec![0u8; count * size];
-    if !read(at * sector, &mut t) {
+    if !at.checked_mul(sector).is_some_and(|at| read(at, &mut t)) {
         return vec![];
     }
     let parts = t.chunks_exact(size).enumerate();
@@ -68,17 +68,22 @@ pub fn groups(read: &dyn Fn(u64, &mut [u8]) -> bool) -> Vec<Group> {
     if !(4096..=65536).contains(&bs) {
         return vec![];
     }
+    // A block by its number, which is the disk's word: one past what an offset holds is not there.
+    let block = |n: u64, b: &mut [u8]| n.checked_mul(bs).is_some_and(|at| read(at, b));
     // The newest superblock in the checkpoint area.
     let (base, blocks) = (le64(&sb, 112), le32(&sb, 104) as u64);
     let mut c = vec![0u8; NX_SIZE];
     for i in 0..blocks.min(1024) {
-        if read((base + i) * bs, &mut c) && &c[32..36] == NX_MAGIC && le64(&c, 16) > le64(&sb, 16) {
+        if base.checked_add(i).is_some_and(|n| block(n, &mut c))
+            && &c[32..36] == NX_MAGIC
+            && le64(&c, 16) > le64(&sb, 16)
+        {
             sb.copy_from_slice(&c);
         }
     }
     let mut omap = [0u8; 88];
     let mut node = vec![0u8; bs as usize];
-    if !read(le64(&sb, 160) * bs, &mut omap) || !read(le64(&omap, 48) * bs, &mut node) {
+    if !block(le64(&sb, 160), &mut omap) || !block(le64(&omap, 48), &mut node) {
         return vec![];
     }
     let mut found: Vec<Group> = vec![];
@@ -86,7 +91,7 @@ pub fn groups(read: &dyn Fn(u64, &mut [u8]) -> bool) -> Vec<Group> {
     for i in 0..MAX_FILE_SYSTEMS {
         let oid = le64(&sb, 184 + 8 * i);
         let Some(at) = (oid != 0).then(|| lookup(&node, oid)).flatten() else { continue };
-        if !read(at * bs, &mut asb) {
+        if !block(at, &mut asb) {
             continue;
         }
         let id: [u8; 16] = asb[1008..1024].try_into().unwrap();
@@ -151,6 +156,14 @@ mod tests {
             true
         };
         assert_eq!(gpt(&read, 4096), vec![Part { n: 2, kind: APFS, id: [7; 16], first: 6, last: 9 }]);
+        // A table at a sector no offset holds is not read.
+        let mut far = disk.clone();
+        far[4096 + 72..4096 + 80].copy_from_slice(&u64::MAX.to_le_bytes());
+        let read = |at: u64, b: &mut [u8]| {
+            b.copy_from_slice(&far[at as usize..at as usize + b.len()]);
+            true
+        };
+        assert_eq!(gpt(&read, 4096), vec![]);
     }
 
     #[test]

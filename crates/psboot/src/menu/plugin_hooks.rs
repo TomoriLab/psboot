@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// The hooks only [`crate::run`] and [`crate::launch`] call, or the menu's screen, or [`crate::setup`], which
+/// The hooks only [`crate::run`] and [`crate::boot::launch`] call, or the menu's screen, or [`crate::setup`], which
 /// unmounts /mnt: implemented below, so their signatures are pinned, but not called.
 const PINNED: [&str; 18] = [
     "not_passed",
@@ -255,11 +255,11 @@ fn every_hook() {
     crate::set_name("hooks");
     assert_eq!(crate::name(), "hooks");
 
-    assert!(crate::options().contains(&"hooks.test"));
+    assert!(crate::opts::options().contains(&"hooks.test"));
     bls::add_layout(HOOKS.layout().unwrap());
     assert_eq!(bls::tree_of(&["quiet".into(), "hooks.tree=a/b".into()]).as_deref(), Some("a/b"));
     assert!(crate::never_menu(&Opts::default()) && crate::no_menu(&Opts::default()));
-    assert!(crate::has_modules("hooks") && !crate::has_modules("bt"));
+    assert!(crate::host::has_modules("hooks") && !crate::host::has_modules("bt"));
     assert_eq!(crate::load_modules("menu"), ["menu-driver"]);
     assert!(crate::uefi_stand_in());
     // Nothing there: the devices are made, the plugin unlocks one and says more came, and psboot looks again.
@@ -277,7 +277,7 @@ fn every_hook() {
     assert!(came(&late) && late.borrow()[0].dev == Path::new("/run/hooks"));
     // Behind the menu: a look each second with the devices made, and nothing unlocked, which may ask on the screen;
     // no note while it looks or at the end of the wait: the log has both.
-    let search = crate::Search::new(Duration::ZERO, std::time::Instant::now());
+    let search = crate::search::Search::new(Duration::ZERO, std::time::Instant::now());
     let none = vec!["/dev/psboot-hooks-none".to_string()];
     super::behind(crate::Behind { specs: none, search, what: "psboot.root=none not".into(), wait: Duration::ZERO });
     assert!(super::notes().iter().all(|n| !n.contains("psboot.root")));
@@ -289,6 +289,9 @@ fn every_hook() {
     if crate::policy().console {
         console().expect("the plugin's command line")();
         assert!(OPENED.load(Ordering::Relaxed));
+    } else {
+        // Locked down there is none, the plugin's either.
+        assert!(console().is_none() && crate::plugins().iter().any(|p| p.console().is_some()));
     }
     crate::stop();
     assert_eq!(times("stop"), 1);
@@ -306,7 +309,7 @@ fn every_hook() {
     hooks.extend(PINNED);
     hooks.sort();
     hooks.dedup();
-    let mut all = declared(include_str!("../lib.rs"), "pub trait Plugin: Sync {");
+    let mut all = declared(include_str!("../host.rs"), "pub trait Plugin: Sync {");
     all.sort();
     assert_eq!(hooks, all, "each hook of the trait is implemented above, and called or listed in PINNED");
 }

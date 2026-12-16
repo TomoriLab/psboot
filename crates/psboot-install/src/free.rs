@@ -11,7 +11,7 @@ use crate::root::Root;
 use crate::target::{Target, named_disk};
 use crate::{Dev, Res, ask, blkpg, dev_name, esp, log, mounts, open, part_path, runtime, sysfs};
 use psboot_blk::free::{self, ALIGN, MARK};
-use psboot_blk::gpt::{self, Entry};
+use psboot_blk::gpt::{self, Damaged, Entry};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, FileTypeExt};
@@ -49,7 +49,8 @@ pub fn plan(f: &File, sector: u64, bytes: Option<u64>, label: &str) -> Res<(Vec<
         return Err(format!("{name}: longer than a GPT name's 36 characters"));
     }
     let kind = if gpt::ROOT.is_empty() { gpt::LINUX_DATA } else { gpt::ROOT };
-    let e = Entry { n: room.slot, kind: kind.into(), uuid: guid()?, name, first_lba, last_lba, attrs: 0 };
+    // Another system on the drive that finds its root by type must not take this one: it boots by root=UUID=.
+    let e = Entry { n: room.slot, kind: kind.into(), uuid: guid()?, name, first_lba, last_lba, attrs: gpt::NO_AUTO };
     let mut place = format!("in the free space {}", free::place(&room, &was));
     if let Some(r) = free::renumbered(&free::moved(&was, e.n, true), true) {
         place += &format!("; {r}");
@@ -57,17 +58,19 @@ pub fn plan(f: &File, sector: u64, bytes: Option<u64>, label: &str) -> Res<(Vec<
     Ok((was, e, place))
 }
 
-/// `was` with `e` put in its slot, those from there on one slot up.
+/// `was` with `e` put in its slot, those that [`free::moved`] names one slot up.
 pub fn with(was: &[Entry], e: &Entry) -> Vec<Entry> {
-    let up = |x: &Entry| Entry { n: if x.n >= e.n { x.n + 1 } else { x.n }, ..x.clone() };
+    let moved = free::moved(was, e.n, true);
+    let up = |x: &Entry| Entry { n: if moved.contains(&x) { x.n + 1 } else { x.n }, ..x.clone() };
     let mut now: Vec<Entry> = was.iter().map(up).chain([e.clone()]).collect();
     now.sort_by_key(|x| x.n);
     now
 }
 
-/// `was` without partition `n`, those after it one slot down.
+/// `was` without partition `n`, those that [`free::moved`] names one slot down.
 pub fn without(was: &[Entry], n: u32) -> Vec<Entry> {
-    let down = |x: &Entry| Entry { n: if x.n > n { x.n - 1 } else { x.n }, ..x.clone() };
+    let moved = free::moved(was, n, false);
+    let down = |x: &Entry| Entry { n: if moved.contains(&x) { x.n - 1 } else { x.n }, ..x.clone() };
     was.iter().filter(|x| x.n != n).map(down).collect()
 }
 
@@ -78,14 +81,22 @@ fn unchanged(f: &File, sector: u64, was: &[Entry]) -> Res {
     }
 }
 
-/// `e` added to the GPT on `f`, which still has `was`, those from its slot on moved one slot up (gpt::shift): the
-/// first MiB of its partition emptied, then the table, read back.
+/// `e` added to the GPT on `f`, which still has `was`, those from its slot on moved one slot up on an Apple Silicon
+/// disk (gpt::shift), none on another (gpt::fill): the first MiB of its partition emptied, then the table, read back.
 pub fn add(f: &File, sector: u64, was: &[Entry], e: &Entry) -> Res {
     unchanged(f, sector, was)?;
     let mib = vec![0; ALIGN.min((e.last_lba + 1 - e.first_lba) * sector) as usize];
     f.write_all_at(&mib, e.first_lba * sector).and_then(|_| f.sync_data()).map_err(|e| e.to_string())?;
-    gpt::shift(f, sector, was, e.n, Some(e)).map_err(|e| e.to_string())?;
+    write_slot(f, sector, was, e.n, Some(e)).map_err(|e| e.to_string())?;
     read_back(f, sector, &with(was, e))
+}
+
+/// Slot `n` of the GPT on `f` filled with `e` or emptied, as psboot_blk::free has it for the disk.
+fn write_slot(f: &File, sector: u64, was: &[Entry], n: u32, e: Option<&Entry>) -> std::io::Result<()> {
+    match free::apple(was) {
+        true => gpt::shift(f, sector, was, n, e),
+        false => gpt::fill(f, sector, was, n, e),
+    }
 }
 
 fn read_back(f: &File, sector: u64, want: &[Entry]) -> Res {
@@ -108,10 +119,11 @@ pub fn removal(f: &File, sector: u64, n: u32, name: Option<&str>) -> Res<(Vec<En
     Ok((was, e))
 }
 
-/// Partition `n` taken out of the GPT on `f`, which still has `was`, those after it moved one slot down; read back.
+/// Partition `n` taken out of the GPT on `f`, which still has `was`, those after it moved one slot down on an Apple
+/// Silicon disk; read back.
 pub fn delete(f: &File, sector: u64, was: &[Entry], n: u32) -> Res {
     unchanged(f, sector, was)?;
-    gpt::shift(f, sector, was, n, None).map_err(|e| e.to_string())?;
+    write_slot(f, sector, was, n, None).map_err(|e| e.to_string())?;
     read_back(f, sector, &without(was, n))
 }
 
@@ -170,15 +182,63 @@ fn open_rw(disk: &str) -> Res<File> {
     OpenOptions::new().read(true).write(true).open(disk).map_err(|e| format!("{disk}: {e}"))
 }
 
+/// Which copy of a GPT is damaged, and which it is written again from, in words.
+fn copies(d: Damaged) -> (&'static str, &'static str) {
+    match d {
+        Damaged::Primary => ("the copy of its partition table at its start", "the one at its end"),
+        Damaged::Backup => ("the copy of its partition table at its end", "the one at its start"),
+    }
+}
+
+/// For a GPT that is refused: how to put it right, where `repair` does.
+fn repair_hint(f: &File, sector: u64, disk: &str) -> String {
+    match gpt::damaged(f, sector) {
+        Some(d) => format!(
+            ": {} is damaged; {} repair {disk} writes it again from {}",
+            copies(d).0,
+            names().command,
+            copies(d).1
+        ),
+        None => String::new(),
+    }
+}
+
+/// `repair DRIVE`: the copy of the whole disk DRIVE's GPT that fails its checks, as a write that was cut short
+/// leaves one, written again from the copy that passes them, once agreed to (gpt::repair). The partitions are the
+/// ones the whole copy has, which the kernel and psboot read already; nothing else is written.
+pub fn repair(drive: &str, yes: bool) -> Res {
+    let disk = whole_disk(drive)?;
+    let sector = sector_of(&disk);
+    let f = File::open(&disk).map_err(|e| format!("{disk}: {e}"))?;
+    let Some(d) = gpt::damaged(&f, sector) else {
+        return match gpt::both(&f, sector) {
+            Ok(_) => Err(format!("{disk}: both copies of its partition table are whole and agree: nothing to repair")),
+            Err(e) => Err(format!("{disk}: {e}: not something this repairs; not changing it")),
+        };
+    };
+    drop(f);
+    let (bad, good) = copies(d);
+    log(&format!("{disk}: {bad} does not pass its checks; {good} does"));
+    let what = format!(
+        "This writes {bad} of {disk} again from {good}. Its partitions stay as they are; nothing else on {disk} changes."
+    );
+    ask(yes, &what, "REPAIR")?;
+    let f = open_rw(&disk)?;
+    gpt::repair(&f, sector, d).map_err(|e| format!("{disk}: {e}"))?;
+    log(&format!("{disk}: its partition table is repaired: both copies are whole and agree"));
+    Ok(())
+}
+
 /// `remove DRIVE N`: partition N of the whole disk DRIVE taken out of its table once agreed to, when psboot's
-/// installer made it, those after it moved one slot down; with `name`, only while it is named so; with `esp`, the
-/// root's entries and kernels on it deleted first ([`esp::clean`]). Refused, nothing written, while it or one that
-/// moves is in use, or `esp` is mounted.
+/// installer made it, those after it moved one slot down on an Apple Silicon disk; with `name`, only while it is
+/// named so; with `esp`, the root's entries and kernels on it deleted first ([`esp::clean`]). Refused, nothing
+/// written, while it or one that moves is in use, or `esp` is mounted.
 pub fn remove(drive: &str, n: u32, name: Option<&str>, esp: Option<&str>, yes: bool) -> Res {
     let disk = whole_disk(drive)?;
     let sector = sector_of(&disk);
     let f = File::open(&disk).map_err(|e| format!("{disk}: {e}"))?;
-    let (was, e) = removal(&f, sector, n, name).map_err(|e| format!("{disk}: {e}; not changing it"))?;
+    let (was, e) = removal(&f, sector, n, name)
+        .map_err(|e| format!("{disk}: {e}; not changing it{}", repair_hint(&f, sector, &disk)))?;
     drop(f);
     let part = part_path(&disk, n);
     let mib = ((e.last_lba + 1 - e.first_lba) * sector) >> 20;
@@ -213,14 +273,16 @@ pub fn put(disk: &str, sector: u64, bytes: u64, was: &[Entry], e: &Entry) -> Res
     }
     unchanged(&f, sector, was).map_err(|e| format!("{disk}: {e}; not changing it"))?;
     log(&format!("{disk}: adding partition {} ({})", e.n, e.name));
-    let out: Vec<Entry> = was.iter().filter(|x| x.n >= e.n).cloned().collect();
+    let out: Vec<Entry> = free::moved(was, e.n, true).into_iter().cloned().collect();
     kernel_kept(disk, sector, was, &out, &with(was, e), || add(&f, sector, was, e)).map_err(|e| format!("{disk}: {e}"))
 }
 
-/// Partition `n` taken out of the GPT of `disk`, which still has `was`, those after it moved one slot down, the
-/// kernel's partitions kept the table's ([`kernel_kept`]): refused, nothing written, while one that moves is in use.
+/// Partition `n` taken out of the GPT of `disk`, which still has `was`, those after it moved one slot down on an
+/// Apple Silicon disk, the kernel's partitions kept the table's ([`kernel_kept`]): refused, nothing written, while
+/// one that moves is in use.
 fn take_out(disk: &str, sector: u64, was: &[Entry], n: u32) -> Res {
-    let out: Vec<Entry> = was.iter().filter(|x| x.n >= n).cloned().collect();
+    let moved = free::moved(was, n, false);
+    let out: Vec<Entry> = was.iter().filter(|x| x.n == n || moved.contains(x)).cloned().collect();
     kernel_kept(disk, sector, was, &out, &without(was, n), || delete(&open_rw(disk)?, sector, was, n))
         .map_err(|e| format!("{disk}: {e}"))
 }
@@ -295,7 +357,8 @@ struct At {
 impl At {
     /// The shared ESP's device, once the root is added.
     fn esp(&self) -> Option<String> {
-        self.esp.map(|n| part_path(&self.disk, if n >= self.entry.n { n + 1 } else { n }))
+        let moves = |n: u32| free::moved(&self.was, self.entry.n, true).iter().any(|x| x.n == n);
+        self.esp.map(|n| part_path(&self.disk, if moves(n) { n + 1 } else { n }))
     }
 }
 
@@ -330,8 +393,8 @@ impl Target for Free {
         let disk = named_disk(&self.name, self.bytes)?;
         let sector = sector_of(&disk);
         let f = File::open(&disk).map_err(|e| format!("{disk}: {e}"))?;
-        let (was, entry, place) =
-            plan(&f, sector, self.size, &root.label).map_err(|e| format!("{disk}: {e}; not changing it"))?;
+        let (was, entry, place) = plan(&f, sector, self.size, &root.label)
+            .map_err(|e| format!("{disk}: {e}; not changing it{}", repair_hint(&f, sector, &disk)))?;
         let esp = match (root.backend.uses_esp(), &self.esp) {
             (false, _) => None,
             (true, None) => {

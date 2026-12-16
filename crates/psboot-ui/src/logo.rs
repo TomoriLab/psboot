@@ -63,6 +63,8 @@ static ENTRY: Mutex<Option<Logo>> = Mutex::new(None);
 static FRESH: AtomicBool = AtomicBool::new(false);
 /// The menu's or a dialog's screen, done but still showing its picture.
 static PARKED: Mutex<Option<Pixels>> = Mutex::new(None);
+/// How the last picture [`park`]ed was turned for the panel.
+static TURN: Mutex<Option<Turn>> = Mutex::new(None);
 /// Where the kernel's log was read to, for the next start.
 static KMSG: Mutex<Option<File>> = Mutex::new(None);
 static HOOKS: Once = Once::new();
@@ -152,16 +154,12 @@ impl Logo {
     /// Where it goes on a screen `w` by `h`, and how much bigger: where the firmware drew it when that is the
     /// middle of this screen's width; scaled with its place when the firmware's screen was as wide as twice its
     /// left edge and its width (another mode than the firmware's); else in the middle, made smaller to fit. The
-    /// platform's in the middle of the panel, with the `notch` rows above this screen.
-    fn place(&self, w: usize, h: usize, notch: usize) -> (usize, usize, f32) {
+    /// platform's in the middle of the panel, with the `top` rows above this screen.
+    fn place(&self, w: usize, h: usize, top: usize) -> (usize, usize, f32) {
         let Some((x, y)) = self.at else {
             let f: f32 = if w >= HIDPI { 1.0 } else { 0.5 };
             let f = f.min(w as f32 / self.w as f32).min(h as f32 / self.h as f32);
-            return (
-                (w - size(self.w, f)) / 2,
-                ((h + notch).saturating_sub(size(self.h, f)) / 2).saturating_sub(notch),
-                f,
-            );
+            return ((w - size(self.w, f)) / 2, ((h + top).saturating_sub(size(self.h, f)) / 2).saturating_sub(top), f);
         };
         let fits = |x: usize, y: usize, f: f32| x + size(self.w, f) <= w && y + size(self.h, f) <= h;
         let theirs = 2 * x + self.w;
@@ -220,13 +218,19 @@ fn word(w: usize, h: usize, px: &[u32]) -> bool {
         .any(|p| (p.w, p.h) == (w as u64, h as u64) && pixels(&p) == px)
 }
 
-/// The rows of the panel above the framebuffer: a Mac's notch, which m1n1 leaves out of the framebuffer it hands on
-/// (though it drew its logo in the middle of the whole panel) and names in the display controller's node.
-fn notch() -> usize {
-    let dt = Path::new("/sys/firmware/devicetree/base");
-    let Ok(node) = fs::read_to_string(dt.join("aliases/dcp")) else { return 0 };
-    let p = dt.join(node.trim_end_matches('\0').trim_start_matches('/')).join("apple,notch-height");
-    fs::read(p).ok().and_then(|b| Some(u32::from_be_bytes(b.get(..4)?.try_into().ok()?) as usize)).unwrap_or(0)
+/// The rows of the panel above the framebuffer, where the firmware leaves them out of the framebuffer it hands on but
+/// drew its logo in the middle of the whole panel: `psboot.screen_top_offset=`, in decimal or `0x` hexadecimal.
+fn screen_top_offset() -> usize {
+    rows(psboot_core::kernel_option("screen_top_offset").as_deref())
+}
+
+/// `said` as a number of rows, 0 when it is missing or no number.
+fn rows(said: Option<&str>) -> usize {
+    let n = |v: &str| match v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) {
+        Some(hex) => usize::from_str_radix(hex, 16).ok(),
+        None => v.parse().ok(),
+    };
+    said.and_then(n).unwrap_or(0)
 }
 
 /// `n` pixels `f` times as big, at least one.
@@ -287,18 +291,40 @@ fn glyph(c: char) -> impl Iterator<Item = u16> {
 
 struct Shown {
     fb: Fb,
+    /// How the picture, which is upright, is turned for the panel, as the menu's is.
+    turn: Turn,
     c: Canvas,
     /// The picture without the lines.
     under: Vec<u32>,
     rows: usize,
 }
 
+/// `logo` on `c`, the upright picture of a screen it is turned for by `turn`: the firmware's where the firmware
+/// drew it on the panel and as it drew it there, any other upright. Its size and place.
+fn put(c: &mut Canvas, turn: Turn, logo: &Logo, top: usize) -> (usize, usize, usize, usize) {
+    let panel = logo.at.is_some();
+    let (sw, sh) = if panel { turn.size(c.w, c.h) } else { (c.w, c.h) };
+    let (x, y, f) = logo.place(sw, sh, top);
+    let (w, h, px) = logo.scaled(f);
+    for (row, sy) in px.chunks_exact(w).zip(y..sh) {
+        for (p, sx) in row.iter().zip(x..sw) {
+            let (cx, cy) = if panel { turn.back().place(sx, sy, sw, sh) } else { (sx, sy) };
+            c.px[cy * c.w + cx] = *p;
+        }
+    }
+    (w, h, x, y)
+}
+
 impl Shown {
     fn open(tty: &File) -> std::io::Result<Shown> {
         let fb = Fb::open(tty)?;
-        let c = Canvas::new(fb.w, fb.h);
+        // The kernel's say of the panel is known once a menu or a dialog has had the screen.
+        let found = *TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let turn = Turn::wanted().or(found).unwrap_or_default();
+        let (w, h) = turn.size(fb.w, fb.h);
+        let c = Canvas::new(w, h);
         let rows = (c.h / CH).clamp(1, KEPT);
-        let mut s = Shown { fb, under: vec![], c, rows };
+        let mut s = Shown { fb, turn, under: vec![], c, rows };
         s.paint();
         Ok(s)
     }
@@ -312,16 +338,12 @@ impl Shown {
         let ours;
         let mut logo = entry.as_ref().or(LOGO.get().and_then(Option::as_ref));
         if logo.is_some_and(|l| l.psboot) {
-            ours = Logo::psboot(c.w, c.h);
+            let (w, h) = self.turn.size(c.w, c.h);
+            ours = Logo::psboot(w, h);
             logo = ours.as_ref();
         }
         if let Some(logo) = logo {
-            let (x, y, f) = logo.place(c.w, c.h, notch());
-            let (w, h, px) = logo.scaled(f);
-            for (row, to) in px.chunks_exact(w).zip(y..c.h) {
-                let n = w.min(c.w - x);
-                c.px[to * c.w + x..][..n].copy_from_slice(&row[..n]);
-            }
+            let (w, h, x, y) = put(c, self.turn, logo, screen_top_offset());
             let what = if entry.is_some() { "the entry's icon" } else { "the boot logo" };
             log!("the log over {what} ({w}x{h} at {x},{y})");
         }
@@ -351,7 +373,7 @@ impl Shown {
             }
         }
         let a = if all { self.c.all() } else { Area { x: 0, y: 0, w, h: end } };
-        self.fb.show(&self.c, Turn::default(), a);
+        self.fb.show(&self.c, self.turn, a);
     }
 }
 
@@ -477,9 +499,10 @@ pub(crate) fn on() -> bool {
     LOGO.get().is_some()
 }
 
-/// The menu's or a dialog's screen, done, its picture still on it: the next one's ([`unpark`]) if it comes
-/// soon, else the log's from then on, which leaves it when it cannot draw.
-pub(crate) fn park(px: Pixels) {
+/// The menu's or a dialog's screen, done, its picture still on it, turned by `turn`: the next one's ([`unpark`])
+/// if it comes soon, else the log's from then on, which leaves it when it cannot draw.
+pub(crate) fn park(px: Pixels, turn: Turn) {
+    *TURN.lock().unwrap_or_else(|e| e.into_inner()) = Some(turn);
     *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(px);
     begin(true);
 }
@@ -601,6 +624,52 @@ mod tests {
         // Below a Mac's notch: where m1n1 drew it on the whole panel.
         assert_eq!(picture.place(3024, 1890, 74), (1384, 780, 1.0));
         assert_eq!(picture.place(2560, 1600, 64), (1152, 640, 1.0));
+    }
+
+    /// The rows above the framebuffer in hexadecimal, as U-Boot's `fdt get value` gives them, draw the logo where
+    /// the same rows in decimal do. PSBOOT_UI_PPM keeps the pictures.
+    #[test]
+    fn the_screen_top_offset_from_the_command_line() {
+        assert_eq!(rows(None), 0);
+        assert_eq!((rows(Some("74")), rows(Some("0x0000004A")), rows(Some("0X4a")), rows(Some("0"))), (74, 74, 74, 0));
+        assert_eq!((rows(Some("")), rows(Some("x")), rows(Some("0x")), rows(Some("-1"))), (0, 0, 0, 0));
+        let logo = Logo { w: 256, h: 256, px: vec![0xffffff; 256 * 256], at: None, psboot: false };
+        let frame = |top: usize, name: &str| {
+            let mut c = Canvas::new(3024, 1890);
+            let at = put(&mut c, Turn::default(), &logo, top);
+            crate::look::tests::keep(&c, name);
+            (at, c.px)
+        };
+        let (hex, decimal) = (frame(rows(Some("0x0000004A")), "top-hex"), frame(rows(Some("74")), "top-decimal"));
+        assert_eq!(hex.0, (256, 256, 1384, 780));
+        assert!(hex == decimal);
+        let (none, zero) = (frame(rows(None), "top-none"), frame(rows(Some("0")), "top-zero"));
+        assert_eq!(none.0, (256, 256, 1384, 817));
+        assert!(none == zero);
+    }
+
+    /// On a panel turned in its case, the firmware's logo stays as the firmware drew it; an entry's icon is upright
+    /// in the picture, which is turned on its way to the panel.
+    #[test]
+    fn a_turned_panel() {
+        let (pw, ph) = (40, 30);
+        let px: Vec<u32> = (1..=8).collect();
+        for t in [0, 90, 180, 270].map(|d| Turn::degrees(d).unwrap()) {
+            let (w, h) = t.size(pw, ph);
+            let mut c = Canvas::new(w, h);
+            let firmware = Logo { w: 4, h: 2, px: px.clone(), at: Some((18, 5)), psboot: false };
+            assert_eq!(put(&mut c, t, &firmware, 0), (4, 2, 18, 5));
+            let mut panel = vec![0u8; pw * ph * 4];
+            c.show(t, c.all(), &mut panel, pw * 4);
+            let at = |x: usize, y: usize| u32::from_le_bytes(panel[(y * pw + x) * 4..][..4].try_into().unwrap());
+            assert_eq!([at(18, 5), at(21, 5), at(18, 6), at(21, 6), at(17, 5)], [1, 4, 5, 8, 0], "{t:?}");
+            let mut c = Canvas::new(w, h);
+            let icon = Logo { w: 8, h: 4, px: vec![7; 32], at: None, psboot: false };
+            let (lw, lh, x, y) = put(&mut c, t, &icon, 0);
+            assert_eq!((lw, lh, x, y), (4, 2, (w - 4) / 2, (h - 2) / 2));
+            assert_eq!(c.px.iter().filter(|&&p| p == 7).count(), 8);
+            assert_eq!((c.px[y * w + x], c.px[(y + 1) * w + x + 3]), (7, 7));
+        }
     }
 
     #[test]

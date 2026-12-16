@@ -67,9 +67,12 @@ pub struct Wifi {
     running: Mutex<Vec<Run>>,
     /// Its thread is looking for the interfaces.
     starting: AtomicBool,
+    /// [`Plugin::stop`] ran: what starts after it is stopped too.
+    stopped: AtomicBool,
 }
 
-pub static WIFI: Wifi = Wifi { running: Mutex::new(vec![]), starting: AtomicBool::new(false) };
+pub static WIFI: Wifi =
+    Wifi { running: Mutex::new(vec![]), starting: AtomicBool::new(false), stopped: AtomicBool::new(false) };
 
 /// The networks in a connection.json: `{"networks": [{"ssid": .., "psk": ..}]}` (no psk: open).
 fn known(text: &str) -> Vec<Known> {
@@ -182,19 +185,20 @@ fn connected(status: &str) -> Option<Vec<u8>> {
 /// An SSID as wpa_supplicant prints it: \\, \", \e, \n, \r, \t and \xNN escaped.
 fn unescape(s: &str) -> Vec<u8> {
     let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+    let hex = |i: usize| s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
     while i < b.len() {
         if b[i] == b'\\' && i + 1 < b.len() {
             i += 1;
-            match b[i] {
-                b'x' if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) => {
+            match (b[i], hex(i)) {
+                (b'x', Some(v)) => {
                     out.push(v);
                     i += 2;
                 }
-                b'e' => out.push(0x1b),
-                b'n' => out.push(b'\n'),
-                b'r' => out.push(b'\r'),
-                b't' => out.push(b'\t'),
-                c => out.push(c),
+                (b'e', _) => out.push(0x1b),
+                (b'n', _) => out.push(b'\n'),
+                (b'r', _) => out.push(b'\r'),
+                (b't', _) => out.push(b'\t'),
+                (c, _) => out.push(c),
             }
         } else {
             out.push(b[i]);
@@ -314,6 +318,9 @@ impl Wifi {
                 }
                 Err(e) => log!("Wi-Fi: {e}"),
             }
+        }
+        if self.stopped.load(Ordering::Relaxed) {
+            return self.stop();
         }
         // It makes its control socket once it has the interface; the icon is there from then.
         let end = Instant::now() + SOCKET_WAIT;
@@ -512,11 +519,14 @@ impl Plugin for Wifi {
         }
     }
 
+    /// Its configuration goes too: it has the networks' passphrases, and what boots next on this kernel keeps /run.
     fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
         for mut r in self.running.lock().unwrap().drain(..) {
             unsafe { libc::kill(r.child.id() as i32, libc::SIGTERM) };
             let _ = r.child.wait();
         }
+        let _ = fs::remove_file(scratch::WIFI_CONF);
     }
 }
 

@@ -1,0 +1,161 @@
+name: release
+
+# A release at its tag v<version>: the files of tests.yml's nightly release, for x86_64 and arm64, with no build id,
+# on a GitHub release of that tag. Run by hand, it builds the same files as this run's artifacts and makes no release.
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Every manifest has the workspace's version, and the tag is v<version>
+        id: version
+        run: |
+          v=$(sed -n '/^\[workspace.package\]/,/^version/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          for f in plugins/Cargo.toml stub/Cargo.toml uefi/Cargo.toml uefi/pc/Cargo.toml winpe/Cargo.toml tests/driver/Cargo.toml; do
+            w=$(sed -n '/^version = /{s/^version = "\(.*\)"$/\1/p;q}' "$f")
+            [ "$w" = "$v" ] || { echo "::error::$f has version $w, Cargo.toml has $v"; exit 1; }
+          done
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but the version is $v: the tag must be v$v"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  # As tests.yml's build and qemu-arm jobs build psboot, with their caches, but with no BUILD.
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: busybox, what the kernel, hostap and U-Boot build with, and Rust
+        id: tools
+        run: |
+          sh .github/apt.sh install busybox-static zstd zip kmod libnl-3-dev libnl-genl-3-dev \
+            libssl-dev libzstd-dev zlib1g-dev pkg-config build-essential bison flex bc libelf-dev libgnutls28-dev uuid-dev musl-tools cpio
+          sh .github/rust.sh
+          # For the caches' keys: what hostap links into its static binaries, and the rustc cargo's builds are of.
+          {
+            echo "libs=$(dpkg-query -W -f '${Package} ${Version}\n' libc6-dev libssl-dev libnl-3-dev libnl-genl-3-dev libzstd-dev zlib1g-dev | sha256sum | cut -c1-12)"
+            echo "rustc=$(PATH="$HOME/.cargo/bin:$PATH" rustc -V | cut -d' ' -f2)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kernel
+        with:
+          path: work/psboot-kernel
+          key: kernel-${{ matrix.arch }}-${{ hashFiles('kernel/version', format('kernel/{0}.config', matrix.arch), 'build/kernel.sh') }}
+      - name: psboot's kernel
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: bash build/kernel.sh work/psboot-kernel
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/hostap
+          key: hostap-${{ matrix.arch }}-${{ hashFiles('build/hostap.sh') }}-${{ steps.tools.outputs.libs }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/u-boot
+          key: u-boot-${{ matrix.arch }}-${{ matrix.arch == 'x86_64' && hashFiles('uefi/build.sh', 'uefi/u-boot.rev', 'uefi/u-boot.patch', 'uefi/psboot_defconfig', 'uefi/bootcmd.cmd', 'uefi/preboot.cmd', 'uefi/src/bda.rs') || hashFiles('uefi/build.sh', 'uefi/u-boot.rev', 'uefi/u-boot.patch', 'uefi/psboot_arm64_defconfig') }}
+      # tests.yml's cargo caches, which main saves (with the paths each saves, which are part of a cache's key).
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.arch == 'x86_64'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            plugins/target
+            stub/target
+            winpe/target
+            tests/driver/target
+          key: cargo-x86_64-${{ steps.tools.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-x86_64-${{ steps.tools.outputs.rustc }}-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.arch == 'aarch64'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            plugins/target
+            stub/target
+            winpe/target
+          key: cargo-aarch64-${{ steps.tools.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-aarch64-${{ steps.tools.outputs.rustc }}-
+      # As in tests.yml: cargo builds this checkout's crates again, whatever the cache's builds' time.
+      - name: The checkout's files newer than the cache's builds
+        run: git ls-files -z | xargs -0 touch -c
+      # build/psboot.sh gives a build no id at the release's tag. A run by hand gets that tag here, in this checkout only.
+      - name: psboot for PCs and boards, on its kernel
+        run: |
+          git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null || git tag "v$VERSION"
+          unset BUILD PSBOOT_BUILD_ID
+          HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh "$ARCH" work/psboot-kernel work/psboot
+          ls -l work/psboot
+      - name: psboot-${{ matrix.arch }}.efi is psboot ${{ needs.version.outputs.version }}, as psbootctl update reads it
+        run: |
+          esp="$RUNNER_TEMP/esp"
+          mkdir -p "$esp/EFI/psboot"
+          printf '#### LoaderInfo: psboot-stub 0.0.0 ####' > "$esp/EFI/psboot/psboot.efi"
+          cp "work/psboot/psbootctl-$ARCH" "$RUNNER_TEMP/psbootctl"
+          out=$("$RUNNER_TEMP/psbootctl" --esp "$esp" --no-variables update "work/psboot/psboot-$ARCH.efi")
+          echo "$out"
+          echo "$out" | grep -qF ": psboot $VERSION from " ||
+            { echo "::error::psboot-$ARCH.efi is not psboot $VERSION"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: psboot-${{ matrix.arch }}
+          path: work/psboot
+          compression-level: 0
+
+  # tests.yml's nightly files and SHA256SUMS, as one artifact; at a tag, the release.
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: psboot-*64
+          merge-multiple: true
+          path: psboot
+      - run: |
+          (cd psboot && sha256sum -- * > SHA256SUMS)
+          ls -l psboot
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: psboot-${{ needs.version.outputs.version }}
+          path: psboot
+          compression-level: 0
+      - name: The release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh release create "$GITHUB_REF_NAME" psboot/* --verify-tag --title "psboot $VERSION" --generate-notes

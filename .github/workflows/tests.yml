@@ -57,6 +57,15 @@ jobs:
           cargo check -q --locked -p psboot-test --features live
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+      - name: The oldest Rust, rust-version (EL9 and EL10 build with it)
+        run: |
+          v=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install --profile minimal -c rust-src "$v"
+          cargo +"$v" check -q --locked --workspace --all-targets
+          RUSTC_BOOTSTRAP=1 cargo +"$v" check -q --locked --manifest-path stub/Cargo.toml --target x86_64-unknown-uefi \
+            -Z build-std=core,alloc
+        env:
+          CARGO_TARGET_DIR: target/msrv
 
   # psboot for x86_64 PCs and boards, on its kernel: the release's files, and what the qemu runs need.
   build:
@@ -108,10 +117,14 @@ jobs:
             tests/driver/target
           key: cargo-x86_64-${{ steps.tools.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-x86_64-${{ steps.tools.outputs.rustc }}-
+      # Cargo takes this checkout's crates as built when their builds are newer than their files: so are a cache's
+      # that main saved after this checkout, of main's code. The files' time is now, after any cache's.
+      - name: The checkout's files newer than the cache's builds
+        run: git ls-files -z | xargs -0 touch -c
       - name: psboot for PCs and boards, on its kernel
         run: |
           # psboot.efi's version, by which psbootctl update orders them: the commit's time, not the clock's.
-          BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=nightly.%cd-g%h)"
+          BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M --abbrev=7 --format=%cdg%h)"
           export BUILD
           HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh x86_64 work/psboot-kernel work/psboot
           sh build/install.sh x86_64
@@ -257,7 +270,7 @@ jobs:
         if: steps.fedora.outputs.cache-hit != 'true'
         run: |
           mkdir -p work/fedora/usr/lib
-          sudo podman pull -q "quay.io/fedora/fedora-bootc:$FEDORA"
+          sudo bash tests/pull.sh "quay.io/fedora/fedora-bootc:$FEDORA"
           sudo cp -r "$(sudo podman image mount "quay.io/fedora/fedora-bootc:$FEDORA")/usr/lib/modules" work/fedora/usr/lib/
           sudo chown -R "$USER" work/fedora
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -290,9 +303,12 @@ jobs:
             winpe/target
           key: cargo-aarch64-${{ steps.tools.outputs.rustc }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-aarch64-${{ steps.tools.outputs.rustc }}-
+      # As in the build job: cargo builds this checkout's crates again, whatever the cache's builds' time.
+      - name: The checkout's files newer than the cache's builds
+        run: git ls-files -z | xargs -0 touch -c
       - name: psboot for PCs and boards, on its kernel
         run: |
-          BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M%S --format=nightly.%cd-g%h)"
+          BUILD="$(TZ=UTC git log -1 --date=format-local:%Y%m%d%H%M --abbrev=7 --format=%cdg%h)"
           export BUILD
           HOSTAP=work/hostap UBOOT_SHIM=work/uboot-shim KEPT=work/u-boot sh build/psboot.sh aarch64 work/psboot-kernel work/psboot
           sh build/install.sh aarch64
@@ -360,7 +376,7 @@ jobs:
       - name: The arm64 Alpine sample boots to a login prompt
         run: |
           cp site/try/samples/alpine-arm64.img "$RUNNER_TEMP/alpine-arm64.img"
-          node web/login.mjs target/aarch64-unknown-linux-musl/release/psboot "$RUNNER_TEMP/alpine-arm64.img" 5
+          node web/login.mjs target/aarch64-unknown-linux-musl/release/psboot "$RUNNER_TEMP/alpine-arm64.img" 5 login
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: github.event_name == 'push'
         with:

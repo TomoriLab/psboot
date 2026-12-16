@@ -1,12 +1,14 @@
-//! Free space on a GPT disk where one new partition can go with nothing on another partition changed, and the table
-//! kept as Asahi's U-Boot and Apple's tools read it: its used slots 1 to k, none unused among them (U-Boot looks for
-//! its ESP slot by slot and stops at the first unused one), in the order of the partitions on the disk ("some of
-//! Apple's tools do not like unsorted partitions", Asahi's partitioning cheatsheet; macOS and the Asahi installer
-//! keep the system recovery in the last slot). The new partition takes the slot its place on the disk gives it, and
-//! each partition after it moves one slot up, its entry byte for byte as it was ([`crate::gpt::shift`]); removing
-//! one moves those after it one slot down again. On an Apple Silicon disk nothing goes before its first partition,
-//! the iBoot system container, or after its last, the system recovery. A partition made so is named [`MARK`] and
-//! the root's label, and only such a one is removed again. Nothing here writes.
+//! Free space on a GPT disk where one new partition can go with nothing on another partition changed. On an Apple
+//! Silicon disk ([`apple`]) the table is kept as Asahi's U-Boot and Apple's tools read it: its used slots 1 to k,
+//! none unused among them (U-Boot looks for its ESP slot by slot and stops at the first unused one), in the order of
+//! the partitions on the disk ("some of Apple's tools do not like unsorted partitions", Asahi's partitioning
+//! cheatsheet; macOS and the Asahi installer keep the system recovery in the last slot). There the new partition
+//! takes the slot its place on the disk gives it, and each partition after it moves one slot up, its entry byte for
+//! byte as it was ([`crate::gpt::shift`]); removing one moves those after it one slot down again. Nothing goes before
+//! its first partition, the iBoot system container, or after its last, the system recovery. On any other disk the
+//! new partition takes the first unused slot and no other partition's number changes, also when one is removed
+//! ([`crate::gpt::fill`]). A partition made so is named [`MARK`] and the root's label, and only such a one is removed
+//! again. Nothing here writes.
 use crate::gpt::{ESP, Entry, LINUX_DATA, ROOT_AARCH64, ROOT_X86_64, XBOOTLDR};
 
 /// The start of the GPT name of a partition made here: what "made by psboot" means.
@@ -20,8 +22,8 @@ pub const APPLE_ISC: &str = "69646961-6700-11aa-aa11-00306543ecac";
 pub const APPLE_RECOVERY: &str = "52637672-7900-11aa-aa11-00306543ecac";
 
 /// Where a new partition can go: its slot, the LBAs from `first` to `last` it may use, whole MiB, and the
-/// partitions before and after that free space on the disk, by their numbers now. The partition after it and every
-/// one after that get a number one higher.
+/// partitions before and after that free space on the disk, by their numbers now. On an Apple Silicon disk the
+/// partition after it and every one after that get a number one higher ([`moved`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     pub slot: u32,
@@ -95,8 +97,11 @@ pub fn place(r: &Room, entries: &[Entry]) -> String {
 }
 
 /// The partitions of `entries` from slot `n` on, which a partition put in slot `n` moves one slot up, or, from
-/// `n + 1` on, which taking partition `n` out moves one down.
+/// `n + 1` on, which taking partition `n` out moves one down. On a disk that is not an Apple Silicon disk none move.
 pub fn moved(entries: &[Entry], n: u32, added: bool) -> Vec<&Entry> {
+    if !apple(entries) {
+        return vec![];
+    }
     entries.iter().filter(|e| e.n > n || added && e.n == n).collect()
 }
 
@@ -112,8 +117,8 @@ pub fn renumbered(moved: &[&Entry], up: bool) -> Option<String> {
     }
 }
 
-/// What keeps a table from being changed here: entries outside the LBAs `usable` or overlapping, an unused slot
-/// before a used one, slots not in the order of their partitions on the disk.
+/// What keeps a table from being changed here: entries outside the LBAs `usable` or overlapping; on an Apple Silicon
+/// disk also an unused slot before a used one, or slots not in the order of their partitions on the disk.
 pub fn checked(usable: (u64, u64), entries: &[Entry]) -> Result<(), String> {
     let mut by_lba: Vec<&Entry> = entries.iter().collect();
     by_lba.sort_by_key(|e| e.first_lba);
@@ -124,6 +129,9 @@ pub fn checked(usable: (u64, u64), entries: &[Entry]) -> Result<(), String> {
     }
     if let Some(w) = by_lba.windows(2).find(|w| w[1].first_lba <= w[0].last_lba) {
         return Err(format!("partitions {} and {} overlap", w[0].n, w[1].n));
+    }
+    if !apple(entries) {
+        return Ok(());
     }
     let k = entries.len() as u32;
     if let Some(gap) = (1..=k).find(|n| !entries.iter().any(|e| e.n == *n)) {
@@ -140,8 +148,9 @@ pub fn checked(usable: (u64, u64), entries: &[Entry]) -> Result<(), String> {
 
 /// The room for one new partition on a disk with sectors of `sector` bytes whose GPT has `slots` slots, lets
 /// partitions use LBAs `usable` and has the used `entries`: the largest free space, whole MiB, before, between or
-/// after the partitions; on an Apple Silicon disk only between its first and its last. Refused: a table [`checked`]
-/// refuses, no slot left, no free MiB.
+/// after the partitions; on an Apple Silicon disk only between its first and its last. Its slot is the one its place
+/// gives it on an Apple Silicon disk, else the first unused one. Refused: a table [`checked`] refuses, no slot left,
+/// no free MiB.
 pub fn room(sector: u64, usable: (u64, u64), slots: u32, entries: &[Entry]) -> Result<Room, String> {
     checked(usable, entries)?;
     let k = entries.len() as u32;
@@ -152,6 +161,8 @@ pub fn room(sector: u64, usable: (u64, u64), slots: u32, entries: &[Entry]) -> R
     by_lba.sort_by_key(|e| e.first_lba);
     let mib = (ALIGN / sector).max(1);
     let mac = apple(entries);
+    let unused = (1..=slots).find(|n| !entries.iter().any(|e| e.n == *n)).unwrap_or(k + 1);
+    let slot = |placed: u32| if mac { placed } else { unused };
     let aligned = |from: u64, to: u64| (from.next_multiple_of(mib), to / mib * mib);
     let mut best: Option<Room> = None;
     let mut offer = |slot: u32, before: Option<&&Entry>, after: Option<&&Entry>, from: u64, to: u64| {
@@ -165,12 +176,12 @@ pub fn room(sector: u64, usable: (u64, u64), slots: u32, entries: &[Entry]) -> R
     let mut from = usable.0;
     for (i, e) in by_lba.iter().enumerate() {
         if !(mac && i == 0) {
-            offer(i as u32 + 1, i.checked_sub(1).and_then(|j| by_lba.get(j)), Some(e), from, e.first_lba);
+            offer(slot(i as u32 + 1), i.checked_sub(1).and_then(|j| by_lba.get(j)), Some(e), from, e.first_lba);
         }
         from = e.last_lba + 1;
     }
     if !mac {
-        offer(k + 1, by_lba.last(), None, from, usable.1 + 1);
+        offer(unused, by_lba.last(), None, from, usable.1 + 1);
     }
     best.ok_or_else(|| match (mac, by_lba.first(), by_lba.last()) {
         (true, Some(f), Some(l)) => format!(
@@ -240,17 +251,16 @@ mod tests {
         assert_eq!(sized(&r, 512, Some((4 << 20) + 5)), Ok((10 * mib, 14 * mib - 1)));
         assert_eq!(sized(&r, 512, Some(90 << 20)), Err("90 MiB asked for, 89 MiB free".into()));
         assert!(sized(&r, 512, Some(1000)).is_err());
-        // Between partitions, where there is more than after them; the one after gets a number one higher.
+        // Between partitions, where there is more than after them: the first unused slot, no number changed.
         let between = [e(1, ESP, 2048, 4095, "esp"), e(2, LINUX_DATA, 60 * mib, 70 * mib, "b")];
         let r = room(512, (34, 100 * mib - 34), 128, &between).unwrap();
-        assert_eq!(r, Room { slot: 2, first: 2 * mib, last: 60 * mib - 1, before: Some(1), after: Some(2) });
+        assert_eq!(r, Room { slot: 3, first: 2 * mib, last: 60 * mib - 1, before: Some(1), after: Some(2) });
         assert_eq!(place(&r, &between), "between partition 1 (EFI system) and partition 2 (Linux)");
-        let m = moved(&between, r.slot, true);
-        assert_eq!(renumbered(&m, true).as_deref(), Some("partition 2 (Linux) becomes partition 3"));
+        assert!(moved(&between, r.slot, true).is_empty() && moved(&between, 1, false).is_empty());
         // Before the first, on a PC's disk.
         let late = [e(1, LINUX_DATA, 80 * mib, 90 * mib, "")];
         let r = room(512, (34, 100 * mib - 34), 128, &late).unwrap();
-        assert_eq!((r.slot, r.first, r.before, r.after), (1, mib, None, Some(1)));
+        assert_eq!((r.slot, r.first, r.before, r.after), (2, mib, None, Some(1)));
         assert_eq!(place(&r, &late), "before partition 1 (Linux)");
         // An unaligned end: the next MiB.
         let odd = [e(1, LINUX_DATA, 2048, 5000, "a")];
@@ -299,14 +309,20 @@ mod tests {
         let usable = (34, 100 * mib - 34);
         let r = |d: &[Entry]| room(512, usable, 128, d).unwrap_err();
         assert_eq!(r(&[e(1, LINUX_DATA, 2048, usable.1, "a")]), "no free MiB on it");
-        // A gap in the slots, slots out of the disk's order, entries overlapping or outside, the table full.
-        let gap = [e(1, LINUX_DATA, 2048, 4095, "a"), e(3, LINUX_DATA, 4096, 8191, "b")];
+        // On an Apple Silicon disk a gap in the slots, slots out of the disk's order; on any disk entries
+        // overlapping or outside, the table full.
+        let gap = [e(1, APPLE_ISC, 2048, 4095, "a"), e(3, LINUX_DATA, 4096, 8191, "b")];
         assert_eq!(r(&gap), "slot 2 of its table is unused, and a partition comes after it");
-        let unsorted = [e(2, LINUX_DATA, 2048, 4095, "a"), e(1, LINUX_DATA, 4096, 8191, "b")];
+        let unsorted = [e(2, APPLE_ISC, 2048, 4095, "a"), e(1, LINUX_DATA, 4096, 8191, "b")];
         assert_eq!(
             r(&unsorted),
             "its table is not in the disk's order: partition 2 comes before partition 1 on the disk"
         );
+        // On a PC's disk both are fine: the first unused slot.
+        let gap = [e(1, LINUX_DATA, 2048, 4095, "a"), e(3, LINUX_DATA, 4096, 8191, "b")];
+        assert_eq!(room(512, usable, 128, &gap).map(|r| r.slot), Ok(2));
+        let unsorted = [e(2, LINUX_DATA, 2048, 4095, "a"), e(1, LINUX_DATA, 4096, 8191, "b")];
+        assert_eq!(room(512, usable, 128, &unsorted).map(|r| r.slot), Ok(3));
         let over = [e(1, LINUX_DATA, 2048, 4095, "a"), e(2, LINUX_DATA, 4095, 8191, "b")];
         assert_eq!(r(&over), "partitions 1 and 2 overlap");
         assert!(r(&[e(1, LINUX_DATA, 33, 4095, "a")]).contains("not within"));

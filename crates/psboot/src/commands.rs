@@ -1,7 +1,9 @@
 //! The menu's command line (C), a console as GRUB's: psboot's commands ([`COMMANDS`]), under GRUB's names where
 //! it has them, else sh's.
+use crate::boot::launch;
+use crate::opts::Policy;
 use crate::typed::{self, Typed};
-use crate::{Boot, Picked, Place, Plugin, Policy, Power, disk, fail, launch, log, mount, policy, title, ui};
+use crate::{Boot, Picked, Place, Plugin, Power, disk, fail, log, mount, policy, title, ui};
 use psboot_blk::probe::probe;
 use psboot_blk::root::{Disks, Sysfs};
 use psboot_core::{MNT, config};
@@ -58,9 +60,7 @@ const KEYS: &str = "GRUB's keys edit the line: Ctrl-a, Ctrl-e, Ctrl-b, Ctrl-f mo
 Ctrl-u, Ctrl-w cut, Ctrl-y puts back, Ctrl-p and Ctrl-n are Up and Down. In the menu e edits an entry as linux and \
 initrd (or uki) lines: Ctrl-x or F10 boots it, Ctrl-c or F2 comes here, Esc leaves.
 
-Under Secure Boot only the menu's entries boot, as they are: linux, initrd, uki, boot, insmod, sh and lines \
-that are not psboot's are refused, and set takes psboot's options only. loader.conf's `editor no` turns off e and \
-this command line.";
+Under Secure Boot, and with loader.conf's `editor no`, there is no e and no command line.";
 
 const NO_SHELL: &str = "Secure Boot: no shell, only psboot's commands (help)";
 
@@ -109,9 +109,12 @@ enum Done {
 
 /// Commands typed until Esc or `exit`.
 fn run() {
+    let (mut t, allowed) = (Typed::default(), policy());
+    if !allowed.console {
+        return;
+    }
     let mut con = ui::Console::open(title());
     con.print(NOTE);
-    let (mut t, allowed) = (Typed::default(), policy());
     log!("Command?");
     while let Some(cmd) = con.read(&|before| complete(&t, before)) {
         let cmd = cmd.trim();
@@ -295,7 +298,7 @@ fn insmod(rest: &str, shell: bool) -> Result<String, String> {
 /// `w` with `psboot.` when it is one of psboot's options.
 fn word_of(w: &str) -> String {
     let k = config::key(w);
-    if crate::options().contains(&k) { format!("psboot.{w}") } else { w.into() }
+    if crate::opts::options().contains(&k) { format!("psboot.{w}") } else { w.into() }
 }
 
 fn set(words: &str, extra_args: bool) -> String {
@@ -303,7 +306,7 @@ fn set(words: &str, extra_args: bool) -> String {
         if !extra_args && !w.starts_with("psboot.") {
             return format!("{w}: Secure Boot: no kernel arguments");
         }
-        if config::key(&w).strip_prefix("psboot.").is_some_and(|k| crate::KERNEL_ONLY.contains(&k)) {
+        if config::key(&w).strip_prefix("psboot.").is_some_and(|k| crate::opts::KERNEL_ONLY.contains(&k)) {
             return format!("{}: only on the kernel command line", config::key(&w));
         }
         if let Err(e) = config::set(&w) {
@@ -340,7 +343,7 @@ fn complete(t: &Typed, before: &str) -> Vec<String> {
             starts(disks().into_iter().flat_map(|d| [vec![d.0.display().to_string()], d.2].concat()).collect(), last)
         }
         "help" => starts(commands().collect(), last),
-        "set" => starts(crate::options().iter().map(|o| format!("{o}=")).collect(), last),
+        "set" => starts(crate::opts::options().iter().map(|o| format!("{o}=")).collect(), last),
         "unset" => {
             starts(config::words().iter().map(|w| w.split('=').next().unwrap_or_default().to_string()).collect(), last)
         }
@@ -475,7 +478,9 @@ mod tests {
     fn the_readme_lists_the_options() {
         let row = |l: &'static str| l.strip_prefix("| `psboot.")?.split(['=', '`']).next();
         let mut listed: Vec<&str> = include_str!("../../../README.md").lines().filter_map(row).collect();
-        let mut all = [crate::options_of(&crate::builtin()), crate::KERNEL_ONLY.to_vec(), vec!["uefi.entry"]].concat();
+        let mut all =
+            [crate::opts::options_of(&crate::builtin()), crate::opts::KERNEL_ONLY.to_vec(), vec!["uefi.entry"]]
+                .concat();
         listed.sort();
         all.sort();
         assert_eq!(listed, all);

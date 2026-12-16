@@ -17,6 +17,8 @@ const TITLE: f32 = 34.0;
 const TEXT: f32 = 24.0;
 const ROW: f32 = 34.0;
 const FOOT: f32 = 48.0;
+/// What a field says while Caps Lock is on.
+pub(crate) const CAPS: &str = "Caps Lock";
 /// How wide text to read is at most.
 const READING_WIDTH: f32 = 1600.0;
 
@@ -83,6 +85,10 @@ pub struct Cache {
     got: Vec<Option<Got>>,
     /// A pad's buttons that are shapes, by name, size and colour.
     buttons: HashMap<(String, usize, u32), Option<Sprite>>,
+    /// Caps Lock is on, for a field to say so.
+    pub caps: bool,
+    /// Where the hints drawn last are, each by its place among those asked for.
+    pub hints: Vec<(usize, Rect)>,
     /// The mark on what is not to be trusted, and its size.
     warning: Option<(usize, Option<Sprite>)>,
 }
@@ -232,16 +238,20 @@ fn button_glyph(
     w
 }
 
-/// The hints along the bottom, centred on `mid`, their baseline at `y`.
+/// The hints along the bottom, centred on `mid`, their baseline at `y`. Where each is, for a click on it, is kept
+/// in `cache`.
 fn hints(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, mid: f32, y: f32, s: f32, hints: &[Shown]) {
     let (size, fs, gap) = (30.0 * s, 22.0 * s, 10.0 * s);
-    let hints = bind::lines(hints, cache.pad.as_ref());
+    let pad = cache.pad.as_ref();
+    let line = |(i, h)| Some((i, bind::lines(std::slice::from_ref(h), pad).pop()?));
+    let hints: Vec<(usize, (String, &str, &str))> = hints.iter().enumerate().filter_map(line).collect();
     let mut draw = |mut c: Option<&mut Canvas>, f: &mut Fonts, x0: f32| {
-        let mut x = x0;
-        for (i, (pad, key, what)) in hints.iter().enumerate() {
-            if i > 0 {
+        let (mut x, mut at) = (x0, vec![]);
+        for (n, (i, (pad, key, what))) in hints.iter().enumerate() {
+            if n > 0 {
                 x += 40.0 * s;
             }
+            let from = x;
             let g = button_glyph(c.as_deref_mut(), f, cache, pad, x, y - fs * 0.36, size, t.dim);
             x += g + if g > 0.0 { gap } else { 0.0 };
             for (text, bold) in [(*key, true), (*what, false)].into_iter().filter(|p| !p.0.is_empty()) {
@@ -250,17 +260,30 @@ fn hints(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, mid: f32, 
                 }
                 x += f.width(bold, fs, text) + gap;
             }
+            // A little more than it is drawn on: half the room to the next one, and as high as two rows of it.
+            let (m, mid) = (20.0 * s - gap, y - fs * 0.36);
+            at.push((*i, Rect { x: from - m, y: mid - size, w: x - gap - from + 2.0 * m, h: 2.0 * size }));
         }
-        x - gap - x0
+        (x - gap - x0, at)
     };
-    let w = draw(None, f, 0.0);
-    draw(Some(c), f, mid - w / 2.0);
+    let w = draw(None, f, 0.0).0;
+    cache.hints = draw(Some(c), f, mid - w / 2.0).1;
 }
 
 fn centre(c: &mut Canvas, f: &mut Fonts, bold: bool, size: f32, cx: f32, y: f32, color: u32, s: &str, max: f32) {
     let s = f.fit(bold, size, s, max);
     let w = f.width(bold, size, &s);
     f.text(c, bold, size, cx - w / 2.0, y, color, &s);
+}
+
+/// What the picked entry says of itself, when the row with its name does not hold it too: in rows under the name,
+/// over the screen's width.
+fn said(f: &mut Fonts, s: f32, w: f32, it: &Item) -> Vec<String> {
+    let name = f.width(true, 28.0 * s, &it.title).min(w * 0.6);
+    if it.root.is_empty() || name + f.width(false, TEXT * s, &format!("   {}", it.root)) <= w * 0.9 {
+        return vec![];
+    }
+    words(f, false, TEXT * s, &it.root, w * 0.9, 3)
 }
 
 /// A cell's parts, in icon sizes from its top: the icon, the name's and the root's baselines, the button's centre.
@@ -283,15 +306,17 @@ pub fn frame(
     left: Option<f32>,
     notes: &[String],
     bar: Option<&BarAt>,
-    back: bool,
+    keys: u8,
 ) -> Layout {
     let s = c.scale();
     let (w, mid) = (c.w as f32, c.w as f32 / 2.0);
     cache.background(c, t);
     let mut top = 80.0 * s;
-    if t.title {
-        centre(c, f, true, TITLE * s, mid, 90.0 * s, t.text, title, w * 0.6);
-        top = 140.0 * s;
+    // A menu to go back from has a name or a question of its own to show, whatever the theme draws; a bar has it.
+    if t.title || (keys & bind::BACK != 0 && bar.is_none()) {
+        let step = 44.0 * s;
+        let rows = centred(c, f, true, TITLE * s, mid, 90.0 * s, step, t.text, title, w * 0.6, 2);
+        top = 140.0 * s + step * rows.saturating_sub(1) as f32;
     }
     // The small icons in the top right corner, and what psboot is doing under them.
     let (tools, main): (Vec<usize>, Vec<usize>) = (0..items.len()).partition(|&i| items[i].tool);
@@ -312,18 +337,23 @@ pub fn frame(
 
     let foot = foot(c);
     let edit = items.get(sel).is_some_and(|i| i.edit);
-    let keys = bind::MENU.hints(if back { bind::BACK } else { 0 } | if edit { bind::EDIT } else { 0 });
+    let keys = bind::MENU.hints(keys | if edit { bind::EDIT } else { 0 });
     hints(c, f, cache, t, mid, foot, s, &keys);
-    // The picked entry in full: its name in the row may be cut short.
-    let detail = foot - 64.0 * s;
+    // The picked entry in full: its name in the row may be cut short. Its place is the same whichever is picked.
+    let under = items.iter().map(|it| said(f, s, w, it).len()).max().unwrap_or(0);
+    let detail = foot - 64.0 * s - ROW * s * under as f32;
     if let Some(it) = items.get(sel) {
-        let root = if it.root.is_empty() { String::new() } else { format!("   {}", it.root) };
-        let name = f.fit(true, 28.0 * s, &it.title, w * 0.6);
-        let root = f.fit(false, TEXT * s, &root, w * 0.3);
+        let rows = said(f, s, w, it);
+        let name = f.fit(true, 28.0 * s, &it.title, w * if rows.is_empty() { 0.6 } else { 0.9 });
+        let root = if it.root.is_empty() || !rows.is_empty() { String::new() } else { format!("   {}", it.root) };
         let nw = f.width(true, 28.0 * s, &name) + f.width(false, TEXT * s, &root);
         let x = mid - nw / 2.0;
         let x = x + f.text(c, true, 28.0 * s, x, detail, t.text, &name);
         f.text(c, false, TEXT * s, x, detail, t.dim, &root);
+        for (i, r) in rows.iter().enumerate() {
+            let rw = f.width(false, TEXT * s, r);
+            f.text(c, false, TEXT * s, mid - rw / 2.0, detail + ROW * s * (i + 1) as f32, t.dim, r);
+        }
     }
 
     // The entries in rows.
@@ -502,7 +532,7 @@ fn layout(width: f32, icon: f32, n: usize, top: f32, bottom: f32, sel: usize) ->
     }
     let (k, cols, rows, shown) = fit;
     let (cw, ch) = (CELL.0 * icon * k, CELL.1 * icon * k);
-    let first = (sel / cols).saturating_sub(shown - 1).min(rows - shown);
+    let first = (sel / cols).saturating_sub(shown.saturating_sub(1)).min(rows - shown);
     // A little above the middle, as the eye expects.
     let y0 = top + (room.1 - shown as f32 * ch) * 0.42;
     let cells = (0..n)
@@ -518,6 +548,62 @@ fn layout(width: f32, icon: f32, n: usize, top: f32, bottom: f32, sel: usize) ->
         })
         .collect();
     Layout { cells, icon: (icon * k).round() as usize, ..Default::default() }
+}
+
+/// `text` in rows no wider than `max`, `most` of them, broken between words (inside one wider than a row); … at
+/// the end of the last when there is more.
+fn words(f: &mut Fonts, bold: bool, size: f32, text: &str, max: f32, most: usize) -> Vec<String> {
+    let mut rows = vec![];
+    for l in text.lines() {
+        let mut row = String::new();
+        for word in l.split_whitespace() {
+            let with = if row.is_empty() { word.to_string() } else { format!("{row} {word}") };
+            if f.width(bold, size, &with) <= max {
+                row = with;
+                continue;
+            }
+            if !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+            }
+            for c in word.chars() {
+                if !row.is_empty() && f.width(bold, size, &row) + f.width(bold, size, c.encode_utf8(&mut [0; 4])) > max
+                {
+                    rows.push(std::mem::take(&mut row));
+                }
+                row.push(c);
+            }
+        }
+        rows.push(row);
+    }
+    if rows.len() > most {
+        rows.truncate(most);
+        if let Some(last) = rows.last_mut() {
+            *last = f.fit(bold, size, &format!("{last}…"), max);
+        }
+    }
+    rows
+}
+
+/// [`words`] centred on `cx`, the first row's baseline at `y`, each `step` under the one before; how many rows.
+fn centred(
+    c: &mut Canvas,
+    f: &mut Fonts,
+    bold: bool,
+    size: f32,
+    cx: f32,
+    y: f32,
+    step: f32,
+    color: u32,
+    text: &str,
+    max: f32,
+    most: usize,
+) -> usize {
+    let rows = words(f, bold, size, text, max, most);
+    for (i, r) in rows.iter().enumerate() {
+        let w = f.width(bold, size, r);
+        f.text(c, bold, size, cx - w / 2.0, y + step * i as f32, color, r);
+    }
+    rows.len()
 }
 
 fn wrap(f: &mut Fonts, size: f32, text: &str, max: f32) -> Vec<String> {
@@ -594,17 +680,39 @@ fn window(f: &mut Fonts, size: f32, s: &str, at: usize, max: f32) -> (String, us
     (shown, at - a + usize::from(a > 0))
 }
 
-/// A field with the line being typed in it, `text` in bold after `label`, a caret at char `at`.
-fn field(c: &mut Canvas, f: &mut Fonts, t: &Theme, x: f32, y: f32, w: f32, h: f32, label: &str, text: &str, at: usize) {
+/// A field with the line being typed in it, `text` in bold after `label`, a caret at char `at`; `caps`: Caps Lock
+/// is on, which it says at its end.
+fn field(
+    c: &mut Canvas,
+    f: &mut Fonts,
+    t: &Theme,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    text: &str,
+    at: usize,
+    caps: bool,
+) {
     let s = c.scale();
     // In parts of its height, 72 at 1080 lines when it is the one thing asked.
     let (u, mid) = (h / 72.0, y + h / 2.0);
     let (size, base) = (34.0 * u, mid + 12.0 * u);
     c.rounded(x, y, w, h, h / 2.0, t.selection, t.selection_alpha);
     c.outline(x, y, w, h, h / 2.0, 2.0 * s, t.selection, (t.selection_alpha * 2.5).min(1.0));
+    let mut room = w - 60.0 * u;
+    if caps {
+        let (fs, ph) = (20.0 * u, 36.0 * u);
+        let pw = f.width(true, fs, CAPS) + ph;
+        let px = x + w - 18.0 * u - pw;
+        c.outline(px, mid - ph / 2.0, pw, ph, ph / 2.0, (1.5 * s).max(1.5), t.dim, 0.9);
+        f.text(c, true, fs, px + ph / 2.0, mid + fs * 0.36, t.dim, CAPS);
+        room -= pw + 6.0 * u;
+    }
     let lw = f.text(c, false, size, x + 32.0 * u, base, t.dim, label);
     let x = x + 32.0 * u + lw;
-    let (shown, at) = window(f, size, text, at, w - 60.0 * u - lw);
+    let (shown, at) = window(f, size, text, at, room - lw);
     f.text(c, true, size, x, base, t.text, &shown);
     let before: String = shown.chars().take(at).collect();
     c.rounded(x + f.width(true, size, &before), mid - 22.0 * u, 3.0 * s, 44.0 * u, 0.0, t.text, 0.8);
@@ -661,7 +769,7 @@ pub fn console(
         f.text(c, false, size, x + bw - mw, 70.0 * s, t.dim, &more);
     }
     if let Some((prompt, text, at)) = typed {
-        field(c, f, t, x, y, bw, h, prompt, text, at);
+        field(c, f, t, x, y, bw, h, prompt, text, at, cache.caps);
     }
     (per, osk.map(|o| keyboard(c, f, cache, t, o, keys_top, unit)).unwrap_or_default())
 }
@@ -702,7 +810,7 @@ pub fn entry(
     for (i, l) in lines.iter().enumerate().skip(first).take(room) {
         let y = top + step * (i - first) as f32;
         if i == at.0 {
-            field(c, f, t, x, y, bw, h, "", l, at.1);
+            field(c, f, t, x, y, bw, h, "", l, at.1, cache.caps);
         } else {
             let l = f.fit(false, size, l, bw - 60.0 * u);
             f.text(c, false, size, x + 32.0 * u, y + h / 2.0 + 12.0 * u, t.dim, &l);
@@ -732,19 +840,26 @@ pub fn prompt(
     let top = if osk.is_some() { 200.0 } else { 330.0 } * s;
     cache.background(c, t);
     centre(c, f, true, TITLE * s, mid, top, t.text, title, bw);
-    centre(c, f, false, 28.0 * s, mid, top + 70.0 * s, t.text, label, bw);
-    hints(c, f, cache, t, mid, foot(c), s, keys);
+    // What is under a row that wraps is as much lower.
+    let (step, foot) = (36.0 * s, foot(c));
+    let more = |rows: usize| step * rows.saturating_sub(1) as f32;
+    let top = top + more(centred(c, f, false, 28.0 * s, mid, top + 70.0 * s, step, t.text, label, bw, 3));
+    hints(c, f, cache, t, mid, foot, s, keys);
     let Some((typed, at)) = typed else {
-        for (i, l) in note.lines().enumerate() {
-            centre(c, f, false, TEXT * s, mid, top + (130.0 + 36.0 * i as f32) * s, t.dim, l, bw);
-        }
+        let y = top + 130.0 * s;
+        let room = ((foot - 60.0 * s - y) / step) as usize + 1;
+        centred(c, f, false, TEXT * s, mid, y, step, t.dim, note, bw, room);
         return vec![];
     };
     let (y, h) = (top + 110.0 * s, 72.0 * s);
-    field(c, f, t, mid - bw / 2.0, y, bw, h, "", typed, at);
-    centre(c, f, false, TEXT * s, mid, y + h + 68.0 * s, t.dim, note, bw);
+    field(c, f, t, mid - bw / 2.0, y, bw, h, "", typed, at, cache.caps);
+    // No more rows than leave the keyboard on the screen.
+    let unit = (bw / osk::WIDTH).min(80.0 * s);
+    let under = if osk.is_some() { osk::HEIGHT as f32 * unit + 52.0 * s } else { 0.0 };
+    let room = ((foot - 60.0 * s - under - (y + h + 68.0 * s)) / step) as usize + 1;
+    let y = y + more(centred(c, f, false, TEXT * s, mid, y + h + 68.0 * s, step, t.dim, note, bw, room.clamp(1, 3)));
     let Some(osk) = osk else { return vec![] };
-    keyboard(c, f, cache, t, osk, y + h + 120.0 * s, (bw / osk::WIDTH).min(80.0 * s))
+    keyboard(c, f, cache, t, osk, y + h + 120.0 * s, unit)
 }
 
 /// The keyboard on the screen, its top at `y0`, a key `unit` wide. Returns its keys' boxes.
@@ -777,8 +892,9 @@ fn keyboard(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, osk: &O
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::input::Key;
     use psboot_core::icon::Look;
     use std::io::Write;
 
@@ -792,6 +908,11 @@ mod tests {
         let many = layout(1920.0, 150.0, 80, 80.0, 900.0, 79);
         assert!(many.cells[79].is_some() && many.cells[0].is_none());
         assert_eq!((Layout::default().step(0, true), Layout::default().step(0, false)), (0, 0));
+        // Nothing to show.
+        assert!(layout(1920.0, 150.0, 0, 80.0, 900.0, 0).cells.is_empty());
+        let (mut c, mut f, mut cache) = (Canvas::new(640, 480), Fonts::new(), Cache::default());
+        let none = frame(&mut c, &mut f, &mut cache, &Theme::default(), "psboot", &[], 0, None, &[], None, bind::BACK);
+        assert_eq!((none.cells.len(), none.hit(320.0, 240.0), none.step(0, true)), (0, None, 0));
     }
 
     #[test]
@@ -825,9 +946,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rows_of_words() {
+        let mut f = Fonts::new();
+        let text = "Nothing checks what comes from tftp://192.168.7.1: anyone on this network can have put it there.";
+        let rows = words(&mut f, false, 24.0, text, 400.0, 9);
+        assert!(rows.len() > 2 && rows.iter().all(|r| f.width(false, 24.0, r) <= 400.0), "{rows:?}");
+        assert_eq!(rows.join(" "), text);
+        // Its own line breaks stay; a word wider than a row is broken inside; … for what is left out.
+        assert_eq!(words(&mut f, false, 24.0, "one\n\ntwo  words", 400.0, 9), ["one", "", "two words"]);
+        let long = words(&mut f, false, 24.0, &"x".repeat(100), 400.0, 9);
+        assert!(long.len() > 1 && long.concat() == "x".repeat(100));
+        let cut = words(&mut f, false, 24.0, text, 400.0, 2);
+        assert!(cut.len() == 2 && cut[1].ends_with('…') && f.width(false, 24.0, &cut[1]) <= 400.0, "{cut:?}");
+        assert!(words(&mut f, false, 24.0, "", 400.0, 9).is_empty());
+    }
+
     /// PSBOOT_UI_PPM=<file> keeps the menu's picture, to look at, and the others' beside it (<file>.console);
     /// PSBOOT_UI_THEME=<dir> draws them in that theme.
-    fn keep(c: &Canvas, name: &str) {
+    pub(crate) fn keep(c: &Canvas, name: &str) {
         if let Some(mut p) = std::env::var_os("PSBOOT_UI_PPM") {
             p.push(name);
             let mut out = std::fs::File::create(p).unwrap();
@@ -956,12 +1093,12 @@ mod tests {
                 (bar("Installing the image", None, "3.1 GB · 140 MB/s", 1.3), &notes[..]),
                 (bar("Writing the boot files", Some(1.0), "", 1.0), &notes[..3]),
             ] {
-                let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, notes, Some(&b), true);
+                let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, notes, Some(&b), bind::BACK);
                 cells.push(l.cells);
                 keep(&c, &format!(".bar{}{name}", cells.len()));
             }
             assert!(cells.iter().all(|c| *c == cells[0]));
-            let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], Some(&download), true);
+            let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], Some(&download), bind::BACK);
             let was = c.px.clone();
             let a = bar_again(&mut c, &mut f, &t, l.bar.as_ref().unwrap(), &download);
             assert!(c.px == was);
@@ -969,9 +1106,42 @@ mod tests {
             let changed: Vec<usize> = (0..was.len()).filter(|&i| c.px[i] != was[i]).collect();
             let inside = |i: &usize| (a.x..a.x + a.w).contains(&(i % c.w)) && (a.y..a.y + a.h).contains(&(i / c.w));
             assert!(!changed.is_empty() && changed.iter().all(inside));
-            let without = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, true);
+            let without = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, bind::BACK);
             assert!(without.cells[0].is_some() && cells[0][0].is_some());
         }
+    }
+
+    /// A question is a menu's title: drawn in a menu to go back from though the theme draws none, and what an answer
+    /// says of itself is whole, in rows, the answers in the same place whichever is picked.
+    #[test]
+    fn a_question_and_its_answers() {
+        let (mut c, mut f, mut cache) = (Canvas::new(1920, 1080), Fonts::new(), Cache::default());
+        let t = Theme::default();
+        let gone =
+            "Fedora Linux 43 on it and everything else it holds are gone, and nothing brings them back. ".repeat(3);
+        let items: Vec<Item> = [("Back", ""), ("Delete it", gone.trim_end())]
+            .map(|(title, root)| Item {
+                title: title.into(),
+                root: root.into(),
+                look: Look::system("disk", title, crate::accent::DEVICE),
+                ..Default::default()
+            })
+            .into();
+        let head = "Delete partition 5 of nvme0n1 for good?";
+        let top = |c: &Canvas| c.px[..c.w * 120].to_vec();
+        frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, bind::COMMANDS);
+        let untitled = top(&c);
+        let picked = frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, bind::BACK);
+        keep(&c, ".question");
+        assert!(top(&c) != untitled);
+        let rows = said(&mut f, 1.0, 1920.0, &items[1]);
+        assert!(rows.len() > 1 && rows.join(" ") == items[1].root, "{rows:?}");
+        let other = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, bind::BACK);
+        assert!(picked.cells == other.cells);
+        // Under the answers, over the hints.
+        let Rect { y, h, .. } = picked.cells[1].unwrap();
+        assert!(y + h < foot(&c) - 64.0 - ROW * rows.len() as f32);
+        assert!(said(&mut f, 1.0, 1920.0, &items[0]).is_empty());
     }
 
     #[test]
@@ -1014,7 +1184,19 @@ mod tests {
         .collect();
         let notes = ["Bluetooth: connected to Wireless Controller".to_string(), "Network: eth0: 192.168.7.20".into()];
         let (t, mut cache) = (theme(), Cache::default());
-        let l = frame(&mut c, &mut f, &mut cache, &t, "fedora-bootc", &items, 1, Some(5.0 / 8.0), &notes, None, false);
+        let l = frame(
+            &mut c,
+            &mut f,
+            &mut cache,
+            &t,
+            "fedora-bootc",
+            &items,
+            1,
+            Some(5.0 / 8.0),
+            &notes,
+            None,
+            bind::COMMANDS,
+        );
         // The ring drawn again alone is the frame's own; with less of it left, nothing outside its box changes.
         let (was, ring) = (c.px.clone(), l.ring.as_ref().unwrap());
         let a = self::ring(&mut c, &t, ring, 5.0 / 8.0);
@@ -1044,5 +1226,33 @@ mod tests {
             &bind::CONFIRM.hints(0),
         );
         keep(&c, ".confirm");
+        // A click on a hint: each has its place, the ones not drawn without a pad keep theirs.
+        let at = cache.hints.clone();
+        assert_eq!(at.iter().map(|h| h.0).collect::<Vec<_>>(), [0, 1]);
+        assert!(at[0].1.x + at[0].1.w <= at[1].1.x && at[0].1.contains(at[0].1.x + 30.0, foot(&c) - 8.0));
+        assert_eq!([0, 1, 2].map(|i| bind::CONFIRM.hint(0, i)), [Some(Key::Boot), Some(Key::Back), None]);
+        page(&mut c, &mut f, &mut cache, &t, "psboot", "Log", "a line", 0, &bind::READ.hints(0));
+        assert_eq!(cache.hints.iter().map(|h| h.0).collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(bind::READ.hint(0, 2), Some(bind::Read::Done));
+        // A question and a note longer than a row, and a note that leaves the keyboard its room.
+        let label = "Could not write the boot files to the EFI system partition of Samsung SSD 990 PRO 2TB";
+        let note = "The drive is full, or it stopped answering. ".repeat(6);
+        let before = c.px.clone();
+        prompt(&mut c, &mut f, &mut cache, &t, "fedora-bootc", label, None, &note, None, &bind::TELL.hints(0));
+        keep(&c, ".tell");
+        assert!(c.px != before);
+        let (osk, keys) = (Osk::default(), bind::LINE.screen.hints(0));
+        let boxes =
+            prompt(&mut c, &mut f, &mut cache, &t, "fedora-bootc", label, Some(("", 0)), &note, Some(&osk), &keys);
+        keep(&c, ".ask");
+        let low = boxes.iter().map(|b| b.y + b.h).fold(0.0, f32::max);
+        assert!(boxes.len() == osk.caps().len() && low < foot(&c) - 30.0, "{low}");
+        // Caps Lock says so in the field, and nowhere else.
+        let before = c.px.clone();
+        cache.caps = true;
+        prompt(&mut c, &mut f, &mut cache, &t, "fedora-bootc", label, Some(("", 0)), &note, Some(&osk), &keys);
+        keep(&c, ".caps");
+        let changed: Vec<usize> = (0..before.len()).filter(|&i| c.px[i] != before[i]).collect();
+        assert!(!changed.is_empty() && changed.iter().all(|i| i / c.w < boxes[0].y as usize && i % c.w > c.w / 2));
     }
 }

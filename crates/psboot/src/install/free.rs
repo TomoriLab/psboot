@@ -1,13 +1,13 @@
 //! psboot's own installer, psboot-install, where a platform's build put it in psboot's initramfs with its config
 //! (psboot_images::installer): the image in a new partition in a drive's free space, sized here, nothing on another
-//! partition changed but the number of those after it, composefs's boot files on psboot's ESP beside psboot's; and
-//! "Remove Linux…", which deletes such a partition again, with its boot entries on that ESP.
+//! partition changed but, on a Mac's disk, the number of those after it, composefs's boot files on psboot's ESP
+//! beside psboot's; and "Remove Linux…", which deletes such a partition again, with its boot entries on that ESP.
 use super::{Doing, Drive, Found, Installer, Line, Outcome, Room, Screens, Target, line, model, run_child, size};
 use crate::log;
 use crate::stores::{part_node, with_store};
 use psboot_blk::drives::{Partition, Table};
 use psboot_blk::free::{self as room, MARK};
-use psboot_blk::gpt::Entry;
+use psboot_blk::gpt::{self, Damaged, Entry};
 use psboot_core::bls;
 use psboot_images::installer::{self, CANCEL, COMMAND, CONF, FREE, LIST};
 use psboot_images::settings::{self, Backend, Filesystem, SharedEsp, get};
@@ -73,6 +73,20 @@ pub(crate) fn room_on(d: &Drive) -> Result<Room, String> {
     room::room(s, usable, d.slots, &entries(d))
 }
 
+/// Which copy of `d`'s GPT a write that was cut short left damaged, where the other is whole and psboot-install's
+/// repair writes it again from that one (psboot_blk::gpt::damaged).
+pub(crate) fn damaged_on(d: &Drive) -> Option<String> {
+    if d.table != Table::Gpt {
+        return None;
+    }
+    let f = fs::File::open(format!("/dev/{}", d.name)).ok()?;
+    let (bad, whole) = match gpt::damaged(&f, d.sector.max(1))? {
+        Damaged::Primary => ("start", "end"),
+        Damaged::Backup => ("end", "start"),
+    };
+    Some(format!("The copy of its partition table at the drive's {bad} is damaged, the one at its {whole} is whole"))
+}
+
 /// Where `r` is on `d`, in words: "between partition 4 (EFI system) and partition 5 (Apple recovery)".
 pub(crate) fn place(d: &Drive, r: &Room) -> String {
     room::place(r, &entries(d))
@@ -87,10 +101,29 @@ pub(crate) fn renumbered(d: &Drive, n: u32, up: bool) -> String {
     c.next().map_or(String::new(), |f| format!("{}{}. ", f.to_uppercase(), c.as_str()))
 }
 
+/// Why `d` is no target: it has no GPT, which psboot-install adds a partition to and does not make, or its GPT has
+/// no room for a partition of [`MIN`].
+pub(crate) fn not_target(d: &Drive) -> Option<String> {
+    let adds = "Install Linux… adds a partition to a GPT and makes none";
+    match (d.table, room_on(d)) {
+        (Table::Gpt, Ok(r)) if r.bytes(d.sector) >= MIN => None,
+        (Table::Gpt, Ok(r)) => Some(format!(
+            "{} free where a partition can go, and one takes {} at least",
+            size(r.bytes(d.sector)),
+            size(MIN)
+        )),
+        (Table::Gpt, Err(e)) => Some(e),
+        (Table::Mbr, _) => Some(format!("its partition table is an MBR: {adds}")),
+        (Table::None, _) => Some(format!("it has no partition table: {adds}")),
+    }
+}
+
 /// The drives with [`MIN`] free or more, where it can be used.
 pub(crate) fn targets(drives: &[Drive]) -> Vec<Target> {
     let target = |d: &Drive| {
-        room_on(d).ok().filter(|r| r.bytes(d.sector) >= MIN)?;
+        if not_target(d).is_some() {
+            return None;
+        }
         let (t, drive, bytes) = (settings::TARGET, settings::DRIVE, settings::DRIVE_SIZE);
         let settings = format!("{t}={FREE}\n{drive}={}\n{bytes}={}\n", d.name, d.size);
         let what = if d.usb { "USB drive" } else { "Drive" };
@@ -180,15 +213,19 @@ pub(crate) fn shared_esp(
     }
 }
 
-/// The backends for a root in free space on `d`: ostree, and composefs where its boot files can go on `esp`,
-/// psboot's ESP; else why not.
+/// The backends for a root in free space on `d`. A backend that keeps its boot files on an ESP
+/// ([`Backend::uses_esp`]) has why `esp`, psboot's ESP, cannot take them, when it cannot.
 pub(crate) fn backends_on(
     d: &Drive,
     esp: Option<&str>,
     read: &dyn Fn(&str) -> Result<SharedEsp, String>,
 ) -> Vec<(Backend, Option<String>)> {
-    let composefs = shared_esp(d, esp, read).and_then(|s| s.refused());
-    vec![(Backend::Ostree, None), (Backend::Composefs, composefs.err())]
+    let mut shared = None;
+    let mut why = |b: Backend| {
+        let s = b.uses_esp().then(|| shared.get_or_insert_with(|| shared_esp(d, esp, read).and_then(|s| s.refused())));
+        s.and_then(|s| s.clone().err())
+    };
+    Backend::ALL.map(|b| (b, why(b))).to_vec()
 }
 
 /// What is on the ESP `esp`, read-only: where it is mounted, and, where nowhere, its entries, loader.conf and room.
@@ -245,11 +282,16 @@ impl Installer for Free {
         targets(drives)
     }
 
+    fn not_target(&self, drive: &Drive) -> Option<String> {
+        not_target(drive)
+    }
+
     fn room(&self, drive: &Drive) -> Option<Room> {
         room_on(drive).ok()
     }
 
-    /// ostree, and composefs where psboot-install would put its boot files on psboot's ESP ([`backends_on`]).
+    /// Every backend. A backend that keeps its boot files on an ESP is offered where psboot-install can put them on
+    /// psboot's ESP ([`backends_on`]).
     fn backends(&self, _fs: &Filesystem, drive: &Drive, esp: Option<&str>) -> Vec<(Backend, Option<String>)> {
         backends_on(drive, esp, &read_esp)
     }
@@ -293,6 +335,14 @@ impl Installer for Free {
             args.extend(["--esp", e]);
         }
         spawn(&args)
+    }
+
+    fn damaged(&self, drive: &Drive) -> Option<String> {
+        damaged_on(drive)
+    }
+
+    fn repair(&self, drive: &str) -> Result<Child, String> {
+        spawn(&["repair", drive, "-y"])
     }
 
     /// update='s host.
@@ -400,6 +450,9 @@ pub(crate) fn remove_flow(
         let lines: Vec<Line> = all.iter().map(|o| line(our_title(o), our_about(o), "disk")).collect();
         let Some(n) = s.choose("Remove", &lines, 0) else { return Outcome::Nothing };
         let o = &all[n];
+        if !super::repaired(s, i, o.drive) {
+            continue;
+        }
         let (p, drive) = (o.part, model(o.drive));
         let then = renumbered(o.drive, p.n, false);
         let confirm = [
@@ -431,7 +484,7 @@ pub(crate) fn remove_flow(
         };
         return match run_child(s, i, child, &format!("Removing {}", our_title(o)), Doing::Remove) {
             true => Outcome::Boot,
-            false => Outcome::Nothing,
+            false => Outcome::Failed,
         };
     }
 }

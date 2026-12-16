@@ -9,7 +9,7 @@ publish.workspace = true
 
 # Its built-in plugins (README); a feature with drivers also needs them in the initramfs or a .psb.
 [features]
-default = ["bootc", "bt", "commands", "live", "luks", "lvm", "net", "plugins", "svg", "uefi", "wifi"]
+default = ["bootc", "bt", "commands", "live", "luks", "lvm", "net", "plugins", "remote", "svg", "uefi", "wifi"]
 # bootc's systems: their entries' ids and trees (ostree deployments, composefs images).
 bootc = ["dep:psboot-bootc-layout"]
 # A Bluetooth game pad in the menu.
@@ -18,6 +18,9 @@ bt = ["dep:psboot-bt", "dep:psboot-json"]
 net = ["dep:psboot-net", "dep:psboot-bootcfg", "dep:sha2"]
 # Wi-Fi for that, through wpa_supplicant (build/hostap.sh) in wifi.psb.
 wifi = ["net", "dep:psboot-json"]
+# psboot.remote=1: an SSH server (dropbear, build/dropbear.sh, in remote.psb) into the command line's sh, for
+# psboot/authorized_keys.
+remote = ["net", "plugins"]
 # Roots in LUKS volumes and on LVM.
 luks = ["dep:psboot-dm", "psboot-dm/luks"]
 lvm = ["dep:psboot-dm", "psboot-dm/lvm"]

@@ -12,6 +12,7 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 psboot-sig.workspace = true
 psboot-core.workspace = true
 psboot-efi.workspace = true
+psboot-formats.workspace = true
 
 [dev-dependencies]
 psboot-ui.workspace = true

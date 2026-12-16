@@ -18,15 +18,17 @@ const REMOVABLE: &str = "EFI/BOOT/BOOTX64.EFI";
 const REMOVABLE: &str = "EFI/BOOT/BOOTAA64.EFI";
 const OWN: &str = "EFI/psboot/psboot.efi";
 const LABEL: &str = "psboot";
+const SYSTEM_EFI: &str = "/usr/lib/psboot/psboot.efi";
 
 fn usage() -> &'static str {
     "usage: psbootctl [status]               psboot on the ESP, and what booted
        psbootctl install [<psboot.efi>]  as EFI/psboot/psboot.efi, first in the firmware's BootOrder; as
                                          EFI/BOOT/BOOT<ARCH>.EFI without EFI variables, under U-Boot, or with
-                                         --removable (over another boot loader than systemd-boot: --force)
+                                         --removable (over another boot loader: --force)
        psbootctl update [<psboot.efi>]   psboot where it is on the ESP when <psboot.efi> is newer (as bootctl
-                                         update: never older), with psboot/uboot-shim from beside it, and
-                                         psbootctl; --graceful: no error without an ESP or psboot on it
+                                         update: never older), with psboot/uboot-shim and the plugins that are
+                                         on the ESP from beside it, and psbootctl; --graceful: no error without
+                                         an ESP or psboot on it
        psbootctl remove                  EFI/psboot and its boot entries; psboot/ and EFI/BOOT stay
        psbootctl config [set <word>... | unset <key>...]
                                          psboot/config on the ESP: kernel command line words, psboot.* options
@@ -36,11 +38,13 @@ fn usage() -> &'static str {
        psbootctl bless [good | bad | status]
                                          as systemd-bless-boot, for the entry psboot.counted= names
        psbootctl health                  the checks in /usr/lib/psboot/health.d and /etc/psboot/health.d
-  --esp <dir>        the ESP, else /efi, /boot/efi or /boot, the first that is FAT with EFI/ on it
-  --no-variables     no boot entry
+  --esp <dir>        the ESP, else $SYSTEMD_ESP_PATH, else /efi, /boot or /boot/efi, the first that is FAT with
+                     EFI/ on it
+  --no-variables     no boot entry (bootctl's --variables=no too)
   --graceful         (update) nothing to do without an ESP or psboot on it
   --plugins <dir>    its *.psb in psboot/plugins too
-<psboot.efi> is the file psbootctl came from when it is left out (sh psboot.efi <command>)."
+  --esp-path <dir>   as --esp, bootctl's name; an option takes its value after = too
+<psboot.efi> left out: the file psbootctl came from (sh psboot.efi <command>), else /usr/lib/psboot/psboot.efi."
 }
 
 #[derive(Default)]
@@ -58,18 +62,31 @@ fn main() -> ExitCode {
     let mut args = vec![];
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--esp" => o.esp = it.next().map(PathBuf::from),
-            "--plugins" => o.plugins = it.next().map(PathBuf::from),
-            "--removable" => o.removable = true,
-            "--force" => o.force = true,
-            "--no-variables" => o.no_variables = true,
-            "--graceful" => o.graceful = true,
-            "-h" | "--help" => {
+        // bootctl's spellings too: --esp-path, --variables=no, a value after `=`.
+        let (flag, value) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (a.as_str(), None),
+        };
+        match (flag, value.is_some()) {
+            ("--esp" | "--esp-path", _) => o.esp = value.or_else(|| it.next()).map(PathBuf::from),
+            ("--plugins", _) => o.plugins = value.or_else(|| it.next()).map(PathBuf::from),
+            ("--variables", _) => match value.or_else(|| it.next()).as_deref() {
+                Some("no") => o.no_variables = true,
+                Some("yes") => o.no_variables = false,
+                _ => {
+                    eprintln!("psbootctl: --variables=yes or --variables=no");
+                    return ExitCode::FAILURE;
+                }
+            },
+            ("--removable", false) => o.removable = true,
+            ("--force", false) => o.force = true,
+            ("--no-variables", false) => o.no_variables = true,
+            ("--graceful", false) => o.graceful = true,
+            ("-h" | "--help", false) => {
                 println!("{}", usage());
                 return ExitCode::SUCCESS;
             }
-            _ => args.push(a),
+            _ => args.push(a.clone()),
         }
     }
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -108,12 +125,20 @@ fn is_fat(p: &Path) -> bool {
 }
 
 fn esp(o: &Opts) -> Result<PathBuf> {
-    if let Some(e) = &o.esp {
-        return Ok(e.clone());
+    if let Some(e) = o.esp.clone().or_else(|| std::env::var_os("SYSTEMD_ESP_PATH").map(PathBuf::from)) {
+        return Ok(e);
     }
-    let found =
-        ["/efi", "/boot/efi", "/boot"].into_iter().map(PathBuf::from).find(|d| d.join("EFI").is_dir() && is_fat(d));
-    found.ok_or_else(|| "no ESP at /efi, /boot/efi or /boot: --esp <dir>".into())
+    let is_esp = |d: &Path| d.join("EFI").is_dir() && is_fat(d);
+    let dev = |d: &Path| fs::metadata(d).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok();
+    let found = find_esp(is_esp, |d| dev(d).is_some() && dev(d) != d.parent().and_then(dev));
+    found.ok_or_else(|| "no ESP at /efi, /boot or /boot/efi: --esp <dir>".into())
+}
+
+/// The ESP where bootctl looks, in its order: /efi, /boot, /boot/efi; but not /boot over an ESP mounted at /boot/efi.
+fn find_esp(is_esp: impl Fn(&Path) -> bool, mounted: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let inner = Path::new("/boot/efi");
+    let skip = |d: &Path| d == Path::new("/boot") && mounted(inner) && is_esp(inner);
+    ["/efi", "/boot", "/boot/efi"].into_iter().map(Path::new).find(|&d| !skip(d) && is_esp(d)).map(Path::to_path_buf)
 }
 
 /// Whether an EFI program is psboot (its stub's LoaderInfo), or systemd-boot.
@@ -129,9 +154,10 @@ fn read(p: &Path) -> Result<Vec<u8>> {
     fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// The psboot.efi to install: `given`, else the one psbootctl came from.
+/// The psboot.efi to install: `given`, else the one psbootctl came from, else the system's (an image's or a package's).
 fn source(given: Option<&str>) -> Result<(PathBuf, Vec<u8>)> {
     let p = given.map(PathBuf::from).or_else(|| std::env::var_os("PSBOOT_EFI").map(PathBuf::from));
+    let p = p.or_else(|| Some(PathBuf::from(SYSTEM_EFI)).filter(|p| p.exists()));
     let p = p.ok_or("which psboot.efi? (psbootctl install <psboot.efi>, or sh psboot.efi install)")?;
     let b = read(&p)?;
     if loader_of(&b) != Some("psboot") || uki::info_at(&mut Cursor::new(&b), 0).is_err() {
@@ -147,17 +173,30 @@ fn put(p: &Path, data: &[u8]) -> Result {
     config::replace(p, data).map_err(at)
 }
 
-/// psbootctl from `efi`, in place of this one when that differs.
+/// What an ELF program runs on: its class, byte order and machine.
+fn machine(elf: &[u8]) -> Option<(&[u8], &[u8])> {
+    elf.starts_with(b"\x7fELF").then_some((elf.get(4..6)?, elf.get(18..20)?))
+}
+
+/// psbootctl from `efi`, in place of this one when that differs and runs on the same machine; not one of the
+/// system's, which its image or package manager owns.
 fn refresh_self(efi: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
-    let Ok(Some(gz)) = uki::section(&mut Cursor::new(efi), 0, uki::CTL, 64 << 20) else { return };
     let Ok(me) = std::env::current_exe() else { return };
+    if me.starts_with("/usr") && !me.starts_with("/usr/local") {
+        return;
+    }
+    let Ok(Some(gz)) = uki::section(&mut Cursor::new(efi), 0, psboot_formats::pe::CTL, 64 << 20) else { return };
     let (z, tmp) = (me.with_file_name(".psbootctl.gz"), me.with_file_name(".psbootctl.new"));
     let r = fs::write(&z, &gz).and_then(|()| gunzip(&z, &tmp));
     let _ = fs::remove_file(&z);
     let r = r.and_then(|()| {
-        if fs::read(&tmp)? == fs::read(&me).unwrap_or_default() {
+        let (new, mine) = (fs::read(&tmp)?, fs::read(&me)?);
+        if new == mine {
             return fs::remove_file(&tmp).map(|()| false);
+        }
+        if machine(&new).is_none() || machine(&new) != machine(&mine) {
+            return Err(std::io::Error::other("the one in this psboot.efi is for another kind of machine"));
         }
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
         fs::rename(&tmp, &me).map(|()| true)
@@ -181,10 +220,18 @@ fn install(o: &Opts, given: Option<&str>) -> Result {
     let esp = esp(o)?;
     let vars = efivar::there();
     let removable = o.removable || !vars || uboot();
+    if removable && !o.removable {
+        let why = if vars { "under U-Boot" } else { "no EFI variables" };
+        println!("{why}: psboot goes where the firmware starts it without a boot entry");
+    }
     let rel = if removable { REMOVABLE } else { OWN };
     let to = esp.join(rel);
-    if fs::read(&to).is_ok_and(|b| loader_of(&b).is_none()) && !o.force {
-        return Err(format!("{} is another boot loader: --force to put psboot over it", to.display()));
+    let other = fs::read(&to).ok().and_then(|b| match loader_of(&b) {
+        Some("psboot") => None,
+        l => Some(l.unwrap_or("another boot loader")),
+    });
+    if let Some(l) = other.filter(|_| !o.force) {
+        return Err(format!("{} is {l}: --force to put psboot over it", to.display()));
     }
     put(&to, &data)?;
     println!("{}: psboot from {}", to.display(), src.display());
@@ -236,19 +283,23 @@ fn update(o: &Opts, given: Option<&str>) -> Result {
         return Err(format!("psboot is not on {}: psbootctl install", esp.display()));
     }
     let new = version(&data);
-    let mut older = false;
+    let (mut older, mut wrote) = (false, false);
     for p in there {
         let have = read(&p)?;
         let had = version(&have);
         if have == data {
             println!("{}: the same", p.display());
-        } else if newer(&new, &had) {
+        } else if uki::newer(&new, &had) {
             put(&p, &data)?;
+            wrote = true;
             println!("{}: psboot {new} from {} (was {had})", p.display(), src.display());
         } else {
             older = true;
             println!("{}: {had} there, not older than {new}: left", p.display());
         }
+    }
+    if !older {
+        refresh_plugins(&esp, &src, wrote)?;
     }
     let shim = src.with_file_name("uboot-shim");
     let to = esp.join(SHIM);
@@ -259,7 +310,39 @@ fn update(o: &Opts, given: Option<&str>) -> Result {
             println!("{}: from {}", to.display(), shim.display());
         }
     }
-    refresh_self(&data);
+    if wrote {
+        refresh_self(&data);
+    }
+    Ok(())
+}
+
+/// The plugins on the ESP, where psboot reads them: psboot's directory and the ones in it.
+fn plugins(esp: &Path) -> Vec<PathBuf> {
+    let list = |d: &Path| fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let top = list(&esp.join("psboot"));
+    let mut v: Vec<PathBuf> = top.iter().filter(|p| p.is_dir()).flat_map(|d| list(d)).chain(top.clone()).collect();
+    v.retain(|p| p.extension().is_some_and(|x| x == "psb") && p.is_file());
+    v.sort();
+    v
+}
+
+/// Each plugin on the ESP made the one of its name beside `src`, which the psboot there loads: none is added. One
+/// without a file there is left, and named when `said`.
+fn refresh_plugins(esp: &Path, src: &Path, said: bool) -> Result {
+    for to in plugins(esp) {
+        let from = src.with_file_name(to.file_name().unwrap());
+        if !from.is_file() {
+            if said {
+                println!("{}: no {} to update it from: left", to.display(), from.display());
+            }
+            continue;
+        }
+        let b = read(&from)?;
+        if read(&to)? != b {
+            put(&to, &b)?;
+            println!("{}: from {}", to.display(), from.display());
+        }
+    }
     Ok(())
 }
 
@@ -274,33 +357,6 @@ fn version(b: &[u8]) -> String {
     String::from_utf8_lossy(rest).split(' ').next().unwrap_or_default().to_string()
 }
 
-/// Whether version a is newer than b, as systemd's strverscmp_improved orders them: runs of digits by value, the
-/// rest by byte; nothing at all is the oldest.
-fn newer(a: &str, b: &str) -> bool {
-    use std::cmp::Ordering;
-    let runs = |s: &str| -> Vec<String> {
-        let mut v: Vec<String> = vec![];
-        for c in s.chars() {
-            match v.last_mut() {
-                Some(l) if l.chars().next().is_some_and(|f| f.is_ascii_digit()) == c.is_ascii_digit() => l.push(c),
-                _ => v.push(c.to_string()),
-            }
-        }
-        v
-    };
-    let (a, b) = (runs(a), runs(b));
-    for (x, y) in a.iter().zip(&b) {
-        let o = match (x.parse::<u128>(), y.parse::<u128>()) {
-            (Ok(x), Ok(y)) => x.cmp(&y),
-            _ => x.cmp(y),
-        };
-        if o != Ordering::Equal {
-            return o == Ordering::Greater;
-        }
-    }
-    a.len() > b.len()
-}
-
 fn remove(o: &Opts) -> Result {
     let esp = esp(o)?;
     let own = esp.join(OWN);
@@ -311,7 +367,7 @@ fn remove(o: &Opts) -> Result {
     }
     let _ = fs::remove_dir(own.parent().unwrap());
     if efivar::there() {
-        for n in bootvar::remove(&format!("\\{}", OWN.replace('/', "\\")))? {
+        for n in bootvar::remove(&esp, &format!("\\{}", OWN.replace('/', "\\")))? {
             println!("Boot{n:04X}: removed");
         }
     }
@@ -462,13 +518,66 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert!(newer("0.1.0+nightly.20261209000000-gabc", "0.1.0+nightly.20261208235959-gfff"));
-        assert!(!newer("0.1.0+nightly.20261208000000-gabc", "0.1.0+nightly.20261208000000-gabc"));
-        assert!(!newer("0.1.0", "0.1.0+nightly.20261208000000-gabc"));
+        assert!(uki::newer("0.1.0+nightly.20261209000000-gabc", "0.1.0+nightly.20261208235959-gfff"));
+        assert!(!uki::newer("0.1.0+nightly.20261208000000-gabc", "0.1.0+nightly.20261208000000-gabc"));
+        assert!(!uki::newer("0.1.0", "0.1.0+nightly.20261208000000-gabc"));
         // A copy without .psbver has its stub's version.
-        assert!(newer("0.1.0+nightly.20261208000000-gabc", "0.1.0"));
-        assert!(newer("0.10.0", "0.9.3"));
-        assert!(newer("0.1.0", ""));
-        assert!(!newer("", "0.1.0"));
+        assert!(uki::newer("0.1.0+nightly.20261208000000-gabc", "0.1.0"));
+        assert!(uki::newer("0.10.0", "0.9.3"));
+        assert!(uki::newer("0.1.0", ""));
+        assert!(!uki::newer("", "0.1.0"));
+        // An ESP that had a nightly zip takes a later build of any kind.
+        assert!(uki::newer("0.1.0+20261209000000-g123", "0.1.0+nightly.20261208000000-gabc"));
+        assert!(uki::newer("0.1.1~20261201000000g123", "0.1.0+nightly.20261208000000-gabc"));
+        assert!(uki::newer("0.1.1+20261201000000g123", "0.1.1~20261208000000gabc"));
+    }
+
+    #[test]
+    fn the_esp_is_found_in_bootctl_order() {
+        let find = |esps: &[&str], mounted: bool| {
+            find_esp(|d| esps.iter().any(|e| Path::new(e) == d), |_| mounted).map(|p| p.display().to_string())
+        };
+        assert_eq!(find(&["/boot/efi", "/boot", "/efi"], true).as_deref(), Some("/efi"));
+        assert_eq!(find(&["/boot", "/boot/efi"], false).as_deref(), Some("/boot"));
+        assert_eq!(find(&["/boot", "/boot/efi"], true).as_deref(), Some("/boot/efi"));
+        assert_eq!(find(&["/boot/efi"], true).as_deref(), Some("/boot/efi"));
+        assert_eq!(find(&[], true), None);
+    }
+
+    #[test]
+    fn the_machine_of_a_program() {
+        let elf = |class: u8, machine: u16| {
+            let mut b = b"\x7fELF".to_vec();
+            b.extend([class, 1]);
+            b.resize(18, 0);
+            b.extend(machine.to_le_bytes());
+            b
+        };
+        let (x86, arm) = (elf(2, 62), elf(2, 183));
+        assert_eq!(machine(&x86), machine(&elf(2, 62)));
+        assert_ne!(machine(&x86), machine(&arm));
+        assert_ne!(machine(&x86), machine(&elf(1, 62)));
+        assert_eq!(machine(b"#!/bin/sh\n"), None);
+        assert_eq!(machine(&x86[..19]), None);
+        let me = fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert!(machine(&me).is_some());
+    }
+
+    #[test]
+    fn plugins_on_the_esp_are_refreshed_and_none_is_added() {
+        let d = std::env::temp_dir().join(format!("psbootctl-plugins-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (esp, src) = (d.join("esp"), d.join("lib/psboot.efi"));
+        for (f, b) in [("esp/psboot/plugins/a.psb", "old"), ("esp/psboot/b.psb", "old"), ("esp/psboot/c.psb", "mine")] {
+            put(&d.join(f), b.as_bytes()).unwrap();
+        }
+        for f in ["lib/a.psb", "lib/b.psb", "lib/new.psb"] {
+            put(&d.join(f), b"new").unwrap();
+        }
+        refresh_plugins(&esp, &src, true).unwrap();
+        let text = |f: &str| fs::read_to_string(esp.join(f)).unwrap();
+        assert_eq!([text("psboot/plugins/a.psb"), text("psboot/b.psb"), text("psboot/c.psb")], ["new", "new", "mine"]);
+        assert_eq!(plugins(&esp).len(), 3);
+        fs::remove_dir_all(&d).unwrap();
     }
 }

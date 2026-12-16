@@ -121,7 +121,13 @@ fn submenu(place: Place) -> Pick {
         return Pick::Again;
     }
     let shown: Vec<ui::Item> = found.iter().map(|f| f.item.clone()).collect();
-    match ui::choose(ui::Menu { title: title(), entries: &shown, back: true, ..Default::default() }) {
+    match ui::choose(ui::Menu {
+        title: title(),
+        entries: &shown,
+        back: true,
+        shell: console().is_some(),
+        ..Default::default()
+    }) {
         ui::Choice::Boot(i) => found.get(i).map_or(Pick::Again, |f| Pick::Item(f.plugin, place, f.n)),
         ui::Choice::Shell => shell(),
         _ => Pick::Again,
@@ -139,7 +145,13 @@ fn advanced(roots: &[Root]) -> Pick {
     let (found, own) = (items(Place::Advanced), submenus());
     let mut shown: Vec<ui::Item> = found.iter().map(|f| f.item.clone()).collect();
     shown.extend(own.iter().map(|(_, m)| m.item.clone()));
-    match ui::choose(ui::Menu { title: title(), entries: &shown, back: true, ..Default::default() }) {
+    match ui::choose(ui::Menu {
+        title: title(),
+        entries: &shown,
+        back: true,
+        shell: console().is_some(),
+        ..Default::default()
+    }) {
         ui::Choice::Boot(i) => match (found.get(i), own.get(i.saturating_sub(found.len()))) {
             (Some(f), _) => Pick::Item(f.plugin, Place::Advanced, f.n),
             (None, Some((p, m))) => opened(*p, m, roots, None),
@@ -150,14 +162,16 @@ fn advanced(roots: &[Root]) -> Pick {
     }
 }
 
-/// A plugin's command line ([`Plugin::console`]), unless the [`crate::Policy`] says none.
+/// A plugin's command line ([`Plugin::console`]), unless the [`crate::Policy`](crate::opts::Policy) says none.
 fn console() -> Option<fn()> {
     plugins().iter().find_map(|p| p.console()).filter(|_| policy().console)
 }
 
 fn shell() -> Pick {
-    if let Some(open) = console() {
-        open();
+    match console() {
+        Some(open) => open(),
+        None if policy().locked => log!("Secure Boot: no command line"),
+        None => {}
     }
     Pick::Again
 }
@@ -243,8 +257,9 @@ fn looked() -> bool {
 
 fn notes() -> Vec<String> {
     let locked = policy().locked.then(|| "Secure Boot: only signed kernels boot".to_string());
+    let tpm = crate::measure::no_driver().then(|| "TPM: no driver for it, nothing is measured".to_string());
     // That no root is there, or is still looked for behind the menu, is in the log alone.
-    locked.into_iter().collect()
+    locked.into_iter().chain(tpm).collect()
 }
 
 /// Asks before an entry that is not to be trusted boots; says why one that cannot start does not.
@@ -254,6 +269,20 @@ fn sure(a: &At) -> bool {
         return false;
     }
     a.why.as_ref().is_none_or(|why| ui::confirm(title(), &format!("Boot {}?", a.title), why))
+}
+
+/// Windows' and macOS' items (systemd-boot's ids): picking one writes the firmware's variables, a Mac's NVRAM, and
+/// restarts into that system.
+fn restarts_into(id: &str) -> bool {
+    ["auto-windows", "auto-osx"].iter().any(|o| id.strip_prefix(o).is_some_and(|n| n.is_empty() || n.starts_with('-')))
+}
+
+/// Asks before one of those when it is picked in the menu; not when the countdown or a setting picks it, as then
+/// no one is there to answer.
+fn sure_restart(m: &Found) -> bool {
+    let what = "Its boot loader is set to start next in the firmware's variables (a Mac's NVRAM), then the machine \
+                restarts.";
+    ui::confirm_to(title(), &format!("Restart into {}?", m.item.title), what, "restart")
 }
 
 /// Asked each second while a menu is up: whether roots came, which it keeps in `late`, or the root looked for
@@ -280,6 +309,7 @@ fn opened(p: &dyn Plugin, m: &Submenu, roots: &[Root], secs: Option<u64>) -> Pic
         secs: secs.filter(|_| !at.is_empty()),
         notes: &notes,
         back: true,
+        shell: console().is_some(),
         news: &news,
         hot: &hot,
         ..Default::default()
@@ -395,6 +425,9 @@ fn in_menu(choice: ui::Choice, roots: &[Root], at: &[At], more: &[Found], late: 
         },
         ui::Choice::Boot(i) if i < entries => picked(at.get(i)),
         ui::Choice::Waited(i) if i < entries => waited(at.get(i)),
+        ui::Choice::Boot(i) if more.get(i - entries).is_some_and(|m| restarts_into(&m.item.id) && !sure_restart(m)) => {
+            Pick::Again
+        }
         ui::Choice::Boot(i) | ui::Choice::Waited(i) => match more.get(i - entries) {
             Some(m) => Pick::Item(m.plugin, Place::Entries, m.n),
             None => {
@@ -687,7 +720,11 @@ fn ended(h: ui::Hot, r: Resume, at: &[At]) -> Pick {
             let entries: Vec<(&str, &str)> = at.iter().map(|a| (a.name.as_str(), a.title.as_str())).collect();
             ui::read(title(), "Status", &keys::status(&entries));
         }
-        (ui::Hot::Firmware, Some(f)) if !ui::confirm(title(), "Restart into the firmware's setup?", "") => drop(f),
+        (ui::Hot::Firmware, Some(f))
+            if !ui::confirm_to(title(), "Restart into the firmware's setup?", "", "restart") =>
+        {
+            drop(f)
+        }
         (_, Some(f)) => return Pick::Item(f.plugin, Place::Power, f.n),
         (_, None) => {}
     }
@@ -700,6 +737,12 @@ mod plugin_hooks;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_and_macos_ask_first() {
+        assert!(["auto-windows", "auto-windows-2", "auto-osx", "auto-osx-3"].into_iter().all(restarts_into));
+        assert!(!["auto-windowsx", "auto-reboot", "auto-poweroff", "", "fedora.conf"].into_iter().any(restarts_into));
+    }
 
     #[test]
     fn the_entry_wanted_and_the_preferred_one_with_tries_left() {

@@ -26,7 +26,7 @@ const ESP_SLACK: u64 = 8 << 20;
 
 /// What boots the entry with UEFI, files in `tmp`. Under U-Boot's UEFI (U-Boot
 /// started psboot): the entry's kernel, with the root's saved variables put
-/// back. Else with a shim (the root's own, else BUILTIN without UEFI): the
+/// back. Else, without UEFI, a shim (the root's own, else BUILTIN): the
 /// shim, with the entry on an ESP image. None: no UEFI to give.
 /// `dev` is the device mounted on `root`.
 pub fn wrap(
@@ -60,20 +60,34 @@ enum Via {
 
 /// [`Via`] for the root's `dir`: under U-Boot, its variables put back first. None: no UEFI to give.
 fn via(dir: &Path, dev: &Path) -> Option<Via> {
-    let fw = firmware();
     let own = dir.join("uboot-shim");
-    // Under U-Boot already, a uboot-shim beside the entries is the one that started psboot (the release's
-    // psboot/uboot-shim at an ESP's top): another round through it gives nothing.
-    if fw == Firmware::UBoot {
-        restore(&dir.join("ubootefi.var"), &taken());
-        set_loader_part(dev);
-        Some(Via::UBoot)
-    } else if own.is_file() {
-        Some(Via::Shim(own))
-    } else if fw == Firmware::None && Path::new(BUILTIN).is_file() {
-        Some(Via::Shim(BUILTIN.into()))
-    } else {
-        None
+    match pick(&firmware(), own.is_file(), Path::new(BUILTIN).is_file())? {
+        Pick::UBoot => {
+            restore(&dir.join("ubootefi.var"), &taken());
+            set_loader_part(dev);
+            Some(Via::UBoot)
+        }
+        Pick::Own => Some(Via::Shim(own)),
+        Pick::Builtin => Some(Via::Shim(BUILTIN.into())),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Pick {
+    UBoot,
+    Own,
+    Builtin,
+}
+
+/// Which UEFI the entry gets: under U-Boot already its own, and a uboot-shim beside the entries is the one that
+/// started psboot (the release's psboot/uboot-shim at an ESP's top); without UEFI a shim, the root's before
+/// psboot's; under the firmware's UEFI none, as the firmware boots the entry itself.
+fn pick(fw: &Firmware, own: bool, builtin: bool) -> Option<Pick> {
+    match fw {
+        Firmware::UBoot => Some(Pick::UBoot),
+        Firmware::Real => None,
+        Firmware::None if own => Some(Pick::Own),
+        Firmware::None => builtin.then_some(Pick::Builtin),
     }
 }
 
@@ -349,10 +363,15 @@ struct Var<'a> {
 fn vars(b: &[u8]) -> Vec<Var<'_>> {
     let u32_at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
     let mut out = vec![];
-    if b.get(8..16) != Some(&MAGIC.to_le_bytes()[..]) {
+    // As U-Boot reads it: one whose header, length or CRC is wrong has no variables.
+    let end = u32_at(16).map_or(0, |l| l as usize);
+    let body = b.get(24..end.max(24));
+    if b.get(..8) != Some(&[0; 8]) || b.get(8..16) != Some(&MAGIC.to_le_bytes()[..]) || body.is_none() {
         return out;
     }
-    let end = u32_at(16).map_or(0, |l| (l as usize).min(b.len()));
+    if u32_at(20) != body.map(gpt::crc32) {
+        return out;
+    }
     let mut at = 24;
     while at + 32 <= end {
         let (len, attr) = (u32_at(at).unwrap() as usize, u32_at(at + 4).unwrap());
@@ -605,6 +624,15 @@ mod tests {
     }
 
     #[test]
+    fn a_shim_only_without_uefi() {
+        assert_eq!(pick(&Firmware::Real, true, true), None);
+        assert_eq!(pick(&Firmware::UBoot, true, true), Some(Pick::UBoot));
+        assert_eq!(pick(&Firmware::None, true, true), Some(Pick::Own));
+        assert_eq!(pick(&Firmware::None, false, true), Some(Pick::Builtin));
+        assert_eq!(pick(&Firmware::None, false, false), None);
+    }
+
+    #[test]
     fn init_is_the_wrapper() {
         assert_eq!(
             with_init("root=/dev/vda rw init=/lib/sd -- single", "/boot/psboot"),
@@ -634,6 +662,8 @@ mod tests {
         b.extend(var(7, "BootOrder", &[0, 0]));
         let n = b.len() as u32;
         b[16..20].copy_from_slice(&n.to_le_bytes());
+        let crc = gpt::crc32(&b[24..]);
+        b[20..24].copy_from_slice(&crc.to_le_bytes());
         let got = saved_vars(&b);
         let names: Vec<_> = got.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
@@ -678,6 +708,10 @@ mod tests {
         let b = with_var(&b, "B", g, 7, None);
         assert_eq!(names(&b), [("A".into(), b"\x07\0\0\0three".to_vec())]);
         assert_eq!(with_var(b"not U-Boot's", "A", g, 7, None).len(), 24);
+        let mut bad = b.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(saved_vars(&bad).is_empty(), "a CRC that does not match");
+        assert!(saved_vars(&b[..b.len() - 8]).is_empty(), "shorter than its length");
     }
 
     #[test]

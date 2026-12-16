@@ -7,28 +7,59 @@ use psboot_images::registry::MANIFEST_ACCEPT;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use ureq::http::Response;
+
+/// How long a connection may bring nothing: ureq waits for ever otherwise, and so would the progress screen. A
+/// blob's download is resumed where it stopped ([`BlobReader`]); anything else fails.
+pub(crate) const STALL: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 pub(crate) fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
-        let mut c = ureq::Agent::config_builder()
+        let c = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_response(Some(Duration::from_secs(30)));
-        if let Some(pem) = crate::test_hook("PSBOOT_REGISTRY_CA").and_then(|p| std::fs::read(p).ok()) {
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_per_read(Some(STALL));
+        let mut tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider());
+        if let Some(pem) = test_ca() {
             let certs = ureq::tls::parse_pem(&pem)
                 .filter_map(|i| match i {
                     Ok(ureq::tls::PemItem::Certificate(c)) => Some(c),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::new_with_certs(&certs)).build();
-            c = c.tls_config(tls);
+            tls = tls.root_certs(ureq::tls::RootCerts::new_with_certs(&certs));
         }
-        c.build().into()
+        c.tls_config(tls.build()).build().into()
     })
+}
+
+/// The cryptography of every TLS connection made here: the feature's.
+#[cfg(feature = "aws-lc-rs")]
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+#[cfg(not(feature = "aws-lc-rs"))]
+#[allow(deprecated)]
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// The tests' certificate authority, in PEM (PSBOOT_REGISTRY_CA), in place of webpki's roots.
+fn test_ca() -> Option<Vec<u8>> {
+    crate::test_hook("PSBOOT_REGISTRY_CA").and_then(|p| std::fs::read(p).ok())
+}
+
+/// [`test_ca`] as rustls takes roots.
+pub(crate) fn test_roots() -> Option<Vec<rustls::pki_types::TrustAnchor<'static>>> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(CertificateDer::pem_slice_iter(&test_ca()?).flatten());
+    Some(roots.roots)
 }
 
 pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
@@ -78,16 +109,19 @@ pub fn head(url: &str) -> Result<Head, String> {
 }
 
 /// The Date header of the answer image's registry gives to GET /v2/, whatever its status: its time, for a machine
-/// whose clock is not set.
+/// whose clock is not set. Over https its certificates may be ones that are not valid yet by that clock
+/// (psboot_clock::NotYetValid), on a connection nothing else is read from.
 pub fn date(image: &str) -> Result<String, String> {
     date_at(&Repo::of(&Reference::parse(image)?).endpoint)
 }
 
 fn date_at(endpoint: &str) -> Result<String, String> {
-    let url = format!("{endpoint}/v2/");
-    let r = agent().get(&url).config().http_status_as_error(false).build().call().map_err(|e| format!("{url}: {e}"))?;
-    let d = r.headers().get("date").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("{url}: no Date"))?;
-    Ok(d.trim().to_string())
+    crate::date::asked("GET", &format!("{endpoint}/v2/"))
+}
+
+/// As [`date`], of the answer `url`'s server gives to HEAD for it.
+pub fn date_of(url: &str) -> Result<String, String> {
+    crate::date::asked("HEAD", url)
 }
 
 #[cfg(test)]
@@ -179,16 +213,31 @@ pub(crate) fn challenges(h: &str) -> Vec<(String, Vec<(String, String)>)> {
     }
 }
 
+/// The realm a challenge names, when a registry at `endpoint` may send there for a token: over https, as the
+/// registry is asked itself; over http only from a registry that is (the tests').
+fn realm_of<'a>(params: &'a [(String, String)], endpoint: &str) -> Result<&'a str, String> {
+    let realm = params.iter().find(|(n, _)| n == "realm").map(|(_, v)| v.as_str()).ok_or("no realm")?;
+    match realm.split_once("://").map(|(scheme, _)| scheme) {
+        Some("https") => Ok(realm),
+        Some("http") if endpoint.starts_with("http://") => Ok(realm),
+        Some("http") => Err(format!("the realm {realm} is not https")),
+        _ => Err("no realm".into()),
+    }
+}
+
 /// An anonymous token from the challenge's realm.
-fn token(params: &[(String, String)], name: &str) -> Result<String, String> {
+fn token(params: &[(String, String)], repo: &Repo) -> Result<String, String> {
     let p = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    let realm = p("realm").filter(|r| r.starts_with("https://") || r.starts_with("http://")).ok_or("no realm")?;
-    let scope = p("scope").map_or_else(|| format!("repository:{name}:pull"), str::to_string);
+    let realm = realm_of(params, &repo.endpoint)?;
+    let scope = p("scope").map_or_else(|| format!("repository:{}:pull", repo.name), str::to_string);
     let mut req = agent().get(realm).query("scope", &scope);
     if let Some(s) = p("service") {
         req = req.query("service", s);
     }
     let body = req
+        .config()
+        .https_only(realm.starts_with("https://"))
+        .build()
         .call()
         .and_then(|mut r| r.body_mut().with_config().limit(1 << 20).read_to_string())
         .map_err(|e| format!("{realm}: {e}"))?;
@@ -222,7 +271,7 @@ pub(crate) fn get(repo: &Repo, url: &str, headers: &[(&str, &str)]) -> Result<Re
                 let (_, params) = all
                     .find(|c| c.0.eq_ignore_ascii_case("bearer"))
                     .ok_or_else(|| format!("{url}: HTTP 401 without a Bearer challenge"))?;
-                let t = token(&params, &repo.name).map_err(|e| format!("{url}: token: {e}"))?;
+                let t = token(&params, repo).map_err(|e| format!("{url}: token: {e}"))?;
                 TOKENS.lock().unwrap().get_or_insert_default().insert(key.clone(), t);
                 fresh = true;
             }
@@ -439,6 +488,20 @@ mod tests {
     }
 
     #[test]
+    fn a_token_from_an_https_realm_only() {
+        let p = |realm: &str| vec![("realm".to_string(), realm.to_string())];
+        assert_eq!(realm_of(&p("https://ghcr.io/token"), "https://ghcr.io"), Ok("https://ghcr.io/token"));
+        let e = realm_of(&p("http://ghcr.io/token"), "https://ghcr.io").unwrap_err();
+        assert_eq!(e, "the realm http://ghcr.io/token is not https");
+        // The tests' registry, itself over http.
+        assert!(realm_of(&p("http://127.0.0.1:5000/token"), "http://127.0.0.1:5000").is_ok());
+        for bad in ["ghcr.io/token", "ftp://x/token", ""] {
+            assert_eq!(realm_of(&p(bad), "http://127.0.0.1:5000"), Err("no realm".into()), "{bad}");
+        }
+        assert_eq!(realm_of(&[], "https://ghcr.io"), Err("no realm".into()));
+    }
+
+    #[test]
     fn https_only() {
         for url in ["http://127.0.0.1:1/catalog.json", "HTTP://x/c", "ftp://x/c", "catalog.json"] {
             assert!(get_https(url).unwrap_err().contains("not https"), "{url}");
@@ -477,6 +540,7 @@ mod tests {
     fn date_header() {
         let e = answering("HTTP/1.1 401 Unauthorized\r\nDate: Sun, 13 Dec 2026 23:30:00 GMT \r\n");
         assert_eq!(date_at(&e).unwrap(), "Sun, 13 Dec 2026 23:30:00 GMT");
+        assert_eq!(date_of(&format!("{e}/SHA256SUMS")).unwrap(), "Sun, 13 Dec 2026 23:30:00 GMT");
         let e = answering("HTTP/1.1 200 OK\r\n");
         assert!(date_at(&e).unwrap_err().ends_with("/v2/: no Date"));
     }

@@ -1,7 +1,7 @@
 //! A name's IPv4 address from the DHCP server's DNS servers.
 use std::io;
 use std::net::{Ipv4Addr, UdpSocket};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn query(id: u16, name: &str) -> Vec<u8> {
     let mut q = id.to_be_bytes().to_vec();
@@ -12,6 +12,12 @@ fn query(id: u16, name: &str) -> Vec<u8> {
     }
     q.extend([0, 0, 1, 0, 1]);
     q
+}
+
+/// Whether `b` is a response to the query `q`: its id and its one question.
+fn replies(b: &[u8], q: &[u8]) -> bool {
+    let question = b.get(12..q.len()).is_some_and(|n| n.eq_ignore_ascii_case(&q[12..]));
+    question && b[..2] == q[..2] && b[2] & 0x80 != 0 && b[4..6] == [0, 1]
 }
 
 /// The first A record of an answer to `id`.
@@ -49,15 +55,31 @@ fn answer(b: &[u8], id: u16) -> Option<Ipv4Addr> {
     None
 }
 
-/// What the server `ns` answers. The socket takes that server's answers only, and the id is not to be guessed.
+/// What the server `ns` answers within two seconds. The socket takes that server's datagrams only, the id is
+/// not to be guessed, and a datagram that is no response to the query is passed over for the next.
 fn ask(ns: Ipv4Addr, host: &str) -> io::Result<Option<Ipv4Addr>> {
+    ask_at((ns, 53), host)
+}
+
+fn ask_at(ns: (Ipv4Addr, u16), host: &str) -> io::Result<Option<Ipv4Addr>> {
     let id = u16::from_ne_bytes(crate::random()?);
     let s = UdpSocket::bind("0.0.0.0:0")?;
-    s.connect((ns, 53))?;
-    s.set_read_timeout(Some(Duration::from_secs(2)))?;
-    s.send(&query(id, host))?;
+    s.connect(ns)?;
+    let (q, until) = (query(id, host), Instant::now() + Duration::from_secs(2));
+    s.send(&q)?;
     let mut b = [0u8; 1500];
-    Ok(s.recv(&mut b).ok().and_then(|n| answer(&b[..n], id)))
+    loop {
+        let Some(left) = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+            return Ok(None);
+        };
+        s.set_read_timeout(Some(left))?;
+        match s.recv(&mut b) {
+            Ok(n) if replies(&b[..n], &q) => return Ok(answer(&b[..n], id)),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Ok(None),
+        }
+    }
 }
 
 pub fn resolve(host: &str) -> io::Result<Ipv4Addr> {
@@ -102,5 +124,29 @@ mod tests {
         for n in 0..a.len() {
             assert_eq!(answer(&a[..n], 9), None);
         }
+    }
+
+    /// A server whose datagrams before its answer are for another id, another name and a query: the answer
+    /// is still read.
+    #[test]
+    fn other_datagrams_first() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            let mut q = [0u8; 512];
+            let (n, from) = server.recv_from(&mut q).unwrap();
+            let mut a = q[..n].to_vec();
+            a[2..8].copy_from_slice(&[0x81, 0x80, 0, 1, 0, 1]);
+            a.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 0, 7]);
+            let (mut id, mut name, mut query) = (a.clone(), a.clone(), a.clone());
+            (id[1], name[13], query[2]) = (!a[1], b'x', 1);
+            for d in [&id, &name, &query, &a] {
+                assert!(replies(d, &q[..n]) == std::ptr::eq(d, &a));
+                server.send_to(d, from).unwrap();
+            }
+        });
+        let got = ask_at((Ipv4Addr::LOCALHOST, port), "Boot.lan").unwrap();
+        t.join().unwrap();
+        assert_eq!(got, Some(Ipv4Addr::new(10, 0, 0, 7)));
     }
 }

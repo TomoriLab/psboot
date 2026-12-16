@@ -1,0 +1,38 @@
+name: rpm
+
+# packaging/rpm on Fedora as COPR builds it: the source RPM, then rpmbuild from it (cargo offline, PSBOOT_SOURCES).
+# Only for the packaging's own changes; COPR builds release tags. Before a release, run this by hand on main.
+on:
+  pull_request:
+    paths: [packaging/rpm/**, .copr/**, .github/workflows/rpm.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: rpm-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    container: fedora:45
+    steps:
+      - run: dnf -y -q upgrade && dnf -y -q install git-core make
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Source RPM
+        run: make -f .copr/Makefile srpm outdir="$PWD/out"
+      - name: Build without network
+        run: |
+          dnf -y -q builddep out/*.src.rpm
+          rpmbuild --rebuild --define "_rpmdir $PWD/out" out/*.src.rpm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rpm-${{ matrix.runner }}
+          path: out/

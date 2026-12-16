@@ -1,6 +1,6 @@
 //! psboot.handoff=vsock:<port>: a host boots the entry instead of kexec, on this kernel's disks (psboot in a
 //! browser: unkernel's page, for a kernel compiled to WebAssembly).
-use crate::{Boot, Plugin, disk, fail, log, stop};
+use crate::{Boot, Plugin, disk, failed_boot, log, stop};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::FromRawFd;
@@ -44,12 +44,15 @@ impl Plugin for Handoff {
     fn boot(&self, b: &Boot) {
         let Some(port) = port() else {
             if is_wasm(&b.kernel) {
-                fail(format!("{}: a WebAssembly kernel boots in a browser, through psboot.handoff=", b.file.display()));
+                failed_boot(format!(
+                    "{}: a WebAssembly kernel boots in a browser, through psboot.handoff=",
+                    b.file.display()
+                ));
             }
             return;
         };
         let err = hand(port, &b.kernel, &b.initrd, &b.options.join(" ")).unwrap_err();
-        fail(format!("cannot hand {} to the host: {err}", b.file.display()))
+        failed_boot(format!("cannot hand {} to the host: {err}", b.file.display()))
     }
 }
 

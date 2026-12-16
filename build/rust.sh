@@ -6,12 +6,17 @@
 #        -> target/<arch>-unknown-linux-musl/release/{psboot,psboot-live,psbootctl,psboot-build},
 #           plugins/target/<arch>-unknown-linux-gnu/release/*.so
 #   FEATURES=<feature>,...  psboot's cargo features besides its default ones (install: a platform's that ships psboot-install)
+#   PSBOOT_FEATURES=        as FEATURES=, which it wins over
 set -eu
+FEATURES=${PSBOOT_FEATURES:-${FEATURES:-}}
 m=$1-unknown-linux-musl g=$1-unknown-linux-gnu
-rustup component add rust-src
-rustup target add "$m" "$g"
+if command -v rustup > /dev/null; then
+    rustup component add rust-src
+    rustup target add "$m" "$g"
+fi
 export RUSTC_BOOTSTRAP=1
-RUSTFLAGS="-C force-unwind-tables=no -C relocation-model=static" \
+. "$(dirname "$0")/musl.sh"
+RUSTFLAGS="-C force-unwind-tables=no -C relocation-model=static $musl" \
     cargo build --locked --release -p psboot -p psboot-live -p psbootctl -p psboot-build --target "$m" \
     ${FEATURES:+--features "$(echo "$FEATURES" | sed 's/[^,]*/psboot\/&/g')"} \
     -Z build-std=std,panic_abort -Z build-std-features=optimize_for_size

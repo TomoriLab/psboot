@@ -232,7 +232,7 @@ fn data(
     to: &mut dyn FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     copy(r, n, buf, to)?;
-    let pad = (n.next_multiple_of(512) - n) as usize;
+    let pad = (n.wrapping_neg() % 512) as usize;
     if pad > 0 && !exact(r, &mut buf[..pad])? {
         return Err("the layer ends inside an entry".into());
     }

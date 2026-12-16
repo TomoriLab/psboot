@@ -7,7 +7,7 @@ use psboot_core::{disk, efivar};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// A timeout of menu-force: the menu waits.
 pub const FOREVER: u64 = u64::MAX;
@@ -231,12 +231,10 @@ fn asked() -> &'static Asked {
     })
 }
 
-/// What was asked of this boot, before the options are read again: loader.conf on `dev`, the root the menu
-/// starts on, and the variables.
+/// What was asked of this boot, before the options are read again: loader.conf ([`read_conf`]), and the
+/// variables. `dev` is the root the menu starts on.
 pub fn read(dev: Option<&Path>) {
-    if let Some(d) = dev {
-        read_conf(d);
-    }
+    read_conf(dev);
     // systemd-boot's level from the machine, then loader.conf's.
     let machine = || psboot_core::extras::smbios_loglevel().and_then(|l| psboot_core::level(&l));
     if let Some(l) = CONF.get().and_then(|c| c.level).or_else(machine) {
@@ -250,27 +248,56 @@ pub fn one_shot_args() -> &'static [String] {
     &asked().args
 }
 
-/// loader.conf on `dev`, read once: on an ESP or XBOOTLDR, or in a root's /boot.
-fn read_conf(dev: &Path) {
-    CONF.get_or_init(|| {
-        if disk::Kind::of(dev) != disk::Kind::Disk
-            || std::fs::create_dir_all(scratch::LOADER).is_err()
-            || disk::peek_at(dev, scratch::LOADER, false).is_err()
-        {
-            return Conf::default();
+/// loader.conf and the keys beside it, read once, as systemd-boot reads them: on the ESP psboot was started
+/// from; where that has neither, on `root` (an ESP or XBOOTLDR, or a root's /boot).
+fn read_conf(root: Option<&Path>) {
+    static ESP_SEEN: AtomicBool = AtomicBool::new(false);
+    if CONF.get().is_some() {
+        return;
+    }
+    if !ESP_SEEN.load(Ordering::Relaxed)
+        && let Some(esp) = psboot_core::home::started_on().and_then(|s| disk::node(&s))
+    {
+        ESP_SEEN.store(true, Ordering::Relaxed);
+        if let Some(c) = conf_on(&esp) {
+            log!("loader.conf from {}, which psboot was started from", esp.display());
+            let _ = CONF.set(c);
+            return;
         }
-        let at = ["loader", "boot/loader"].iter().map(|d| Path::new(scratch::LOADER).join(d)).find(|d| d.is_dir());
-        let text = at.as_ref().and_then(|d| psboot_core::read_text(d.join("loader.conf"), CONF_MAX).ok());
-        let mut c = text.as_deref().map(conf).unwrap_or_default();
-        c.text = text;
-        if c.enroll.mode != Mode::Off {
-            c.enroll.keys = at.map(|d| keys(&d.join("keys"))).unwrap_or_default();
-        }
-        if let Ok(at) = std::ffi::CString::new(scratch::LOADER) {
-            disk::umount(&at);
-        }
-        c
-    });
+    }
+    if let Some(r) = root {
+        let _ = CONF.set(conf_on(r).unwrap_or_default());
+    }
+}
+
+/// [`conf_in`] of `dev`.
+fn conf_on(dev: &Path) -> Option<Conf> {
+    if disk::Kind::of(dev) != disk::Kind::Disk
+        || std::fs::create_dir_all(scratch::LOADER).is_err()
+        || disk::peek_at(dev, scratch::LOADER, false).is_err()
+    {
+        return None;
+    }
+    let c = conf_in(Path::new(scratch::LOADER));
+    if let Ok(at) = std::ffi::CString::new(scratch::LOADER) {
+        disk::umount(&at);
+    }
+    c
+}
+
+/// loader.conf and the keys in the loader directory of the file system on `top`; none when it has neither.
+fn conf_in(top: &Path) -> Option<Conf> {
+    let at = ["loader", "boot/loader"].iter().map(|d| top.join(d)).find(|d| d.is_dir())?;
+    let text = psboot_core::read_text(at.join("loader.conf"), CONF_MAX).ok();
+    if text.is_none() && !at.join("keys").is_dir() {
+        return None;
+    }
+    let mut c = text.as_deref().map(conf).unwrap_or_default();
+    c.text = text;
+    if c.enroll.mode != Mode::Off {
+        c.enroll.keys = keys(&at.join("keys"));
+    }
+    Some(c)
 }
 
 fn conf(text: &str) -> Conf {
@@ -350,6 +377,15 @@ fn with(o: &mut Opts, a: &Asked, c: &Conf) {
     let (own, theirs) = (a.menu_once.or(o.menu), a.menu.or(c.menu).unwrap_or(0));
     o.hidden = own.is_none() && theirs == 0;
     o.menu = Some(own.unwrap_or(theirs)).map(|t| if t == DISABLED { 0 } else { t });
+}
+
+/// The entries asked for by name, as [`apply`] takes them, and LoaderEntrySysFail.
+#[cfg(feature = "net")]
+pub(crate) fn names() -> Vec<String> {
+    let (a, c) = (asked(), conf_read());
+    let saved = |n: &Option<String>| if n.as_deref() == Some(SAVED) { a.last.clone() } else { n.clone() };
+    let named = [a.entry.clone(), a.preferred.clone(), c.preferred.clone(), saved(&a.default), saved(&c.default)];
+    named.into_iter().chain([a.sysfail.clone()]).flatten().collect()
 }
 
 /// LoaderEntrySysFail after a failure of the firmware: before anything else asked for.
@@ -597,6 +633,23 @@ pub(crate) fn keep_timeout(secs: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conf_where_it_is() {
+        let d = std::env::temp_dir().join(format!("psboot-loader-conf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("EFI/BOOT")).unwrap();
+        assert!(conf_in(&d).is_none());
+        fs::create_dir_all(d.join("loader/entries")).unwrap();
+        assert!(conf_in(&d).is_none());
+        fs::write(d.join("loader/loader.conf"), "default fedora*\ntimeout 3\n").unwrap();
+        let c = conf_in(&d).unwrap();
+        assert_eq!((c.default.as_deref(), c.menu), (Some("fedora*"), Some(3)));
+        fs::remove_file(d.join("loader/loader.conf")).unwrap();
+        fs::create_dir_all(d.join("loader/keys")).unwrap();
+        assert!(conf_in(&d).is_some_and(|c| c.text.is_none()));
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn exec_time() {

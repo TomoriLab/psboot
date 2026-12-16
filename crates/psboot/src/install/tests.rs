@@ -126,7 +126,12 @@ pub(crate) struct StandIn {
     pub saved: Mutex<Vec<(String, String, bool)>>,
     /// psboot-install's targets in free space, and its remove: what was removed (drive, partition, its name).
     pub free: bool,
+    /// As psboot-install, it says why a drive is no target.
+    pub reasons: bool,
     pub removed: Mutex<Vec<Removed>>,
+    /// The drive whose partition table has a damaged copy, until it is repaired; the drives repaired.
+    pub damaged: Mutex<Option<String>>,
+    pub repaired: Mutex<Vec<String>>,
     /// psboot-install's update: its host, the check's script, and the updates started (ESP, check, network).
     pub updates_from: Option<&'static str>,
     pub check: String,
@@ -198,6 +203,10 @@ impl Installer for StandIn {
         self.child()
     }
 
+    fn not_target(&self, drive: &Drive) -> Option<String> {
+        if self.free && self.reasons { super::free::not_target(drive) } else { None }
+    }
+
     fn room(&self, drive: &Drive) -> Option<super::Room> {
         if self.free { super::free::room_on(drive).ok() } else { None }
     }
@@ -208,6 +217,17 @@ impl Installer for StandIn {
 
     fn remove(&self, drive: &str, n: u32, name: &str, esp: Option<&str>) -> Result<Child, String> {
         self.removed.lock().unwrap().push((drive.into(), n, name.into(), esp.map(String::from)));
+        self.child()
+    }
+
+    fn damaged(&self, drive: &Drive) -> Option<String> {
+        let damaged = self.damaged.lock().unwrap();
+        damaged.as_ref().filter(|d| **d == drive.name).map(|_| "The copy at its end is damaged".to_string())
+    }
+
+    fn repair(&self, drive: &str) -> Result<Child, String> {
+        self.repaired.lock().unwrap().push(drive.into());
+        self.damaged.lock().unwrap().take();
         self.child()
     }
 
@@ -466,7 +486,8 @@ fn a_stored_image_cancelled_and_failed() {
     let keys = [Some(0), Some(0), Some(2), Some(1)];
     let mut k = Keys { answers: keys.into_iter().collect(), cancel: true, stop: true, ..Default::default() };
     let o = flow(&mut k, &i, &|_| found(None), None);
-    assert_eq!(o, Outcome::Nothing);
+    // The menu reads the drives again: the installer may have changed their partitions.
+    assert_eq!(o, Outcome::Failed);
     assert!(*i.cancelled.lock().unwrap());
     let started = i.started.lock().unwrap();
     assert_eq!(started[0].1, None);
@@ -797,7 +818,7 @@ fn free_space_where_it_can_be_used() {
     let i = StandIn { free: true, ..Default::default() };
     // psboot was started from it: free space is free all the same.
     let shown = targets(&f, &i);
-    assert_eq!(shown.iter().map(|s| s.out).collect::<Vec<_>>(), [None, None]);
+    assert_eq!(shown.iter().map(|s| s.out.clone()).collect::<Vec<_>>(), [None, None]);
     assert_eq!(
         about(&shown[0]),
         "Drive, 537 GB: 319 GB free between partition 4 (EFI system) and partition 5 (Apple recovery)"
@@ -890,6 +911,30 @@ fn an_install_in_free_space() {
             Some("eth0".into())
         )]
     );
+}
+
+/// A drive whose partition table a cut write left with a damaged copy: said in its line; picked, the repair is
+/// offered and, once done, the install goes on. Back leaves it as it is.
+#[test]
+fn a_damaged_partition_table_is_repaired_first() {
+    let damaged = Mutex::new(Some("sda".to_string()));
+    let i = StandIn { script: "echo psboot-install: done".into(), free: true, damaged, ..Default::default() };
+    let f = Found { drives: free_drives(), catalog: Some(Ok(catalog_json('b').into_bytes())), ..Found::default() };
+    // bluefin; sda, Back on the repair; sda, repaired; all of it; ext4; ostree; install; Boot it.
+    let keys = [Some(1), Some(1), Some(0), Some(1), Some(1), Some(0), Some(0), Some(0), Some(1), Some(0)];
+    let (o, k) = walk(&keys, &i, f);
+    assert_eq!(o, Outcome::Boot);
+    assert_eq!(*i.repaired.lock().unwrap(), ["sda"]);
+    k.saw(&[
+        "sda | Drive, 275 GB: 168 GB free after partition 2 (Linux). Its partition table is repaired first",
+        "Repair sda first? [0]: Back | ; Repair the partition table | The copy at its end is damaged: a write of it \
+         was cut short. The damaged copy is written again from the whole one.",
+        "Install bluefin on [0]",
+        "Repair sda first? [0]",
+        "watch Repairing the partition table of sda: psboot-install: done",
+        "Size of the new partition [0]",
+        "watch Installing bluefin on sda: psboot-install: done",
+    ]);
 }
 
 /// On a Mac: the confirmation says between which partitions it goes and which number changes.
@@ -1006,6 +1051,17 @@ fn removed_from_the_menu() {
         "Delete partition 5 of nvme0n1 for good? [0]",
         "watch Removing fedora on nvme0n1: psboot-install: deleted",
     ]);
+    // A damaged copy of the drive's partition table: repaired first, once agreed to.
+    *i.damaged.lock().unwrap() = Some("nvme0n1".into());
+    let mut k = Keys::new(&[Some(0), Some(0), Some(0), Some(1), Some(0), None]);
+    assert_eq!(free::remove_flow(&mut k, &i, &look(d.clone()), &system, &none), Outcome::Nothing);
+    k.saw(&["Remove [0]", "Repair nvme0n1 first? [0]", "Remove [0]", "Repair nvme0n1 first? [0]", "watch Repairing"]);
+    k.saw(&["watch Repairing", "Remove fedora on nvme0n1? [0]"]);
+    assert_eq!((i.repaired.lock().unwrap().len(), i.removed.lock().unwrap().len()), (1, 1));
+    // One that fails: the drives are read again.
+    let failing = StandIn { script: "exit 1".into(), free: true, ..Default::default() };
+    let mut k = Keys::new(&[Some(0), Some(1), Some(1)]);
+    assert_eq!(free::remove_flow(&mut k, &failing, &look(d.clone()), &system, &none), Outcome::Failed);
     // None: said so.
     let mut k = Keys::default();
     free::remove_flow(&mut k, &i, &look(free_drives()), &system, &none);
@@ -1159,4 +1215,39 @@ fn steps_and_progress() {
     k.saw(&["show Saving: the log so far: x: step: Writing\nx: done", "watch Saving: x: step: Writing / x: done"]);
     assert_eq!(k.now, Some(Now { step: "Writing".into(), percent: Some(50.0), detail: String::new() }));
     assert_eq!(Doing::Store.first(), "Getting ready");
+}
+
+/// A process the child leaves behind with its pipes does not keep the screen up; bytes that are no UTF-8 are read.
+#[test]
+fn ends_when_the_child_does() {
+    let script = "printf 'x: \\377 said\\n'; sleep 20 & echo x: done";
+    let i = StandIn { script: script.into(), ..Default::default() };
+    let mut k = Keys::default();
+    let start = std::time::Instant::now();
+    assert!(run_child(&mut k, &i, i.child().unwrap(), "Saving", Doing::Store));
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    k.saw(&["watch Saving: x: \u{fffd} said / x: done"]);
+}
+
+/// psboot-install's own screens: Install says that nothing is erased, and the drives it cannot use are listed
+/// grey after the others, each with why.
+#[test]
+fn drives_left_out_say_why() {
+    let i = StandIn { free: true, reasons: true, stores: true, ..Default::default() };
+    let f = Found { drives: free_drives(), catalog: Some(Ok(catalog_json('b').into_bytes())), ..Found::default() };
+    // bluefin; Install; the blank USB drive, which is told why not; Esc to the images, Esc.
+    let (o, k) = walk(&[Some(1), Some(0), Some(3), None, None], &i, f);
+    assert_eq!(o, Outcome::Nothing);
+    k.saw(&[
+        "bluefin [0]: Install | In a drive's free space: nothing on it is erased; Download to a USB drive",
+        "Install bluefin on [0]: nvme0n1 | Drive, 537 GB",
+        "; sdb | USB, 34 GB: data. Not this one: 11 GB free where a partition can go, and one takes 17 GB at least \
+         (grey); sdc | USB, 69 GB: blank. Not this one: it has no partition table: Install Linux… adds a partition \
+         to a GPT and makes none (grey)",
+        "tell Not on sdc: it has no partition table: Install Linux… adds a partition to a GPT and makes none",
+    ]);
+    // An installer that erases says so.
+    let erases = StandIn { stores: true, ..Default::default() };
+    let (_, k) = walk(&[Some(1), None, None], &erases, found(Some(&catalog_json('b'))));
+    k.saw(&["bluefin [0]: Install | On a drive this erases; Download to a USB drive"]);
 }

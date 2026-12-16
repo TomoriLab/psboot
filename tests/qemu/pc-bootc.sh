@@ -39,16 +39,17 @@ if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu,
         { echo "board: not saved"; grep -a "psboot/config\|psboot: \\$ save" "$OUT/board.log"; exit 1; }
     told board "psboot: plugin psboot-$ARCH-bt.psb" ||
         { echo "board: no Bluetooth plugin"; grep -a "psboot: plugin" "$OUT/board.log"; exit 1; }
-    # Locked down: no shell from the menu or the command line; halt ends it. And systemd-boot's hidden menu
+    # Locked down: no shell from the menu and no command line; O shuts down. And systemd-boot's hidden menu
     # (nothing sets a timeout): a key typed as the kernel starts its init brings it, here w, Windows' own, as there
     # is no Windows; it waits; after the entry that did not start it is there again.
-    SERIAL_KEYS="|Arrows:|\\r|no shell; the menu again||Arrows:|c|Command|sh\\n|only psboot's commands|uname\\n|psboot: \$ uname|halt\\n"
-    MENU="" SERIAL_EARLY="w" FW=board run board-locked "Secure Boot: no shell, only psboot's commands" "lockdown=integrity psboot.dir=LABEL=pcroot:psboot"
+    SERIAL_KEYS="|Arrows:|\\r|no shell; the menu again||Arrows:|c|Secure Boot: no command line|O"
+    MENU="" SERIAL_EARLY="w" FW=board run board-locked "Secure Boot: no command line" "lockdown=integrity psboot.dir=LABEL=pcroot:psboot"
     unset SERIAL_KEYS
     told board-locked "psboot: an entry's own key is held: that entry, else the boot menu" ||
         { echo "board-locked: no hidden menu for a key"; grep -a "psboot: " "$OUT/board-locked.log" | head -20; exit 1; }
     told board-locked "psboot: Secure Boot: no shell; the menu again" &&
-        ! told board-locked "psboot: dropping to a shell" || { echo "board-locked: a shell"; exit 1; }
+        ! told board-locked "psboot: dropping to a shell" && ! told board-locked "psboot: Command?" ||
+        { echo "board-locked: a shell or a command line"; exit 1; }
     # Network boot: the wired drivers from the plugin on the disk, entries, kernel and initrd over HTTP.
     mkdir -p "$W/http/loader/entries"
     cp "$VMLINUZ" "$W/http/vmlinuz"
@@ -96,11 +97,12 @@ if group pc && have "pc, psbootctl, bios-pc, board, board-locked, net, net-menu,
     fi
     # A bootc image from a registry, run in memory: Advanced, Container image, its name, its kernel arguments.
     if [ -e "$PSBOOT_OUT/psboot-$ARCH-bootc.psb" ] || skipped "bootc, bootc-own, live, live-split" "no psboot-$ARCH-bootc.psb in PSBOOT_OUT"; then
-        # Advanced, Network (no entries), Container image, then a user with a password and SELinux as the image has it.
+        # Advanced, Network (opening it brings the network up; no entries), Container image, then a user with a
+        # password and SELinux as the image has it.
         registry "$W/registry"
         "$BUSYBOX" httpd -f -p 127.0.0.1:8089 -h "$W/registry" &
         BG+=("$!")
-        SERIAL_KEYS="\x1b[H|10.0.2.15|\x1b[H\x1b[B\x1b[B\r|psboot: Advanced|\x1b[F\r|Network: 0 entries|"
+        SERIAL_KEYS="\x1b[H|cable in|\x1b[H\x1b[B\x1b[B\r|psboot: Advanced|\x1b[F\r|Network: 0 entries|"
         SERIAL_KEYS+="\x1b[H\r|Container image?|"
         SERIAL_KEYS+="http://10.0.2.2:8089/test:latest\r|psboot: Log in|\x1b[B\r|User name?|psboot\r|"
         SERIAL_KEYS+="Password for psboot?|psboot 42\r|again?|psboot 42\r|psboot: SELinux|\r|Kernel arguments for|\r"

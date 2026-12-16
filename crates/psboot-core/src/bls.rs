@@ -4,7 +4,7 @@
 mod unlisted;
 
 use crate::{MNT, log, rooted, uki};
-pub use psboot_formats::bls::{ARCH, Deployment, Entry, counter, entry_files, loader_id, named, options};
+pub use psboot_formats::bls::{ARCH, Entry, counter, entry_files, loader_id, named, options};
 use psboot_formats::bls::{entry_file, next, parse_with, profile, sort, words};
 use std::fs;
 use std::io::{self, Write};
@@ -393,14 +393,19 @@ pub trait Layout: Sync {
     fn id(&self, root: &Path, args: &[&str]) -> Option<String>;
     /// The entry's tree, relative to the root.
     fn tree(&self, args: &[&str]) -> Option<String>;
-    /// The entry's tree when it is an EROFS image and no directory, as composefs mounts one: the image, and the
-    /// directory its files' data are in, relative to the root.
+    /// The entry's tree when it is an image file and no directory: the image, and the directory its files' data are
+    /// in, relative to the root.
     fn image(&self, _args: &[&str]) -> Option<(String, String)> {
         None
     }
     /// The trees on the root `top`, besides the root itself.
     fn trees(&self, _top: &Path) -> Vec<PathBuf> {
         vec![]
+    }
+    /// Calls `read` with the entry's tree on the root at `top` when the layout must mount the tree to read it, and
+    /// unmounts the tree after. None when the tree is a directory or the layout does not know the entry.
+    fn read_tree(&self, _top: &Path, _args: &[&str], _read: &mut dyn FnMut(&Path)) -> Option<io::Result<()>> {
+        None
     }
 }
 
@@ -425,10 +430,17 @@ pub fn tree_of(args: &[String]) -> Option<String> {
     layout(|l| l.tree(&args))
 }
 
-/// The entry's tree as an EROFS image, as a [`Layout`] knows it.
+/// The entry's tree as an image file, as a [`Layout`] knows it.
 pub fn image_of(args: &[String]) -> Option<(String, String)> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     layout(|l| l.image(&args))
+}
+
+/// [`Layout::read_tree`] of the first layout that mounts the entry's tree.
+pub fn read_tree(top: &Path, args: &[String], read: &mut dyn FnMut(&Path)) -> Option<io::Result<()>> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let layouts = LAYOUTS.lock().unwrap().clone();
+    layouts.iter().find_map(|l| l.read_tree(top, &args, read))
 }
 
 pub fn title(conf: &Path, e: &Entry) -> String {
@@ -458,26 +470,26 @@ mod tests {
         fs::remove_dir_all(d).unwrap();
     }
 
-    /// psboot's own ESP with a composefs system's entry beside psboot's files: the entry is its one, its kernel and
-    /// initrd where bootc puts them, under EFI/Linux; psboot's files are no entries.
+    /// psboot's own ESP with a system's entry beside psboot's files: the entry is its one, its kernel and initrd
+    /// in a directory under EFI/Linux; psboot's files are no entries.
     #[test]
     fn an_esp_beside_psboot() {
-        let entry = "title Fedora\nlinux /EFI/Linux/bootc_composefs-ab/vmlinuz\ninitrd \
-                     /EFI/Linux/bootc_composefs-ab/initrd\noptions root=UUID=2a52 rw composefs=ab\n";
+        let entry =
+            "title Fedora\nlinux /EFI/Linux/os-ab/vmlinuz\ninitrd /EFI/Linux/os-ab/initrd\noptions root=UUID=2a52 rw\n";
         let d = root(
             "psboot-esp",
             &[
                 ("EFI/BOOT/BOOTAA64.EFI", "psboot"),
                 ("m1n1/boot.bin", "m1n1"),
                 ("psboot/config", "x"),
-                ("loader/entries/bootc_composefs-ab.conf", entry),
-                ("EFI/Linux/bootc_composefs-ab/vmlinuz", "K"),
-                ("EFI/Linux/bootc_composefs-ab/initrd", "I"),
+                ("loader/entries/os-ab.conf", entry),
+                ("EFI/Linux/os-ab/vmlinuz", "K"),
+                ("EFI/Linux/os-ab/initrd", "I"),
             ],
         );
         assert!(Root(&d).found());
         let list = Root(&d).entries();
-        assert_eq!(list.iter().map(|(c, e)| loader_id(c, e)).collect::<Vec<_>>(), ["bootc_composefs-ab.conf"]);
+        assert_eq!(list.iter().map(|(c, e)| loader_id(c, e)).collect::<Vec<_>>(), ["os-ab.conf"]);
         let (conf, e) = &list[0];
         let (k, i) = files(&d, conf, e).unwrap();
         assert_eq!((fs::read(k).unwrap(), fs::read(i).unwrap()), (b"K".to_vec(), b"I".to_vec()));

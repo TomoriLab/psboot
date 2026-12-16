@@ -4,31 +4,44 @@ import { pull, relabel } from "./container.mjs";
 import { boot, within } from "./host.mjs";
 
 const $ = (id) => document.getElementById(id);
+const status = (s) => ($("status").textContent = s);
 // build.sh's: the registry proxy and the source's URL.
-const config = await fetch("config.json").then((r) => r.json());
+const config = await fetch("config.json")
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+  .catch((e) => {
+    $("boot").disabled = true;
+    status(`This page cannot start: its config.json did not load (${e.message}). Reload to try again.`);
+    throw e;
+  });
 $("source").href = config.source;
 const screen = $("screen");
 const ctx = screen.getContext("2d");
+// 120 columns, as the guest's console has no way to learn another width: a narrower page scrolls them.
 const term = new globalThis.Terminal({ cols: 120, rows: 30, convertEol: false, fontSize: 13 });
 term.open($("term"));
-const status = (s) => ($("status").textContent = s);
 let vm = null;
 
 term.onData((d) => vm?.write(d));
 
-// Keys go to the guest's keyboard while a program has it open (psboot's menu)
-// and its screen is shown, unless the console has the focus; else to the
-// console.
+// Keys go to the guest's keyboard while its screen has the focus and a program has the keyboard open (psboot's
+// menu). The screen takes the focus when it comes up and when it is clicked; with the focus elsewhere the keys
+// are the page's. Keys still down when the focus leaves are let go.
+const held = new Set();
 for (const type of ["keydown", "keyup"]) {
-  addEventListener(type, (e) => {
+  screen.addEventListener(type, (e) => {
     const code = domCodeToLinux(e.code);
-    if (vm?.evdev?.keyboardOpen && code && !screen.hidden && !$("term").contains(document.activeElement)) {
-      vm.evdev.key(code, type === "keydown");
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  }, true);
+    if (!vm?.evdev?.keyboardOpen || !code) return;
+    const down = type === "keydown";
+    vm.evdev.key(code, down);
+    if (down) held.add(code);
+    else held.delete(code);
+    e.preventDefault();
+  });
 }
+screen.addEventListener("blur", () => {
+  for (const code of held) vm?.evdev?.key(code, false);
+  held.clear();
+});
 screen.addEventListener("pointermove", (e) => {
   const r = screen.getBoundingClientRect();
   if (vm?.evdev?.tabletOpen) vm.evdev.moveTo((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);

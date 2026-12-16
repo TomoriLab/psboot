@@ -104,7 +104,13 @@ fn firmware() -> Trust {
     };
     let mut ok = Lists::default();
     let mut no = Lists::default();
-    for b in [db("db"), mok("MokListRT")].into_iter().flatten() {
+    // dbx there but not read: nothing is trusted, as what it revokes is not known.
+    let dbx = psboot_core::efivar::path(&format!("dbx-{IMAGE_SECURITY_DATABASE}"));
+    let unread = fs::read(dbx).is_err_and(|e| e.kind() != io::ErrorKind::NotFound);
+    if unread {
+        psboot_core::log!("dbx does not read: no Secure Boot key is trusted");
+    }
+    for b in [db("db"), mok("MokListRT")].into_iter().flatten().filter(|_| !unread) {
         ok.read(&b);
     }
     for b in [db("dbx"), mok("MokListXRT")].into_iter().flatten() {

@@ -95,6 +95,7 @@ impl Keys {
                 Press::Shift => {}
             }
         }
+        dirty |= out.caps(self.mods.caps);
         (keys, dirty || self.shown != was)
     }
 }
@@ -123,7 +124,7 @@ fn ask_as(title: &str, label: &str, note: &str, shown: bool, text: &str) -> Opti
 }
 
 fn ask_screen(mut out: OnScreen, title: &str, label: &str, note: &str, shown: bool, text: &str) -> Option<String> {
-    let mut keys = Keys::new(&out, None);
+    let mut keys = Keys::new(&out, serial().then(Term::open).flatten());
     let (mut line, mut dirty) = (Line::new(text), true);
     'ask: loop {
         if dirty {

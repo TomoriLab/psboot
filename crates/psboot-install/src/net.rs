@@ -23,13 +23,19 @@ const DHCP_PAUSE: Duration = Duration::from_secs(3);
 const DHCP_TRIES: &str = "5";
 const DHCP_TIMEOUT: &str = "3";
 
-/// Readable by root only: it holds the passphrase.
-pub fn write_private(path: &str, text: &str) -> io::Result<()> {
+/// A new file under a name that is always the same, in a directory others may write to: what has the name is removed
+/// first, and a link put there is not followed.
+pub(crate) fn fresh(path: &str, mode: u32) -> io::Result<File> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(text.as_bytes())
+    OpenOptions::new().write(true).create_new(true).mode(mode).open(path)
+}
+
+/// Readable by root only: it holds the passphrase.
+pub fn write_private(path: &str, text: &str) -> io::Result<()> {
+    fresh(path, 0o600)?.write_all(text.as_bytes())
 }
 
 fn interfaces() -> Vec<String> {
@@ -42,6 +48,15 @@ fn interfaces() -> Vec<String> {
 
 /// The interface DHCP gave an address on, and the Wi-Fi device; None: no network.
 pub fn network(ssid: Option<&str>, psk: Option<&str>) -> Option<(String, Option<String>)> {
+    join(ssid, psk, false)
+}
+
+/// [`network`] for an install, which may outlast the lease: udhcpc stays to renew it.
+pub(crate) fn network_renewed(ssid: Option<&str>, psk: Option<&str>) -> Option<(String, Option<String>)> {
+    join(ssid, psk, true)
+}
+
+fn join(ssid: Option<&str>, psk: Option<&str>, renew: bool) -> Option<(String, Option<String>)> {
     if let Some(up) = &config().net {
         return Some((up.clone(), None));
     }
@@ -64,7 +79,7 @@ pub fn network(ssid: Option<&str>, psk: Option<&str>) -> Option<(String, Option<
             Some(w) => {
                 ok("ip", &["link", "set", w, "up"]);
                 log(&format!("joining the Wi-Fi {ssid} on {w}"));
-                let out = File::create(WPA_LOG).and_then(|f| Ok((f.try_clone()?, f)));
+                let out = fresh(WPA_LOG, 0o644).and_then(|f| Ok((f.try_clone()?, f)));
                 let child = out.and_then(|(o, e)| {
                     Command::new("wpa_supplicant")
                         .args(["-d", "-t", "-D", "nl80211", "-i", w, "-c", WPA_CONF])
@@ -100,7 +115,12 @@ pub fn network(ssid: Option<&str>, psk: Option<&str>) -> Option<(String, Option<
             }
             log(&format!("DHCP on {n}, try {round} of {DHCP_ROUNDS}"));
             let script = me.to_string_lossy();
-            if ok("udhcpc", &["-i", n, "-n", "-q", "-t", DHCP_TRIES, "-T", DHCP_TIMEOUT, "-s", &script]) {
+            let mut args = vec!["-i", n, "-n", "-t", DHCP_TRIES, "-T", DHCP_TIMEOUT, "-s", &script];
+            // Without -q it goes to the background once it has a lease.
+            if !renew {
+                args.push("-q");
+            }
+            if ok("udhcpc", &args) {
                 return Some((n.clone(), wifi));
             }
         }
@@ -143,12 +163,16 @@ pub fn dhcp_event(event: &str) {
     if !matches!(event, "deconfig" | "bound" | "renew") {
         return;
     }
+    // A lease renewed for the same address keeps it, and the connections on it.
+    if event == "renew" && fs::read_to_string(ADDR).is_ok_and(|a| a == ip) {
+        return;
+    }
     ok("ip", &["addr", "flush", "dev", &iface]);
     if event == "deconfig" {
         ok("ip", &["link", "set", &iface, "up"]);
         return;
     }
-    let _ = fs::write(ADDR, &ip);
+    let _ = fresh(ADDR, 0o644).and_then(|mut f| f.write_all(ip.as_bytes()));
     let (mask, bcast) = (var("mask"), var("broadcast"));
     let addr = format!("{ip}/{}", if mask.is_empty() { "24" } else { &mask });
     let mut args = vec!["addr", "add", &addr];
@@ -170,5 +194,20 @@ mod tests {
     fn address() {
         assert_eq!(super::address("lo").as_deref(), Some("127.0.0.1"));
         assert_eq!(super::address("no-such-interface"), None);
+    }
+
+    #[test]
+    fn a_link_under_a_fixed_name_is_not_followed() {
+        use std::io::Write;
+        let d = std::env::temp_dir().join(format!("psboot-install-fresh-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (kept, log) = (d.join("kept"), d.join("log"));
+        std::fs::write(&kept, "kept").unwrap();
+        std::os::unix::fs::symlink(&kept, &log).unwrap();
+        super::fresh(log.to_str().unwrap(), 0o644).unwrap().write_all(b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "new");
+        assert!(!log.is_symlink());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -4,11 +4,13 @@
 //!
 //! - PCR 1: SMBIOS types 1, 2 and 11, when psboot is the boot loader.
 //! - PCR 5: loader.conf, when psboot is the boot loader.
-//! - PCR 9: the command line and the initrd, as the kernel's EFI stub, which kexec does not run.
+//! - PCR 9: the command line and the initrd, as the kernel's EFI stub, which kexec does not run; an initrd booted on
+//!   psboot's own kernel ([`switched`]).
 //! - PCR 11: a UKI's sections, as systemd-stub; a kernel and initrd of a Type #1 entry as .linux and .initrd.
 //! - PCR 12: a UKI's profile when not 0; the command line, unless it is the UKI's own with only its addons' and
 //!   the SMBIOS one after it; each of those two; the addons' DeviceTrees; the credentials and configuration
-//!   extensions beside it; the addons' microcode and initrds; the initrds a plugin added.
+//!   extensions beside it; the addons' microcode and initrds; the initrds a plugin added. Before those, each
+//!   `.psb` as psboot unpacks it ([`psboot_psb`]).
 //! - PCR 13: the system extensions beside it.
 //!
 //! Not in the firmware's event log: Linux cannot add to it. When a measurement fails, each of these PCRs gets the
@@ -47,13 +49,39 @@ fn banks(text: &str) -> bool {
     u32::from_str_radix(text.trim_start_matches("0x"), 16).is_ok_and(|b| b != 0)
 }
 
+/// The firmware has a TPM that psboot's kernel has no driver for: nothing is measured.
+pub fn no_driver() -> bool {
+    !tpm::there() && firmware_tpm()
+}
+
+/// An initrd that boots on psboot's kernel without kexec ([`crate::boot::switch`]), measured into PCR 9 as the kernel's
+/// EFI stub measures one: the copy measured, which is the one to unpack. When that fails PCR 9 gets the error
+/// separator; when even that fails, an error.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+pub fn switched(initrd: &Path) -> io::Result<PathBuf> {
+    let copy = staged(initrd, "staged-switch")?;
+    if !tpm::there() {
+        if no_driver() {
+            log!("the firmware has a TPM, but this kernel no driver for it: what boots is NOT measured into it");
+        }
+        return Ok(copy);
+    }
+    if let Err(e) = psboot_core::open_file(&copy, 0).and_then(|f| tpm::extend_from(INITRD, f)) {
+        log!("cannot measure {} into the TPM: {e}; marking PCR {INITRD} as failed", initrd.display());
+        tpm::extend(INITRD, &ERROR).map_err(|f| {
+            io::Error::other(format!("cannot measure it into the TPM ({e}), nor mark PCR {INITRD} as failed ({f})"))
+        })?;
+    }
+    Ok(copy)
+}
+
 /// The TCG's EV_SEPARATOR for an error.
 const ERROR: [u8; 4] = 1u32.to_le_bytes();
 
 /// Measures what boots: `kernel`, `initrd` and `cmdline`, as loaded, and the UKI they came from if they did.
 pub fn boot(kernel: &Path, initrd: &Path, cmdline: &str, uki: Option<&Uki>) -> io::Result<()> {
     if !tpm::there() {
-        if firmware_tpm() {
+        if no_driver() {
             log!("the firmware has a TPM, but this kernel no driver for it: what boots is NOT measured into it");
         }
         return Ok(());

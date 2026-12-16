@@ -125,11 +125,15 @@ fn inside(top: &str, p: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with('/')).then(|| format!("{}{rest}", top.trim_end_matches('/')))
 }
 
-/// A regular file opened to read: a link may lead to a FIFO or a device, which is no file, not a wait.
+/// A regular file opened to read. What it is is looked at before it is opened: a link may lead to a FIFO, which
+/// waits, or to a device, which opening starts (a watchdog).
 fn open(p: &str) -> Option<OwnedFd> {
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let fd = fs::open(p, flags, Mode::empty()).ok()?;
-    (FileType::from_raw_mode(fs::fstat(&fd).ok()?.st_mode) == FileType::RegularFile).then_some(fd)
+    let at = fs::open(p, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    if FileType::from_raw_mode(fs::fstat(&at).ok()?.st_mode) != FileType::RegularFile {
+        return None;
+    }
+    let flags = OFlags::RDONLY | OFlags::NOCTTY | OFlags::CLOEXEC;
+    fs::open(format!("/proc/self/fd/{}", at.as_raw_fd()), flags, Mode::empty()).ok()
 }
 
 /// Up to `max` bytes from its start.
@@ -161,13 +165,13 @@ fn is_uki(_: &str) -> bool {
     false
 }
 
-fn kind(p: &str) -> Kind {
+/// What the file at `p` is, listed as `n`: `p` is from [`inside`], so that nothing out of its file system is read.
+fn kind(n: &str, p: &str) -> Kind {
     if is_dir(p) {
         return Kind::Dir;
     }
     let b = head(p, 0x240);
     let at = |i: usize, s: &[u8]| b.get(i..i + s.len()) == Some(s);
-    let n = name(p);
     if at(0x202, b"HdrS") || at(0x38, b"ARM\x64") || (at(0, b"MZ") && at(4, b"zimg")) {
         return Kind::Kernel;
     }
@@ -180,10 +184,25 @@ fn kind(p: &str) -> Kind {
     if n.ends_with(".conf") && entry(p).is_some() {
         return Kind::Entry;
     }
-    if iso::is_iso(p) {
+    if iso::is_iso(n, p) {
         return Kind::Iso;
     }
     Kind::Other
+}
+
+/// What is in the folder `dir` on the file system mounted on `top`, folders first: each one's path as listed, where
+/// it is on the file system (None for a link that leads out of it, which is not looked at), and what it is.
+fn listed(top: &str, dir: &str) -> Vec<(String, Option<String>, Kind)> {
+    let mut found: Vec<(String, Option<String>, Kind)> = list(dir)
+        .into_iter()
+        .map(|n| {
+            let at = inside(top, &join(dir, &n));
+            let k = at.as_deref().map_or(Kind::Other, |at| kind(&n, at));
+            (join(dir, &n), at, k)
+        })
+        .collect();
+    found.sort_by_key(|(p, _, k)| (*k != Kind::Dir, name(p).to_lowercase()));
+    found
 }
 
 fn size(n: u64) -> String {
@@ -200,15 +219,7 @@ fn folder(title: &str, d: &Disk, top: &str, dir: &str) {
     let dev = d.dev.as_str();
     let mut last = 0;
     loop {
-        let mut found: Vec<(String, Kind)> = list(dir)
-            .into_iter()
-            .map(|n| join(dir, &n))
-            .map(|p| {
-                let k = kind(&p);
-                (p, k)
-            })
-            .collect();
-        found.sort_by_key(|(p, k)| (*k != Kind::Dir, name(p).to_lowercase()));
+        let found = listed(top, dir);
         let shown = format!("/{}", dir.strip_prefix(top).unwrap_or(dir).trim_start_matches('/'));
         if found.is_empty() {
             host::tell(&format!("{title}: {shown} is empty"), "");
@@ -216,30 +227,32 @@ fn folder(title: &str, d: &Disk, top: &str, dir: &str) {
         }
         let items = found
             .iter()
-            .map(|(p, k)| {
+            .map(|(p, at, k)| {
+                let bytes = || size(at.as_deref().map_or(0, size_of));
                 let (icon, sub) = match k {
                     Kind::Dir => ("folder", "Folder".to_string()),
-                    Kind::Kernel => ("kernel", format!("Kernel, {}", size(size_of(p)))),
-                    Kind::Uki => ("kernel", format!("Unified kernel image, {}", size(size_of(p)))),
+                    Kind::Kernel => ("kernel", format!("Kernel, {}", bytes())),
+                    Kind::Uki => ("kernel", format!("Unified kernel image, {}", bytes())),
                     Kind::Entry => ("file", "Boot entry".into()),
-                    Kind::Iso => ("disk", format!("ISO image, {}", size(size_of(p)))),
-                    Kind::Other => ("file", size(size_of(p))),
+                    Kind::Iso => ("disk", format!("ISO image, {}", bytes())),
+                    Kind::Other if at.is_none() => ("file", "A link out of its file system".into()),
+                    Kind::Other => ("file", bytes()),
                 };
                 Item { title: name(p).into(), sub, icon: icon.into(), ..Default::default() }
             })
             .collect();
         let Some(n) = host::choose(&format!("{title}: {shown}"), items, last.min(found.len() - 1)) else { return };
         last = n;
-        let (p, k) = &found[n];
+        let (p, at, k) = &found[n];
         let n = name(p);
+        let Some(p) = at else {
+            host::tell(&format!("Cannot open {n}"), "It is a link that leads out of its file system");
+            continue;
+        };
         if *k == Kind::Dir {
             folder(title, d, top, p);
             continue;
         }
-        let Some(p) = &inside(top, p) else {
-            host::tell(&format!("Cannot open {n}"), "It is a link that leads out of its file system");
-            continue;
-        };
         let err = match k {
             Kind::Dir => None,
             Kind::Kernel => kernel(n, dev, top, p),
@@ -335,7 +348,7 @@ fn boot_entry(dev: &str, top: &str, conf: &str) -> Option<String> {
         }
     }
     let initrd = initrds.join("\n");
-    let given = if e.options.is_empty() && kind(&kernel) == Kind::Uki {
+    let given = if e.options.is_empty() && kind(name(&kernel), &kernel) == Kind::Uki {
         host::uki(&kernel).unwrap_or_default()
     } else {
         e.options
@@ -361,10 +374,10 @@ mod tests {
         let conf = join(d, "boot/loader/entries/a.conf");
         std::fs::write(&conf, "title A\nlinux /vmlinuz-6\ninitrd /initrd-6\noptions root=x\noptions quiet\n").unwrap();
         std::fs::write(entries.join("b.conf"), "timeout 3\n").unwrap();
-        assert!(kind(&join(d, "boot")) == Kind::Dir);
-        assert!(kind(&join(d, "boot/vmlinuz-6")) == Kind::Kernel);
-        assert!(kind(&conf) == Kind::Entry);
-        assert!(kind(&join(d, "boot/loader/entries/b.conf")) == Kind::Other);
+        assert!(kind("boot", &join(d, "boot")) == Kind::Dir);
+        assert!(kind("vmlinuz-6", &join(d, "boot/vmlinuz-6")) == Kind::Kernel);
+        assert!(kind("a.conf", &conf) == Kind::Entry);
+        assert!(kind("b.conf", &join(d, "boot/loader/entries/b.conf")) == Kind::Other);
         let mut l = list(&join(d, "boot"));
         l.sort();
         assert_eq!(l, ["initrd-6", "loader", "vmlinuz-6"]);

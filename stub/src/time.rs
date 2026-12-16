@@ -65,7 +65,6 @@ pub fn ticks() -> u64 {
 /// The TSC's rate from CPUID's leaf 0x15 (Intel's only), else 0.
 #[cfg(target_arch = "x86_64")]
 fn hz() -> u64 {
-    use core::arch::x86_64::__cpuid;
     let l0 = __cpuid(0);
     if l0.eax < 0x15 || [l0.ebx, l0.edx, l0.ecx] != [0x756e_6547, 0x4965_6e69, 0x6c65_746e] {
         return 0;
@@ -92,7 +91,14 @@ fn hz() -> u64 {
 /// CPUID's hypervisor bit, as systemd-boot reads it (it also asks SMBIOS).
 #[cfg(target_arch = "x86_64")]
 fn virtual_machine() -> bool {
-    core::arch::x86_64::__cpuid(1).ecx & 1 << 31 != 0
+    __cpuid(1).ecx & 1 << 31 != 0
+}
+
+/// Safe in newer Rust, unsafe down to rust-version.
+#[cfg(target_arch = "x86_64")]
+#[allow(unused_unsafe)]
+fn __cpuid(leaf: u32) -> core::arch::x86_64::CpuidResult {
+    unsafe { core::arch::x86_64::__cpuid(leaf) }
 }
 
 /// systemd-boot trusts arm64's counter everywhere.

@@ -1,4 +1,5 @@
 # Deploy: npm ci && npx wrangler deploy (in this directory). ORIGINS: the pages that may use it.
+# On this machine: npx wrangler dev, which reads .dev.vars (LOCALHOST: pages on localhost may use it too).
 name = "psboot-registry"
 main = "worker.js"
 compatibility_date = "2026-11-01"

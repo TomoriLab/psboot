@@ -1,6 +1,7 @@
 //! newc cpio, as the kernel unpacks it: written for initrds, read for plugins ([`psboot_formats::cpio`]), and
 //! unpacked.
 pub use psboot_formats::cpio::{CHR, DIR, EMPTY, Entry, FILE, LINK, read, write};
+use psboot_formats::cpio::{HEADER, header};
 use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, Write as _};
@@ -45,15 +46,20 @@ pub fn unpack(entries: &[Entry], root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(done)
 }
 
+/// The longest name the kernel unpacks: PATH_MAX.
+const NAME_MAX: u32 = 4096;
+
 /// [`unpack`] of the archives in the file `from`, each file's data copied from it, not read into memory: an
-/// archive as big as the memory left.
+/// archive as big as the memory left. The names of one file are hard links, as the kernel makes them.
 pub fn unpack_file(from: &Path, root: &Path) -> io::Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     use std::os::unix::fs::FileExt;
     let f = fs::File::open(from)?;
     let (len, mut at, mut links) = (f.metadata()?.len(), 0, vec![]);
+    // The first path of each file that has more names in its archive.
+    let mut first: Vec<((u32, u32, u32), PathBuf)> = vec![];
     while at < len {
-        let mut h = [0u8; 110];
+        let mut h = [0u8; HEADER];
         f.read_exact_at(&mut h[..1], at)?;
         // Zeros between archives.
         if h[0] == 0 {
@@ -61,28 +67,64 @@ pub fn unpack_file(from: &Path, root: &Path) -> io::Result<()> {
             continue;
         }
         f.read_exact_at(&mut h, at)?;
-        let field = |i: usize| {
-            let hex = std::str::from_utf8(&h[6 + 8 * i..14 + 8 * i]).ok();
-            hex.and_then(|x| u32::from_str_radix(x, 16).ok()).ok_or_else(|| bad("header not hex"))
-        };
-        if !h.starts_with(b"07070") {
-            return Err(bad("not newc"));
+        let h = header(&h)?;
+        if h.namesize > NAME_MAX {
+            return Err(bad("a name too long"));
         }
-        let (mode, size, namesize) = (field(1)?, u64::from(field(6)?), field(11)? as usize);
+        let (mode, size, namesize) = (h.mode, u64::from(h.size), h.namesize as usize);
         let mut name = vec![0; namesize];
-        f.read_exact_at(&mut name, at + 110)?;
+        f.read_exact_at(&mut name, at + HEADER as u64)?;
         let name = std::str::from_utf8(&name[..namesize.saturating_sub(1)]).map_err(|_| bad("name not UTF-8"))?;
-        let data = (at + 110 + namesize as u64).next_multiple_of(4);
+        let data = (at + HEADER as u64 + namesize as u64).next_multiple_of(4);
         at = (data + size).next_multiple_of(4);
         if name == "TRAILER!!!" {
+            first.clear();
             continue;
+        }
+        if data + size > len {
+            return Err(bad("cut short"));
         }
         // A link's target, the one thing read whole.
         let mut target = vec![0; if mode & 0o170000 == LINK { size.min(4096) as usize } else { 0 }];
         f.read_exact_at(&mut target, data)?;
         let mut src = f.try_clone()?;
         src.seek(SeekFrom::Start(data))?;
-        put(root, name, mode, &mut links, &target, &mut |out| io::copy(&mut (&mut src).take(size), out).map(drop))?;
+        let mut copy = |out: &mut fs::File| io::copy(&mut (&mut src).take(size), out).map(drop);
+        let old = h.linked().and_then(|k| first.iter().find(|f| f.0 == k)).map(|f| f.1.clone());
+        match old.filter(|old| under(root, name).as_ref() != Some(old)) {
+            Some(old) => link(&old, &place(root, name, &links)?, size, &mut copy)?,
+            None => {
+                let made = put(root, name, mode, &mut links, &target, &mut copy)?;
+                first.extend(h.linked().zip(made).filter(|(k, _)| !first.iter().any(|f| f.0 == *k)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where `name` goes under `root`, its directory made; an error when that is outside or through one of `links`.
+fn place(root: &Path, name: &str, links: &[PathBuf]) -> io::Result<PathBuf> {
+    let Some(p) = under(root, name) else { return Err(bad(&format!("{name} leaves the root"))) };
+    if links.iter().any(|l| p.starts_with(l)) {
+        return Err(bad(&format!("{name} is through a link of the archive")));
+    }
+    if let Some(d) = p.parent() {
+        fs::create_dir_all(d)?;
+    }
+    Ok(p)
+}
+
+type Data<'a> = &'a mut dyn FnMut(&mut fs::File) -> io::Result<()>;
+
+/// `p` as another name of the file `old`; `size` bytes of data that come with this name become the file's.
+fn link(old: &Path, p: &Path, size: u64, write: Data) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = fs::remove_file(p);
+    fs::hard_link(old, p)?;
+    if size > 0 {
+        let mut f = fs::File::options().write(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(p)?;
+        f.set_len(size)?;
+        write(&mut f)?;
     }
     Ok(())
 }
@@ -94,16 +136,10 @@ fn put(
     mode: u32,
     links: &mut Vec<PathBuf>,
     target: &[u8],
-    write: &mut dyn FnMut(&mut fs::File) -> io::Result<()>,
+    write: Data,
 ) -> io::Result<Option<PathBuf>> {
     use std::os::unix::fs::OpenOptionsExt;
-    let Some(p) = under(root, name) else { return Err(bad(&format!("{name} leaves the root"))) };
-    if links.iter().any(|l| p.starts_with(l)) {
-        return Err(bad(&format!("{name} is through a link of the archive")));
-    }
-    if let Some(d) = p.parent() {
-        fs::create_dir_all(d)?;
-    }
+    let p = place(root, name, links)?;
     match mode & 0o170000 {
         DIR => fs::create_dir_all(&p)?,
         FILE => {
@@ -224,6 +260,46 @@ mod tests {
         assert!(root.join("d").is_dir());
         fs::write(&file, write([Entry::new("../evil", FILE | 0o644, b"1")]).unwrap()).unwrap();
         assert!(unpack_file(&file, &root).is_err() && !dir.join("evil").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file with `nlink` names as cpio writes one of them.
+    fn newc(ino: u32, nlink: u32, name: &str, data: &[u8]) -> Vec<u8> {
+        let (mode, size, namesize) = (FILE | 0o644, data.len(), name.len() + 1);
+        let mut b = format!("070701{ino:08x}{mode:08x}{:016x}{nlink:08x}{:08x}{size:08x}", 0, 0).into_bytes();
+        b.extend(format!("{:032x}{namesize:08x}{:08x}{name}\0", 0, 0).bytes());
+        b.resize(b.len().next_multiple_of(4), 0);
+        b.extend(data);
+        b.resize(b.len().next_multiple_of(4), 0);
+        b
+    }
+
+    /// The names of one file are one file with its data; an archive cut short, another cpio format and a name
+    /// of 4 GiB are errors.
+    #[test]
+    fn as_the_kernel_unpacks() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("psboot-cpio-kernel-{}", std::process::id()));
+        let (root, file) = (dir.join("root"), dir.join("initrd"));
+        fs::create_dir_all(&root).unwrap();
+        let c = [newc(7, 2, "bin/a", b""), newc(8, 1, "x", b"x"), newc(7, 2, "b", b"data"), EMPTY.to_vec()].concat();
+        fs::write(&file, &c).unwrap();
+        unpack_file(&file, &root).unwrap();
+        assert_eq!(
+            (fs::read(root.join("bin/a")).unwrap(), fs::read(root.join("b")).unwrap()),
+            (b"data".into(), b"data".into())
+        );
+        assert_eq!(fs::metadata(root.join("bin/a")).unwrap().ino(), fs::metadata(root.join("b")).unwrap().ino());
+        assert_eq!(fs::read(root.join("x")).unwrap(), b"x");
+        let short = write([Entry::new("cut", FILE | 0o644, &[1; 64])]).unwrap();
+        fs::write(&file, &short[..HEADER + 4 + 32]).unwrap();
+        assert!(unpack_file(&file, &root).is_err());
+        fs::write(&file, [&b"070707"[..], &c[6..]].concat()).unwrap();
+        assert!(unpack_file(&file, &root).is_err());
+        let mut long = newc(9, 1, "long", b"");
+        long[94..102].copy_from_slice(b"ffffffff");
+        fs::write(&file, &long).unwrap();
+        assert!(unpack_file(&file, &root).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 

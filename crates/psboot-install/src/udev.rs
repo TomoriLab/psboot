@@ -28,6 +28,20 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
+/// blkid's safe form, which udev gives a label and a UUID in: nothing at its ends and `_` within for white space,
+/// `_` for what is not safe.
+fn safe(s: &str) -> String {
+    let words: Vec<&str> = s.split_ascii_whitespace().collect();
+    words
+        .join("_")
+        .chars()
+        .map(|c| match c {
+            _ if c.is_ascii_alphanumeric() || "#+-.:=@_/$%?,".contains(c) || !c.is_ascii() => c,
+            _ => '_',
+        })
+        .collect()
+}
+
 /// The disk a block device is or is on, and its partition number.
 fn disk_of(sys: &Path, name: &str) -> Option<(String, Option<u32>)> {
     let dir = sys.join(name);
@@ -64,7 +78,7 @@ fn props_in(sys: &Path, dev: &Path, name: &str, table: Read) -> Vec<(String, Str
     add("ID_PART_ENTRY_SCHEME", "gpt".into());
     add("ID_PART_ENTRY_TYPE", e.kind.clone());
     add("ID_PART_ENTRY_UUID", e.uuid.clone());
-    add("ID_PART_ENTRY_NAME", e.name.clone());
+    add("ID_PART_ENTRY_NAME", enc(&e.name));
     add("ID_PART_ENTRY_NUMBER", n.to_string());
     add("ID_PART_ENTRY_OFFSET", e.first_lba.to_string());
     add("ID_PART_ENTRY_SIZE", (e.last_lba - e.first_lba + 1).to_string());
@@ -73,9 +87,9 @@ fn props_in(sys: &Path, dev: &Path, name: &str, table: Read) -> Vec<(String, Str
         add("ID_FS_USAGE", "filesystem".into());
         add("ID_FS_TYPE", f.kind.into());
         add("ID_FS_UUID_ENC", enc(&f.uuid));
-        add("ID_FS_UUID", f.uuid);
+        add("ID_FS_UUID", safe(&f.uuid));
         add("ID_FS_LABEL_ENC", enc(&f.label));
-        add("ID_FS_LABEL", f.label);
+        add("ID_FS_LABEL", safe(&f.label));
     }
     v
 }
@@ -209,6 +223,8 @@ mod tests {
         assert_eq!(get("ID_PART_ENTRY_DISK"), Some("259:0"));
         assert_eq!(props_in(&sys, &dev, "nvme0n1", &at_65537), [("ID_PART_TABLE_TYPE".into(), "gpt".into())]);
         assert_eq!(enc("a root/é"), "a\\x20root\\x2fé");
+        assert_eq!(enc("a\nSYSTEMD_WANTS=b\\"), "a\\x0aSYSTEMD_WANTS=b\\x5c");
+        assert_eq!(safe(" a  root/é\nSYSTEMD_WANTS=b\\\r\n"), "a_root/é_SYSTEMD_WANTS=b_");
 
         assert!(write_db_in(&sys, &dev, &root, "nvme0n1p2", &at_65537).unwrap());
         let db = fs::read_to_string(root.join("run/udev/data/b259:2")).unwrap();
@@ -257,7 +273,7 @@ mod tests {
         let parts = [
             part(1, gpt::ESP, 2048, 4095, "EFI - FEDOR"),
             part(2, gpt::ESP, 4096, 6143, "EFI - PSBOOT"),
-            part(3, gpt::ROOT, 6144, 8191, "psboot:a"),
+            part(3, gpt::ROOT, 6144, 8191, "psboot:a\nSYSTEMD_WANTS=b"),
         ];
         let l = gpt::Layout::new(512, 0, (16 << 20) / 512 - 1, 128, "5f1c1c56-8d3a-4b2e-9f0a-1d2e3f405060");
         gpt::write(&f, &l, &parts).unwrap();
@@ -269,7 +285,9 @@ mod tests {
         let esp = format!("E:ID_PART_ENTRY_TYPE={}\n", gpt::ESP);
         assert!(db("8:2").starts_with("I:1\n") && db("8:2").contains(&esp), "{}", db("8:2"));
         assert!(db("8:1").starts_with("I:1\n") && !db("8:1").contains("ID_PART_ENTRY_TYPE"), "{}", db("8:1"));
-        assert!(db("8:1").contains("E:ID_PART_ENTRY_NAME=EFI - FEDOR\n"), "{}", db("8:1"));
+        assert!(db("8:1").contains("E:ID_PART_ENTRY_NAME=EFI\\x20-\\x20FEDOR\n"), "{}", db("8:1"));
+        assert!(db("8:3").contains("E:ID_PART_ENTRY_NAME=psboot:a\\x0aSYSTEMD_WANTS=b\n"), "{}", db("8:3"));
+        assert!(db("8:3").lines().all(|l| l == "I:1" || l.starts_with("E:ID_")), "{}", db("8:3"));
         assert!(db("8:3").contains(&format!("E:ID_PART_ENTRY_TYPE={}\n", gpt::ROOT)));
         assert_eq!(db("8:0"), "I:1\nE:ID_PART_TABLE_TYPE=gpt\n");
         let _ = fs::remove_dir_all(&w);

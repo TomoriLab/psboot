@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,13 +31,43 @@ pub(crate) fn key(kind: u16, code: u16, value: i32) -> Option<Key> {
     bind::MENU.event(kind, code, value).or(pressed.then_some(Key::Other))
 }
 
+/// The keys of a device that were down when a screen opened it. One of them held on repeats, which is no key of this
+/// screen: only when it is let go, or pressed again, is it one. Shift, Ctrl and Alt are held for the key after them.
+struct Held(Vec<u8>);
+
+impl Held {
+    fn of(mut down: Vec<u8>) -> Held {
+        for c in [KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_LEFTALT, KEY_RIGHTALT] {
+            down[usize::from(c) / 8] &= !(1 << (c % 8));
+        }
+        Held(down)
+    }
+
+    /// Whether an event is such a repeat. Anything else of the key ends that.
+    fn stale(&mut self, (kind, code, value): Event) -> bool {
+        if kind != EV_KEY || !evdev::has(&self.0, code) {
+            return false;
+        }
+        if value != 2 {
+            self.0[usize::from(code) / 8] &= !(1 << (code % 8));
+        }
+        value == 2
+    }
+
+    /// These that are still among `down`.
+    fn still(&self, down: &[u8]) -> Held {
+        Held(self.0.iter().zip(down).map(|(h, d)| h & d).collect())
+    }
+}
+
 struct Dev {
     path: PathBuf,
     file: File,
+    held: Held,
     kind: pointer::Kind,
     track: pointer::Track,
-    /// Its profile, of [`Inputs`]', when it is a game pad.
-    pad: Option<usize>,
+    /// Its profile, with the buttons it has, when it is a game pad.
+    pad: Option<pad::Profile>,
     stick: Option<pad::Stick>,
 }
 
@@ -177,28 +208,59 @@ fn typed_held(codes: &[u16]) -> Option<char> {
     keymap::typed(*codes.iter().find(|c| !shift(c))?, codes.iter().any(shift), false, false)
 }
 
+/// What a menu that ended for news had of its devices' keys held ([`Inputs::carry`]), for the menu that goes on.
+static CARRIED: Mutex<Vec<(PathBuf, Vec<u8>)>> = Mutex::new(vec![]);
+
 /// Event devices, the serial console's keys for the menu, and the pads' profiles.
 pub(crate) struct Inputs {
     devs: Vec<Dev>,
     term: Option<Term>,
     profiles: Vec<pad::Profile>,
+    /// For the first scan: the keys a menu before this one had as held, by device.
+    carried: Vec<(PathBuf, Vec<u8>)>,
+    /// A key held since before the screen repeated ([`Inputs::held`]).
+    stale: bool,
 }
 
 impl Inputs {
+    /// A screen's: a key that is down as it opens is none of its keys until it is let go.
     pub(crate) fn new(term: Option<Term>) -> Inputs {
+        Inputs { carried: vec![], ..Inputs::resumed(term) }
+    }
+
+    /// A screen's, with the serial console's keys too when that is the console: whoever is at it answers what
+    /// the screen asks, as in the menu.
+    pub(crate) fn every() -> Inputs {
+        Inputs::new(serial().then(Term::open).flatten())
+    }
+
+    /// The menu's, which may go on from one that ended for news: a key pressed in that one and held on repeats here.
+    pub(crate) fn resumed(term: Option<Term>) -> Inputs {
         keymap::load();
-        Inputs { devs: vec![], term, profiles: pad::profiles() }
+        let carried = std::mem::take(&mut *CARRIED.lock().unwrap_or_else(|e| e.into_inner()));
+        Inputs { devs: vec![], term, profiles: pad::profiles(), carried, stale: false }
+    }
+
+    /// The menu ends for news: the next one's [`Inputs::resumed`] go on from these.
+    pub(crate) fn carry(&self) {
+        let held = self.devs.iter().map(|d| (d.path.clone(), d.held.0.clone())).collect();
+        *CARRIED.lock().unwrap_or_else(|e| e.into_inner()) = held;
+    }
+
+    /// Whether a key held since before the screen repeated since this was last asked: no key, but someone is there.
+    pub(crate) fn held(&mut self) -> bool {
+        std::mem::take(&mut self.stale)
     }
 
     /// The profile of the pad that came last.
     pub(crate) fn pad(&self) -> Option<&pad::Profile> {
-        self.devs.iter().rev().find_map(|d| d.pad).map(|i| &self.profiles[i])
+        self.devs.iter().rev().find_map(|d| d.pad.as_ref())
     }
 
     /// Opens event devices it does not have yet; true when a pad was one of them. A keyboard or touchpad that
     /// comes late (a Mac's, after its firmware) is no input.
     pub(crate) fn scan(&mut self) -> bool {
-        let mut pads = false;
+        let (mut pads, carried) = (false, std::mem::take(&mut self.carried));
         for e in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
             let p = e.path();
             if !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("event"))
@@ -208,10 +270,16 @@ impl Inputs {
             }
             if let Ok(f) = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&p) {
                 evdev::grab(&f);
-                let (kind, pad) = (pointer::kind(&f), pad::find(&self.profiles, &f));
-                let stick = pad.and_then(|_| pad::Stick::of(&f));
-                self.devs.push(Dev { path: p, kind, file: f, track: Default::default(), pad, stick });
+                let down = evdev::down(&f);
+                let held = match carried.iter().find(|c| c.0 == p) {
+                    Some(c) => Held(c.1.clone()).still(&down),
+                    None => Held::of(down),
+                };
+                let pad = pad::find(&self.profiles, &f).map(|i| self.profiles[i].having(&evdev::bits(&f, EV_KEY)));
+                let kind = pointer::kind(&f);
+                let stick = pad.as_ref().and_then(|_| pad::Stick::of(&f));
                 pads |= pad.is_some();
+                self.devs.push(Dev { path: p, kind, file: f, held, track: Default::default(), pad, stick });
             }
         }
         pads
@@ -238,7 +306,7 @@ impl Inputs {
             .map(|f| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 })
             .collect();
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait.as_millis() as _) };
-        let (mut out, mut acts, profiles) = (vec![], vec![], &self.profiles);
+        let (mut out, mut acts, stale) = (vec![], vec![], &mut self.stale);
         self.devs.retain_mut(|d| {
             let mut b = [0u8; evdev::EVENT_SIZE * 64];
             // All it has: a touchpad sends more in a frame of the menu than one read takes.
@@ -250,6 +318,10 @@ impl Inputs {
                     }
                 };
                 for ev in evdev::events(&b[..n]) {
+                    if d.held.stale(ev) {
+                        *stale = true;
+                        continue;
+                    }
                     // The kernel dropped some: a touch goes on from where it is now.
                     if ev.0 == EV_SYN && ev.1 == SYN_DROPPED {
                         d.track = Default::default();
@@ -258,8 +330,8 @@ impl Inputs {
                         f();
                     }
                     acts.extend(cur.event(d.kind, &mut d.track, ev));
-                    out.extend(match (d.pad, ev) {
-                        (Some(p), (EV_KEY, code, v)) => profiles[p].key(code).map(|c| (EV_KEY, c, v)),
+                    out.extend(match (&d.pad, ev) {
+                        (Some(p), (EV_KEY, code, v)) => p.key(code).map(|c| (EV_KEY, c, v)),
                         (Some(_), (EV_ABS, code @ (ABS_X | ABS_Y), v)) => {
                             d.stick.as_mut().and_then(|s| s.event(code, v))
                         }
@@ -316,6 +388,33 @@ mod tests {
             (Some(Hot::Entry(1)), None, Some(Hot::Restart))
         );
         assert_eq!((term_hot(line::Key::Char('T')), term_hot(line::Key::Up)), (Some(Hot::Shorter), None));
+    }
+
+    /// Enter and Shift are down as a screen opens: Enter is no key until it is let go or pressed again, Shift is.
+    #[test]
+    fn a_key_held_before_the_screen() {
+        let bit = |b: &mut Vec<u8>, c: u16| b[usize::from(c) / 8] |= 1 << (c % 8);
+        let mut down = vec![0u8; KEY_MAX / 8 + 1];
+        [KEY_ENTER, KEY_LEFTSHIFT].into_iter().for_each(|c| bit(&mut down, c));
+        let stale = |h: &mut Held, code, values: &[i32]| -> Vec<bool> {
+            values.iter().map(|&v| h.stale((EV_KEY, code, v))).collect()
+        };
+        let mut h = Held::of(down.clone());
+        assert_eq!(stale(&mut h, KEY_ENTER, &[2, 2, 0, 1, 2, 0]), [true, true, false, false, false, false]);
+        assert_eq!(stale(&mut h, KEY_LEFTSHIFT, &[2, 0]), [false, false]);
+        assert_eq!(stale(&mut h, KEY_DOWN, &[1, 2, 0]), [false, false, false]);
+        // Pressed again, its release not seen.
+        let mut h = Held::of(down.clone());
+        assert_eq!(stale(&mut h, KEY_ENTER, &[2, 1, 2]), [true, false, false]);
+        assert!(!h.stale((EV_ABS, KEY_ENTER, 2)));
+        // A menu that goes on from another: held there and still down is held here, pressed there is not.
+        let was = Held::of(down);
+        let mut now = vec![0u8; KEY_MAX / 8 + 1];
+        bit(&mut now, KEY_DOWN);
+        let mut h = was.still(&now);
+        assert_eq!((h.stale((EV_KEY, KEY_DOWN, 2)), h.stale((EV_KEY, KEY_ENTER, 2))), (false, false));
+        bit(&mut now, KEY_ENTER);
+        assert!(was.still(&now).stale((EV_KEY, KEY_ENTER, 2)));
     }
 
     #[test]

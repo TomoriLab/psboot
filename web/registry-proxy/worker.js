@@ -3,9 +3,10 @@
 // (manifests|blobs|tags)/... only, for the registries below; it takes the
 // anonymous token itself and follows blob redirects. Nothing the client sends
 // but Accept and Range reaches the registry, and only PASSED of its headers
-// come back. ORIGINS (plus localhost) only keeps other web pages out: any
-// other client can send one of them as its Origin.
-const REGISTRIES = { "ghcr.io": "ghcr.io", "quay.io": "quay.io", "docker.io": "registry-1.docker.io" };
+// come back. ORIGINS only keeps other web pages out: any other client can
+// send one of them as its Origin. With LOCALHOST set, as .dev.vars sets it
+// for a proxy run on this machine (wrangler dev), pages on localhost may too.
+const REGISTRIES = new Map([["ghcr.io", "ghcr.io"], ["quay.io", "quay.io"], ["docker.io", "registry-1.docker.io"]]);
 const PATH = /^\/v2\/[a-z0-9._\/-]+\/(manifests|blobs|tags)\/[A-Za-z0-9._:+-]+$/;
 const LOCAL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 const PASSED = ["content-type", "content-length", "content-range", "docker-content-digest", "etag"];
@@ -15,7 +16,7 @@ export default {
   async fetch(req, env) {
     const origin = req.headers.get("origin") ?? "";
     // No Origin is not in the list, even an unset or empty one (which splits to one empty name).
-    const allowed = origin && (LOCAL.test(origin) || (env.ORIGINS ?? "").split(",").map((o) => o.trim()).includes(origin));
+    const allowed = origin && ((env.LOCALHOST && LOCAL.test(origin)) || (env.ORIGINS ?? "").split(",").map((o) => o.trim()).includes(origin));
     if (!allowed) return new Response("origin not allowed\n", { status: 403 });
     const cors = {
       "access-control-allow-origin": origin,
@@ -31,7 +32,7 @@ export default {
     if (req.method !== "GET" && req.method !== "HEAD") return new Response("GET or HEAD\n", { status: 405, headers: cors });
     const url = new URL(req.url);
     const [, name, ...rest] = url.pathname.split("/");
-    const host = REGISTRIES[name];
+    const host = REGISTRIES.get(name);
     const path = `/${rest.join("/")}`;
     if (!host || !PATH.test(path) || path.includes("..")) return new Response("not a registry path\n", { status: 404, headers: cors });
     let res;

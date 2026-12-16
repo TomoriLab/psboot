@@ -138,10 +138,14 @@ fn seconds() -> f64 {
 fn stub(parts: &[apfs::Part], esp: &apfs::Part, sector: u64) -> Option<usize> {
     const MOST: u64 = 4 << 30;
     const GAP: u64 = 16 << 20;
-    let gap =
-        |p: &apfs::Part| if p.last < esp.first { esp.first - p.last - 1 } else { p.first.saturating_sub(esp.last + 1) };
-    let next = |p: &&apfs::Part| p.kind == apfs::APFS && gap(p) * sector <= GAP;
-    let small = |p: &&apfs::Part| (p.last + 1 - p.first) * sector <= MOST;
+    // Sectors as the table has them, which may be anything: nothing wraps, and one that ends before it starts is none.
+    let gap = |p: &apfs::Part| {
+        if p.last < esp.first { esp.first - p.last - 1 } else { p.first.saturating_sub(esp.last.saturating_add(1)) }
+    };
+    let next = |p: &&apfs::Part| p.kind == apfs::APFS && gap(p).saturating_mul(sector) <= GAP;
+    let small = |p: &&apfs::Part| {
+        p.last.checked_sub(p.first).is_some_and(|n| n.saturating_add(1).saturating_mul(sector) <= MOST)
+    };
     parts.iter().filter(next).filter(small).min_by_key(|p| gap(p)).map(|p| p.n)
 }
 
@@ -362,6 +366,11 @@ mod tests {
         assert_eq!(stub(&far, &far[1], 4096), None);
         let first = [part(1, esp, 100, GB / 2), part(2, apfs::APFS, 100 + GB / 2, 200 * GB)];
         assert_eq!(stub(&first, &first[0], 4096), None);
+        // Sectors no disk has: none is a stub, and nothing wraps.
+        let odd = |n, first, last| apfs::Part { n, kind: apfs::APFS, id: [n as u8; 16], first, last };
+        let odd = [part(1, esp, 100, GB / 2), odd(2, u64::MAX, 5), odd(3, 0, u64::MAX), odd(4, u64::MAX, u64::MAX)];
+        assert_eq!(stub(&odd, &odd[0], 4096), None);
+        assert_eq!(stub(&odd, &apfs::Part { last: u64::MAX, ..odd[0].clone() }, u64::MAX), None);
     }
 
     /// A disk of 4096-byte sectors whose GPT has `ids` for partitions 1, 2...

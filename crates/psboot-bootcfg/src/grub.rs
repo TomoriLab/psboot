@@ -16,8 +16,8 @@ pub struct Entry {
     pub device: Option<String>,
 }
 
-/// Its words as GRUB splits them: quotes, `\`, `$name` and `${name}` (a value is not split again); a `#`
-/// starting a word starts a comment.
+/// Its words as GRUB splits them: quotes, `\`, `$name` and `${name}` (a value is not split again, and an empty
+/// one outside quotes is no word); a `#` starting a word starts a comment.
 fn words(line: &str, vars: &BTreeMap<String, String>) -> Vec<String> {
     let mut out = vec![];
     let mut w = String::new();
@@ -70,7 +70,12 @@ fn words(line: &str, vars: &BTreeMap<String, String>) -> Vec<String> {
                     }
                 }
             }
-            '$' => var(&mut c, &mut w),
+            '$' => {
+                var(&mut c, &mut w);
+                if !started && w.is_empty() {
+                    continue;
+                }
+            }
             x => w.push(x),
         }
         started = true;
@@ -184,6 +189,7 @@ mod tests {
             words(r#"linux /k a="${iso_path}" b=$iso_path 'c $x' d\ e # no"#, &v),
             ["linux", "/k", "a=/iso/a b.iso", "b=/iso/a b.iso", "c $x", "d e"]
         );
+        assert_eq!(words(r#"initrd $none /i ${none} "$none" x$none"#, &v), ["initrd", "/i", "", "x"]);
     }
 
     #[test]

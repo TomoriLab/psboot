@@ -280,6 +280,19 @@ mod tests {
         );
     }
 
+    /// Keys it does not know, at every level, are left out: a catalog may gain keys without a new version.
+    #[test]
+    fn ignores_keys_it_does_not_know() {
+        let more = sample()
+            .replacen(r#"{"version":3,"#, r#"{"version":3,"made":"2026-12-16","#, 1)
+            .replacen(r#""method":"bootc","#, &format!(r#""method":"bootc","boot_files":"r@{}","x":{{}},"#, d('f')), 1)
+            .replacen(r#""tag":"stable","#, r#""tag":"stable","size":[1,2],"#, 1)
+            .replacen(r#""name":"fedora-kinoite","#, r#""name":"fedora-kinoite","signed":true,"#, 1)
+            .replacen(r#"{"tag":"42","#, r#"{"tag":"42","arch":"x86_64","#, 1);
+        assert_ne!(more, sample());
+        assert_eq!(Catalog::parse(more.as_bytes()), Catalog::parse(sample().as_bytes()));
+    }
+
     #[test]
     fn finds_an_image() {
         let c = Catalog::parse(sample().as_bytes()).unwrap();

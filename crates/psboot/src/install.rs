@@ -22,7 +22,7 @@ use psboot_images::store::{self as layout, DIR};
 use std::io::{BufRead, BufReader, Read};
 use std::process::Child;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use psboot_blk::drives::Drive;
 pub use psboot_blk::free::Room;
@@ -35,6 +35,12 @@ pub trait Installer: Sync {
     fn store_how(&self) -> &'static str;
     /// Of `drives`, the ones it installs to.
     fn targets(&self, drives: &[Drive]) -> Vec<Target>;
+    /// Why `drive` is none of [`Installer::targets`], for the screens to say so; None, the default, says nothing of
+    /// it.
+    fn not_target(&self, drive: &Drive) -> Option<String> {
+        let _ = drive;
+        None
+    }
     /// The file systems it offers, its default first.
     fn filesystems(&self) -> Vec<&'static Filesystem> {
         FILESYSTEMS.to_vec()
@@ -81,6 +87,18 @@ pub trait Installer: Sync {
         let _ = (drive, n, name, esp);
         Err("the installer removes nothing".into())
     }
+    /// What is wrong with `drive`'s partition table that [`Installer::repair`] puts right, as a sentence without its
+    /// full stop; None, the default, where nothing is.
+    fn damaged(&self, drive: &Drive) -> Option<String> {
+        let _ = drive;
+        None
+    }
+    /// Starts the repair of the partition table of `drive` (the kernel's name), which writes nothing else: its log
+    /// as [`Installer::start`]'s.
+    fn repair(&self, drive: &str) -> Result<Child, String> {
+        let _ = drive;
+        Err("the installer repairs nothing".into())
+    }
     /// The host it updates psboot's own boot files from ([`Installer::update`]); None, the default, for one that
     /// does not.
     fn updates_from(&self) -> Option<&str> {
@@ -116,6 +134,8 @@ const UPDATE_ITEM: &str = "Update psboot…";
 const JSON_MAX: u64 = 4 << 20;
 /// How many of the log's last lines a failure shows.
 const FAILED_LINES: usize = 40;
+/// How long the child's output is read on after it ended.
+const READERS: Duration = Duration::from_secs(1);
 /// Where psboot-install's `auto` keeps its whole log, and so a platform's installer on it.
 const INSTALL_LOG: &str = "/tmp/psboot-install.log";
 
@@ -188,7 +208,7 @@ impl Plugin for Install {
         };
         match outcome {
             Outcome::Nothing => Picked::Nothing,
-            Outcome::Boot => Picked::Rescan,
+            Outcome::Boot | Outcome::Failed => Picked::Rescan,
             Outcome::Restart => {
                 let e = crate::power(crate::Power::Restart);
                 ui::tell(title(), "Could not restart", &e);
@@ -209,9 +229,13 @@ fn offered(place: Place, installer: bool, typed_boot: bool) -> bool {
     place == Place::Advanced && installer && typed_boot
 }
 
-/// psboot's network: the interface it has an address on.
+/// psboot's network, brought up when it is not ([`crate::network::ready`]): the interface it has an address on.
 #[cfg(feature = "net")]
 pub(crate) fn net() -> Option<String> {
+    if psboot_net::lease().is_none() {
+        let _busy = ui::busy(title(), "Connecting to the network", "");
+        crate::network::ready();
+    }
     psboot_net::lease().map(|(i, _)| i)
 }
 
@@ -283,13 +307,16 @@ pub(crate) fn images(layouts: &[Layout], catalog: Option<&List>, list: &str) -> 
 pub(crate) struct Shown<'a> {
     pub target: Target,
     pub drive: &'a Drive,
-    pub out: Option<&'static str>,
+    pub out: Option<String>,
     /// Where the new partition goes, for an installer that installs in free space ([`Installer::room`]).
     pub room: Option<Room>,
+    /// What of its partition table is repaired first ([`Installer::damaged`]).
+    pub damaged: Option<String>,
 }
 
 /// The installer's targets of `found`'s drives: not the drive psboot was started from unless the installer installs
-/// there, nor one with an image store, which erasing it would lose; free space on either is as good as any.
+/// there, nor one with an image store, which erasing it would lose; free space on either is as good as any. Then
+/// the drives the installer says why it leaves out ([`Installer::not_target`]).
 pub(crate) fn targets<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Shown<'a>> {
     let stores = |d: &str| found.layouts.iter().any(|l| l.drive == d);
     let mut v = vec![];
@@ -305,9 +332,27 @@ pub(crate) fn targets<'a>(found: &'a Found, i: &dyn Installer) -> Vec<Shown<'a>>
         } else {
             None
         };
-        v.push(Shown { target: t, drive, out, room });
+        v.push(Shown { target: t, drive, out: out.map(String::from), room, damaged: i.damaged(drive) });
+    }
+    for drive in &found.drives {
+        if !v.iter().any(|s| s.drive.name == drive.name)
+            && let Some(why) = i.not_target(drive)
+        {
+            let target = Target { drive: drive.name.clone(), ..Target::default() };
+            v.push(Shown { target, drive, out: Some(why), room: None, damaged: None });
+        }
     }
     v
+}
+
+/// What "Install" does to a drive, as the installer's targets have it.
+fn install_note(shown: &[Shown]) -> &'static str {
+    let usable = || shown.iter().filter(|t| t.out.is_none());
+    match (usable().any(|t| t.room.is_some()), usable().any(|t| t.room.is_none())) {
+        (true, false) => "In a drive's free space: nothing on it is erased",
+        (false, true) => "On a drive this erases",
+        _ => "On a drive of this machine",
+    }
 }
 
 /// "32 GB", "2.0 TB": as drives are sold.
@@ -363,9 +408,33 @@ pub(crate) fn about(s: &Shown) -> String {
             free::place(s.drive, r)
         ),
     };
-    match s.out {
-        Some(why) => format!("{line}. Not this one: {why}"),
-        None => line,
+    match (&s.out, &s.damaged) {
+        (Some(why), _) => format!("{line}. Not this one: {why}"),
+        (None, Some(_)) => format!("{line}. Its partition table is repaired first"),
+        (None, None) => line,
+    }
+}
+
+/// The partition table of `drive` repaired once agreed to, where the installer finds a copy of it damaged: whether
+/// it is whole, or was. The partitions are the ones psboot read, from the whole copy.
+pub(crate) fn repaired(s: &mut dyn Screens, i: &dyn Installer, drive: &Drive) -> bool {
+    let Some(why) = i.damaged(drive) else { return true };
+    let name = model(drive);
+    let what = format!(
+        "{why}: a write of it was cut short. The damaged copy is written again from the whole one. The partitions \
+         stay as they are, and nothing else on the drive changes. Until then the drive is not changed."
+    );
+    let confirm = [line("Back", "", "advanced"), line("Repair the partition table", what, "warning")];
+    if s.choose(&format!("Repair {name} first?"), &confirm, 0) != Some(1) {
+        return false;
+    }
+    log!("repair: the partition table of {}", drive.name);
+    match i.repair(&drive.name) {
+        Ok(child) => run_child(s, i, child, &format!("Repairing the partition table of {name}"), Doing::Repair),
+        Err(e) => {
+            s.tell("The installer did not start", &e);
+            false
+        }
     }
 }
 
@@ -482,6 +551,8 @@ pub(crate) trait Screens {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Outcome {
     Nothing,
+    /// An install or a removal failed or was stopped: the drives' partitions may not be the ones the menu read.
+    Failed,
     /// The installed system is among the entries once the disks are read again.
     Boot,
     Restart,
@@ -536,7 +607,7 @@ pub(crate) fn flow(s: &mut dyn Screens, i: &dyn Installer, look: &dyn Fn(bool) -
         let image = images[n].clone();
         if image.stored.is_empty() && i.stores() {
             let how = [
-                line("Install", "On a drive this erases", "disk"),
+                line("Install", install_note(&targets(&found, i)), "disk"),
                 line(
                     "Download to a USB drive",
                     format!("Saved in {}/ on it, for later without the network", DIR),
@@ -579,18 +650,29 @@ fn after_image(
         .into_iter()
         .filter(|t| !(image.stored.len() == 1 && image.stored[0] == t.target.drive))
         .collect();
-    let usable: Vec<&Shown> = shown.iter().filter(|t| t.out.is_none()).collect();
+    let (usable, out): (Vec<&Shown>, Vec<&Shown>) = shown.iter().partition(|t| t.out.is_none());
     if usable.is_empty() {
-        let why: Vec<String> = shown.iter().map(|t| format!("{}: {}", model(t.drive), t.out.unwrap_or(""))).collect();
+        let why: Vec<String> =
+            out.iter().map(|t| format!("{}: {}", model(t.drive), t.out.as_deref().unwrap_or(""))).collect();
         let note =
             if why.is_empty() { "None of the drives here is one the installer takes.".into() } else { why.join("\n") };
         s.tell("No drive to install to", &note);
         return None;
     }
+    // The drives left out after the others, grey, each with why.
+    let listed: Vec<&Shown> = usable.iter().chain(&out).copied().collect();
     loop {
-        let lines: Vec<Line> = usable.iter().map(|t| line(model(t.drive), about(t), "disk")).collect();
+        let lines: Vec<Line> =
+            listed.iter().map(|t| Line { off: t.out.is_some(), ..line(model(t.drive), about(t), "disk") }).collect();
         let n = s.choose(&format!("Install {} on", image.name), &lines, 0)?;
-        let t = usable[n];
+        let t = listed[n];
+        if let Some(why) = &t.out {
+            s.tell(&format!("Not on {}", model(t.drive)), why);
+            continue;
+        }
+        if t.damaged.is_some() && !repaired(s, i, t.drive) {
+            continue;
+        }
         // In free space: how much of it.
         let gib = match &t.room {
             None => None,
@@ -601,7 +683,7 @@ fn after_image(
         };
         let Some(fs) = pick(s, "File system", &i.filesystems(), |f| f.name) else { continue };
         let Some(backend) = pick_backend(s, &i.backends(fs, t.drive, found.esp.as_deref())) else { continue };
-        // In free space, composefs's boot files go on psboot's ESP.
+        // In free space, a backend that keeps its boot files on an ESP puts them on psboot's.
         let esp = found.esp.as_deref().filter(|_| t.room.is_some() && backend.uses_esp());
         let (head, confirm) = match &t.room {
             None => {
@@ -838,7 +920,7 @@ fn run(s: &mut dyn Screens, i: &dyn Installer, settings: &str, head: &str, net: 
         }
     };
     if !run_child(s, i, child, head, Doing::Install) {
-        return Outcome::Nothing;
+        return Outcome::Failed;
     }
     let lines = [line("Boot it", "From the menu's entries", "disk"), line("Restart", "", "power")];
     match s.choose("Installed", &lines, 0) {
@@ -853,6 +935,7 @@ pub(crate) enum Doing {
     Install,
     Store,
     Remove,
+    Repair,
     /// Looking for an update, and the update.
     Check,
     Update,
@@ -864,6 +947,7 @@ impl Doing {
         match self {
             Doing::Install | Doing::Store => "Getting ready",
             Doing::Remove => "Removing",
+            Doing::Repair => "Repairing",
             Doing::Check => "Looking for an update",
             Doing::Update => "Updating",
         }
@@ -874,6 +958,7 @@ impl Doing {
             Doing::Install => "install",
             Doing::Store => "download",
             Doing::Remove => "removal",
+            Doing::Repair => "repair",
             Doing::Check => "check",
             Doing::Update => "update",
         }
@@ -901,6 +986,7 @@ pub(crate) fn watched(
     let note = match doing {
         Doing::Install | Doing::Remove => "It stops after the step it is in.",
         Doing::Store => "It stops before it reads on; what it saved so far is not offered.",
+        Doing::Repair => "It writes at once: it is done before it can be stopped.",
         Doing::Check => "It stops before it reads on.",
         Doing::Update => "It stops before it writes; once it writes, it writes every file.",
     };
@@ -943,8 +1029,11 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
         .map(|r| {
             let log = log.clone();
             std::thread::spawn(move || {
-                for l in BufReader::new(r).lines().map_while(Result::ok) {
-                    if log.add(&l) {
+                // Read to the pipe's end whatever the bytes: a child that cannot write on never ends.
+                for l in BufReader::new(r).split(b'\n').map_while(Result::ok) {
+                    let l = String::from_utf8_lossy(&l);
+                    let l = l.trim_end_matches('\r');
+                    if log.add(l) {
                         log!("{noun}: {l}");
                     }
                 }
@@ -952,9 +1041,19 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
         })
         .collect();
     let done = ok.clone();
+    // The power button asks the child to stop and waits for it.
+    let job = crate::power::job(|| {
+        if let Some(i) = installer() {
+            i.cancel()
+        }
+    });
     std::thread::spawn(move || {
-        threads.into_iter().for_each(|t| drop(t.join()));
         let status = child.wait();
+        // A process the child left behind may keep the pipes open.
+        let end = Instant::now() + READERS;
+        while threads.iter().any(|t| !t.is_finished()) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         if let Ok(s) = &status
             && !s.success()
         {
@@ -962,6 +1061,7 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
         }
         *done.lock().unwrap() = Some(status.is_ok_and(|s| s.success()));
         *log.ended.lock().unwrap() = true;
+        drop(job);
     });
     ok
 }
@@ -1065,7 +1165,7 @@ impl Screens for Ui {
 
     fn confirm(&mut self, label: &str, note: &str) -> bool {
         self.0 = None;
-        ui::confirm(title(), label, note)
+        ui::confirm_to(title(), label, note, "stop")
     }
 }
 

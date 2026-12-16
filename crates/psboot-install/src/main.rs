@@ -1,7 +1,7 @@
 //! psboot-install: psboot's own installer, psboot_install with the generic platform ([`psboot_install::generic`]),
 //! as psboot's "Install Linux…" runs it: a new partition in a drive's free space, nothing on another partition
-//! changed but the number of those after it; `remove` deletes one again; `update` puts psboot's new boot files on its
-//! ESP.
+//! changed but, on a Mac's disk, the number of those after it; `remove` deletes one again; `update` puts
+//! psboot's new boot files on its ESP.
 use psboot_images::installer::CONF;
 use psboot_install::generic::{self, GENERIC};
 use psboot_install::platform::{self, Platform};
@@ -12,7 +12,7 @@ use std::process::exit;
 
 const USAGE: &str = "\
 Installs a Linux image from an image list in a new partition in a drive's free space, nothing on the drive's
-other partitions changed but the number of those after it: psboot's Install Linux… runs it.
+other partitions changed but, on a Mac's disk, the number of those after it: psboot's Install Linux… runs it.
 
 Usage:
   psboot-install auto ROOT --settings FILE [--net IFACE]
@@ -22,6 +22,8 @@ Usage:
                                  delete partition N of DRIVE (sda, /dev/nvme0n1) and all on it, when this
                                  installer made it (its GPT name starts with psboot:); the partitions after
                                  it get a number one lower
+  psboot-install repair DRIVE    write the copy of DRIVE's partition table that a write cut short left damaged
+                                 again from its other copy; the partitions stay as they are
   psboot-install store IMAGE --to DRIVE [--live]
                                  store IMAGE and the installer runtime in the image store (psboot/images/) on
                                  DRIVE, a FAT, exFAT or ext4 partition or the directory one is mounted on, for an
@@ -147,6 +149,7 @@ fn main() {
             Ok(n) => free::remove(drive, n, a.name.as_deref(), a.esp.as_deref(), a.yes),
             Err(_) => usage_error(&format!("{n}: not a partition number")),
         },
+        ["repair", drive] => free::repair(drive, a.yes),
         ["method", ref args @ ..] if !args.is_empty() => method::run(args),
         ["auto", root] => auto::run(root),
         ["update"] => match &a.esp {

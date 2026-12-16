@@ -247,11 +247,11 @@ impl<O: Out> Writer<O> {
     fn room(&mut self, size: u64) -> Result<(), String> {
         let Some(s) = &mut self.split else { return Ok(()) };
         let data = s.max.saturating_sub(s.reserve);
-        if DATA + size > data {
+        if size > data.saturating_sub(DATA) {
             return Err(format!("a file of {size} bytes: more than one image of {} bytes holds", s.max));
         }
         let pos = self.parts.last().map_or(DATA, |p| p.pos);
-        if pos + size > data && pos > DATA {
+        if pos.saturating_add(size) > data && pos > DATA {
             let n = self.parts.len();
             let out = (s.next)(n)?;
             self.parts.push(Part { out, base: 0, pos: DATA });
@@ -750,6 +750,17 @@ mod tests {
         assert_eq!(out[26..28], u16::MAX.to_le_bytes(), "the superblock's id count");
     }
 
+    /// A file whose header says a size near the top of a u64 is more than an image holds; it does not wrap.
+    #[test]
+    fn a_size_that_overflows() {
+        let next: Next<Vec<u8>> = Box::new(|_| Ok(vec![]));
+        let mut w = Writer::split(vec![], next, 1 << 20, 4096);
+        let file = |size| Kind::File { start: 0, size, blocks: vec![] };
+        assert!(w.add(0, "huge", file(u64::MAX - 8), &m(0o644)).is_err());
+        w.add(0, "small", file(16), &m(0o644)).unwrap();
+        assert_eq!(w.parts(), 1);
+    }
+
     #[test]
     fn unsquashfs_reads_it() {
         let dir = std::env::temp_dir().join(format!("psboot-squashfs-{}", std::process::id()));
@@ -797,7 +808,9 @@ mod tests {
         has("lrwxrwxrwx 1000/1000 14 2023-11-14 22:13 squashfs-root/etc/link -> ../usr/bin/big");
         has("prw------- 1000/1000 0 2023-11-14 22:13 squashfs-root/etc/fifo");
         let x = dir.join("x");
-        let r = Command::new("unsquashfs").args(["-no-xattrs", "-d"]).arg(&x).arg(&img).output().unwrap();
+        // The device node is checked in the listing: extracting it needs CAP_MKNOD (a package build has none).
+        let mut r = Command::new("unsquashfs");
+        let r = r.args(["-no-xattrs", "-excludes", "-d"]).arg(&x).arg(&img).arg("etc/null").output().unwrap();
         assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
         assert_eq!(std::fs::read(x.join("usr/bin/big")).unwrap(), big);
         assert_eq!(std::fs::read(x.join("usr/bin/big2")).unwrap(), big);

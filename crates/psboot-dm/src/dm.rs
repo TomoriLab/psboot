@@ -51,10 +51,11 @@ fn ioctl(ctl: &File, nr: u64, name: &str, flags: u32, targets: &[Target]) -> io:
     Ok(b)
 }
 
-/// A read-only device `name` made of `targets`; its node.
+/// A read-only device `name` made of `targets`; its node. One of that name already there is an error: its
+/// table may be another.
 pub fn create(name: &str, targets: &[Target]) -> io::Result<PathBuf> {
     if let Some(p) = mapped(name) {
-        return Ok(p);
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{name} is {} already", p.display())));
     }
     if name.len() >= 128 {
         return Err(io::Error::other(format!("{name}: name too long")));

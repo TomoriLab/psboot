@@ -120,6 +120,12 @@ impl Profile {
         }
         self.buttons.iter().find(|b| b.1 == place).map_or("", |b| b.2.as_str())
     }
+
+    /// The same for a pad with the buttons of `keys` (its EV_KEY bits) alone: a hint names none it has not.
+    pub(crate) fn having(&self, keys: &[u8]) -> Profile {
+        let buttons = self.buttons.iter().filter(|b| has(keys, b.0)).cloned().collect();
+        Profile { ids: self.ids.clone(), buttons }
+    }
 }
 
 /// The profile, of `all`, for an event device: the closest one that names a button it has.
@@ -204,6 +210,12 @@ mod tests {
             (any.fits(0x2dc8, 1), any.key(R2), any.button(SELECT), any.button(R2)),
             (Some(0), Some(R2), "Back", "RT")
         );
+        // One with its triggers as axes alone: no button of theirs for a hint to name.
+        let mut keys = vec![0u8; KEY_MAX / 8 + 1];
+        [SOUTH, EAST, START].into_iter().for_each(|c| keys[usize::from(c) / 8] |= 1 << (c % 8));
+        let few = any.having(&keys);
+        assert_eq!((few.button(R2), few.button(START), few.key(R2), few.key(SOUTH)), ("", "Start", None, Some(SOUTH)));
+        assert_eq!(crate::bind::name(Some(&few), &[R2, START]), "Start");
     }
 
     #[test]

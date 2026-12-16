@@ -2,6 +2,7 @@
 //! (anonymous tokens, manifests and indexes, blobs checked against their digests, zstd layers), and the image store
 //! on a drive. Built for the payload's system too: std, no Linux calls.
 mod blob;
+mod date;
 mod layer;
 mod reference;
 mod registry;

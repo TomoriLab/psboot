@@ -97,6 +97,40 @@ if [ "$ARCH" != aarch64 ] && group misc && have "wifi, wifi-menu" HOSTAP; then
         run wifi-menu "PSBOOT-QEMU-FINAL.*psboot-test=wifi-[12]" "psboot.root=LABEL=kroot psboot-test.wifi=menu"
     said wifi-menu | grep -aE "psboot: (Wi-Fi|network|Passphrase)"
 fi
+if [ "$ARCH" != aarch64 ] && group misc && have remote PSBOOT_OUT; then
+    # psboot.remote=1: the remote plugin from the ESP; ssh in with the key in its authorized_keys, not with another,
+    # in a terminal, and the host key the one psboot shows. A line the shell writes to the console takes the menu on.
+    ssh-keygen -q -t ed25519 -N '' -f "$W/remote-key" && ssh-keygen -q -t ed25519 -N '' -f "$W/other-key"
+    mcopy -i "$W/esp.img" "$PSBOOT_OUT/psboot-$ARCH-remote.psb" ::/psboot/plugins/
+    mcopy -i "$W/esp.img" "$W/remote-key.pub" ::/psboot/authorized_keys
+    port=$((20000 + RANDOM % 10000))
+    remote() { # <key> <command> [<ssh option>...]
+        ssh -F none -i "$1" -p "$port" -o UserKnownHostsFile="$W/known" -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30 "${@:3}" root@127.0.0.1 "$2"
+    }
+    (
+        for _ in $(seq 300); do grep -aq "psboot: remote: SSH on port 22" "$W/serial" 2> /dev/null && break; sleep 1; done
+        # Once DHCP gave the address; a terminal, as for a shell, whose input does not end at once (dropbear hangs
+        # it up then).
+        for _ in $(seq 60); do
+            remote "$W/remote-key" "tty; cat /proc/cmdline" -tt < <(sleep 30) > "$W/remote.out" 2> /dev/null && break
+            sleep 2
+        done
+        ! remote "$W/other-key" true 2> /dev/null &&
+            remote "$W/remote-key" "echo \"psboot: remote test \$(id -u)\" > /dev/console"
+    ) &
+    BG+=($!)
+    FWD=$port STEPS="psboot: remote test 0:ret" run remote "PSBOOT-QEMU-FINAL.*psboot-test=final" \
+        "psboot.root=LABEL=kroot psboot.dir=LABEL=KESP psboot.remote=1 psboot.menu=200"
+    mdel -i "$W/esp.img" "::/psboot/plugins/psboot-$ARCH-remote.psb" ::/psboot/authorized_keys
+    host=$(ssh-keygen -lf "$W/known" | awk '{print $2}')
+    if ! { told remote "psboot: remote: SSH on port 22, host key $host" && grep -q "psboot.remote=1" "$W/remote.out" &&
+        grep -q "^/dev/pts/" "$W/remote.out"; }; then
+        echo "remote: not in with the key, or another host key"
+        grep -a "psboot: remote" "$OUT/remote.log"
+        exit 1
+    fi
+fi
 if [ "$ARCH" != aarch64 ] && group uefi && have "uefi, uefi-kms, efi, windows, wim, chain, setup" OVMF; then
     # fb0 and KMS both find virtio-gpu's output unlit after it took over from the firmware's.
     EFI_SHELL=1 FW=uefi run uefi "PSBOOT-QEMU-FINAL.*psboot-test=final" "psboot.root=LABEL=kroot"
@@ -153,10 +187,11 @@ if [ "$ARCH" != aarch64 ] && group uefi && have "uefi, uefi-kms, efi, windows, w
     WIN="$W/efi.img" KEYS=ret FW=uefi run efi "PSBOOT-QEMU-FINAL initrd=.final\.img console=$CON psboot-test=efi" "psboot.root=LABEL=EFIPROG"
     told efi -E "psboot: booting EFI program on /dev/vd[a-z]1: Boot[0-9A-F]{4} next" ||
         { echo "efi: not by BootNext"; grep -a "psboot: \(booting\|EFI\|Cannot\)" "$OUT/efi.log"; exit 1; }
-    # Windows, the menu's first with no entries: BootNext to the Boot#### Windows made for itself, then a restart.
+    # Windows, the menu's first with no entries: asked first, then BootNext to the Boot#### Windows made for itself, then a
+    # restart.
     if have windows PSBOOT_WINDOWS; then
         win_disk
-        BOOT_VARS="$W/win.json" WIN="$W/win.img" KEYS=ret FW=uefi run windows "PSBOOT-QEMU-FINAL console=$CON psboot-test=windows" "psboot.root=LABEL=WIN"
+        BOOT_VARS="$W/win.json" WIN="$W/win.img" KEYS=ret STEPS="psboot: Restart into Windows?:ret" FW=uefi run windows "PSBOOT-QEMU-FINAL console=$CON psboot-test=windows" "psboot.root=LABEL=WIN"
         told windows "psboot: booting Windows on /dev/vd[a-z]1: Boot0077 (Windows Boot Manager) next" ||
             { echo "windows: not by its own boot option"; grep -a "psboot: \(windows\|booting\)" "$OUT/windows.log"; exit 1; }
         # A WIM in the file browser: after a restart psboot-stub serves boot manager, BCD, boot.sdi and WIM on FAT.
@@ -164,7 +199,7 @@ if [ "$ARCH" != aarch64 ] && group uefi && have "uefi, uefi-kms, efi, windows, w
             head -c 3170304 /dev/zero > "$W/boot.sdi"
             head -c 1048576 /dev/urandom > "$W/boot.wim"
             mcopy -i "$W/win.img@@1M" "$W/boot.sdi" "$W/boot.wim" ::/
-            WIN="$W/win.img" KEYS=end,left,ret STEPS="psboot: Advanced:ret;psboot: File systems:end,ret;psboot: WIN: /:end,ret" \
+            WIN="$W/win.img" KEYS=end,left,ret STEPS="psboot: Advanced:ret;psboot: File systems:end,ret;psboot: WIN: /:end,ret;psboot: Restart into boot.wim?:ret" \
                 FW=uefi run wim "PSBOOT-QEMU-FINAL console=$CON psboot-test=windows" "psboot.root=LABEL=WIN"
             told wim "psboot: booting .*/boot.wim through Windows' boot manager" ||
                 { echo "wim: not by psboot"; grep -a "psboot: \(windows\|booting\|Cannot\)" "$OUT/wim.log"; exit 1; }
@@ -173,13 +208,13 @@ if [ "$ARCH" != aarch64 ] && group uefi && have "uefi, uefi-kms, efi, windows, w
     # An ISO psboot cannot boot: after a restart psboot-stub starts its EFI/BOOT loader from a CD made of the file.
     if have "chain, setup" PSBOOT_FILES STUB; then
         efi_iso_disk
-        EXTRA="$W/isodisk.img" KEYS=end,left,ret STEPS="psboot: Advanced:down,ret;psboot: ISO images:down,ret;psboot: win.iso:ret" \
+        EXTRA="$W/isodisk.img" KEYS=end,left,ret STEPS="psboot: Advanced:down,ret;psboot: ISO images:down,ret;psboot: win.iso:ret;psboot: Restart into win.iso?:ret" \
             FW=uefi run chain "PSBOOT-QEMU-FINAL console=$CON psboot-test=chain" "psboot.root=LABEL=kroot"
         told chain "psboot: booting win.iso through the firmware" || { echo "chain: not by psboot"; exit 1; }
         # Install Windows: psboot-stub serves boot.wim with the helper as its winpeshl.exe.
         if have setup PSBOOT_WINDOWS PSBOOT_WINPE; then
             setup_iso_disk
-            EXTRA="$W/setupdisk.img" KEYS=end,left,ret STEPS="psboot: Advanced:down,ret;psboot: ISO images:down,ret;psboot: setup.iso:ret" \
+            EXTRA="$W/setupdisk.img" KEYS=end,left,ret STEPS="psboot: Advanced:down,ret;psboot: ISO images:down,ret;psboot: setup.iso:ret;psboot: Restart into setup.iso?:ret" \
                 FW=uefi run setup "PSBOOT-QEMU-FINAL console=$CON psboot-test=setup" "psboot.root=LABEL=kroot"
             told setup "psboot: booting .*/setup.iso through its Windows Setup" ||
                 { echo "setup: not by psboot"; grep -a "psboot: \(windows\|booting\|Cannot\)" "$OUT/setup.log"; exit 1; }

@@ -364,3 +364,28 @@ fn updated_on_a_fat_loop_device() {
     assert_eq!(online(&url, &ext4.dev, true).unwrap_err(), format!("{} is not FAT (ext4): not an ESP", ext4.dev));
     assert_eq!(online(&url, "/dev/null", true).unwrap_err(), "/dev/null: not a partition");
 }
+
+/// Unmounted while a child forked by another thread still holds one of its files, as one spawned beside it can.
+#[test]
+#[ignore = "needs root, losetup, mkfs.vfat and vfat"]
+fn unmounted_while_a_child_holds_a_file() {
+    let fat = fs::read_to_string("/proc/filesystems").unwrap_or_default().contains("vfat");
+    if unsafe { libc::geteuid() } != 0 || !fat || !have("mkfs.vfat") {
+        return;
+    }
+    let Some(esp) = Fat::new("busy", &["mkfs.vfat", "-n", "ESP"]) else { return };
+    put_file(&esp.mount(), "EFI/BOOT/BOOTX64.EFI", b"psboot");
+    esp.umount();
+    let mut child = mounted(&esp.dev, true, |top| {
+        let p = CString::new(top.join("EFI/BOOT/BOOTX64.EFI").as_os_str().as_bytes()).unwrap();
+        let fd = unsafe { libc::open(p.as_ptr(), libc::O_RDONLY) };
+        assert!(fd >= 0);
+        let child = Command::new("sleep").arg("10").spawn().unwrap();
+        unsafe { libc::close(fd) };
+        Ok(child)
+    })
+    .unwrap();
+    assert!(mounts::of(&esp.dev).is_empty());
+    let _ = child.kill();
+    let _ = child.wait();
+}

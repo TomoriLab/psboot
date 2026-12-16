@@ -84,7 +84,7 @@ fn text(
     left: Option<u64>,
     notes: &[String],
     bar: Option<&BarAt>,
-    back: bool,
+    keys: u8,
 ) -> String {
     let w = cols.saturating_sub(4).max(20);
     let above = if bar.is_some() { BAR_ROWS } else { 0 };
@@ -107,12 +107,15 @@ fn text(
     let or = |key: &str, act| or(pad, key, bind::MENU.on(act));
     let edit = items.get(sel).is_some_and(|i| i.edit).then(|| format!("   {}: edit", or("e", Key::Edit)));
     let (enter, edit) = (or("Enter", Key::Boot), edit.unwrap_or_default());
-    let keys = if back {
-        format!("Arrows: choose   {enter}: pick{edit}   {}: back", or("Esc", Key::Back))
-    } else {
-        format!("Arrows: choose   {enter}: boot{edit}   {}: commands", or("c", Key::Shell))
-    };
-    s += &fit(&format!("  {keys}"), cols);
+    let does = if keys & bind::BACK != 0 { "pick" } else { "boot" };
+    let mut hints = format!("Arrows: choose   {enter}: {does}{edit}");
+    if keys & bind::BACK != 0 {
+        hints += &format!("   {}: back", or("Esc", Key::Back));
+    }
+    if keys & bind::COMMANDS != 0 {
+        hints += &format!("   {}: commands", or("c", Key::Shell));
+    }
+    s += &fit(&format!("  {hints}"), cols);
     s += "\x1b[K\n\x1b[K\n";
     if let Some(l) = left {
         s += &format!("  Booting the highlighted entry in {l} s.");
@@ -191,6 +194,8 @@ pub(crate) struct Pic {
 pub(crate) struct Out {
     tty: File,
     pub(crate) pic: Option<Pic>,
+    /// Caps Lock is on, as the keys typed have it.
+    caps: bool,
     /// The pad whose buttons the hints name.
     pad: Option<pad::Profile>,
 }
@@ -238,7 +243,7 @@ impl Out {
         // The last picture's screen, still showing it: the next is drawn over it.
         if let Some(px) = crate::logo::unpark() {
             crate::logo::stop();
-            return Out { tty, pic: Some(Pic::new(px)), pad: None };
+            return Out { tty, pic: Some(Pic::new(px)), pad: None, caps: false };
         }
         let ui = option("ui");
         let order: &[&str] = match ui.as_deref() {
@@ -260,7 +265,7 @@ impl Out {
                     // The log over the boot logo stops once the picture has the screen: no console between.
                     crate::logo::stop();
                     log!("menu through {how}");
-                    return Out { tty, pic: Some(Pic::new(p)), pad: None };
+                    return Out { tty, pic: Some(Pic::new(p)), pad: None, caps: false };
                 }
                 Err(e) => log!("no {how} menu: {e}"),
             }
@@ -278,7 +283,7 @@ impl Out {
     pub(crate) fn text(mut tty: File) -> Out {
         crate::logo::stop();
         let _ = tty.write_all(b"\x1b[2J");
-        Out { tty, pic: None, pad: None }
+        Out { tty, pic: None, pad: None, caps: false }
     }
 
     /// The pad there is now; true when it is another than before, for the hints to be drawn again.
@@ -293,11 +298,21 @@ impl Out {
         true
     }
 
+    /// Whether Caps Lock is on now; true when that changed, for a field to be drawn again.
+    pub(crate) fn caps(&mut self, on: bool) -> bool {
+        let was = std::mem::replace(&mut self.caps, on);
+        if let Some(p) = &mut self.pic {
+            p.cache.caps = on;
+        }
+        was != on
+    }
+
     pub(crate) fn cursor(&self) -> Cursor {
         self.pic.as_ref().map_or(Cursor::new(0, 0), |p| Cursor::new(p.c.w, p.c.h).turned(p.turn))
     }
 
-    /// `left`: the countdown's seconds, and how much of it, of 1; `back`: Esc goes back.
+    /// `left`: the countdown's seconds, and how much of it, of 1; `keys`: [`bind::MENU`]'s state, but for the
+    /// picked entry's part of it.
     pub(crate) fn draw(
         &mut self,
         title: &str,
@@ -306,18 +321,18 @@ impl Out {
         left: Option<(u64, f32)>,
         notes: &[String],
         bar: Option<&BarAt>,
-        back: bool,
+        keys: u8,
         cur: &Cursor,
     ) {
         match &mut self.pic {
             Some(p) => {
                 let (c, f, cache, t) = (&mut p.c, &mut p.f, &mut p.cache, &p.theme);
-                p.layout = look::frame(c, f, cache, t, title, items, sel, left.map(|l| l.1), notes, bar, back);
+                p.layout = look::frame(c, f, cache, t, title, items, sel, left.map(|l| l.1), notes, bar, keys);
                 self.fresh(cur);
             }
             None => {
                 let s =
-                    text(size(&self.tty), self.pad.as_ref(), title, items, sel, left.map(|l| l.0), notes, bar, back);
+                    text(size(&self.tty), self.pad.as_ref(), title, items, sel, left.map(|l| l.0), notes, bar, keys);
                 let _ = self.tty.write_all(s.as_bytes());
             }
         }
@@ -375,6 +390,12 @@ impl Out {
         self.pic.as_ref().and_then(|p| p.layout.hit(cur.x, cur.y))
     }
 
+    /// The hint under the cursor, by its place among the screen's.
+    pub(crate) fn hint(&self, cur: &Cursor) -> Option<usize> {
+        let at = |h: &&(usize, gfx::Rect)| h.1.contains(cur.x, cur.y);
+        self.pic.as_ref().and_then(|p| p.cache.hints.iter().find(at).map(|h| h.0))
+    }
+
     /// The entry above or below in the picture; the one before or after in the list.
     pub(crate) fn step(&self, sel: usize, n: usize, down: bool) -> usize {
         match &self.pic {
@@ -402,9 +423,11 @@ impl Out {
             }
             None => {
                 let (t, at) = typed.unwrap_or_default();
-                let typed = caret(t, at, size(&self.tty).1.saturating_sub(4));
+                let caps = if self.caps { format!("   [{}]", look::CAPS) } else { String::new() };
+                let typed = caret(t, at, size(&self.tty).1.saturating_sub(4 + caps.len()));
                 let (title, label, note) = (safe(title), safe(label), safe(note));
-                let s = format!("\x1b[H\x1b[J\n  {title}\n\n  {label}\n\n  {typed}\n\n  {note}\n").replace('•', "*");
+                let s =
+                    format!("\x1b[H\x1b[J\n  {title}\n\n  {label}\n\n  {typed}{caps}\n\n  {note}\n").replace('•', "*");
                 let _ = self.tty.write_all(s.as_bytes());
             }
         }
@@ -505,12 +528,12 @@ impl Out {
     }
 
     /// Text to read, from row `first`; the first row shown and the rows a page holds.
-    pub(crate) fn page(&mut self, title: &str, head: &str, text: &str, first: usize) -> (usize, usize) {
+    pub(crate) fn page(&mut self, title: &str, head: &str, text: &str, first: usize, cur: &Cursor) -> (usize, usize) {
         match &mut self.pic {
             Some(p) => {
                 let keys = bind::READ.hints(0);
                 let r = look::page(&mut p.c, &mut p.f, &mut p.cache, &p.theme, title, head, text, first, &keys);
-                self.fresh(&Cursor::new(0, 0));
+                self.fresh(cur);
                 r
             }
             None => {
@@ -535,7 +558,7 @@ impl Out {
             return false;
         }
         let Some(p) = self.pic.take() else { return false };
-        crate::logo::park(p.px);
+        crate::logo::park(p.px, p.turn);
         true
     }
 
@@ -653,6 +676,18 @@ mod tests {
         assert!(moving.iter().all(|m| m.len() == moving[0].len()));
     }
 
+    /// The keys it names are the ones the menu takes: `c` only where it is the command line's.
+    #[test]
+    fn the_menus_keys_in_text() {
+        let keys = |state| {
+            let s = text((25, 80), None, "psboot", &[Item::default()], 0, None, &[], None, state);
+            s.lines().find(|l| l.contains("Arrows")).unwrap().trim().trim_end_matches("\x1b[K").to_string()
+        };
+        assert_eq!(keys(bind::COMMANDS), "Arrows: choose   Enter: boot   c: commands");
+        assert_eq!(keys(bind::BACK), "Arrows: choose   Enter: pick   Esc: back");
+        assert_eq!(keys(bind::BACK | bind::COMMANDS), "Arrows: choose   Enter: pick   Esc: back   c: commands");
+    }
+
     /// The row Cancel is on, whatever the bar says and however much of it there is.
     #[test]
     fn cancel_stays_in_its_row() {
@@ -661,7 +696,7 @@ mod tests {
             Item { title: "Log".into(), ..Default::default() },
         ];
         let row = |b: &BarAt| {
-            let s = text((25, 80), None, "Installing Fedora on SSD", &items, 0, None, &[], Some(b), true);
+            let s = text((25, 80), None, "Installing Fedora on SSD", &items, 0, None, &[], Some(b), bind::BACK);
             s.split('\n').position(|l| l.contains("Cancel")).unwrap()
         };
         let long = "a step that says a lot more than the screen has room for, ".repeat(4);

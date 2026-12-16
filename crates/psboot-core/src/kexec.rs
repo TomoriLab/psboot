@@ -10,9 +10,9 @@ use std::sync::OnceLock;
 
 // The libc crate has no SYS_kexec_file_load for musl on arm64.
 #[cfg(target_arch = "aarch64")]
-const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
+pub(crate) const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
 #[cfg(not(target_arch = "aarch64"))]
-const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
+pub(crate) const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
 /// How the next kernel is loaded and started; [`Loader::pick`] chooses.
 pub enum Loader {
@@ -139,6 +139,11 @@ pub fn lock_down() {
         Ok(()) => crate::log!("Secure Boot: the kernel was not locked down; it is now"),
         Err(e) => crate::log!("Secure Boot, but the kernel cannot be locked down ({e}): it checks no kernel it loads"),
     }
+}
+
+/// Whether the running kernel is locked down itself, so that kexec checks a kernel's signature.
+pub fn kernel_locked_down() -> bool {
+    read_lockdown()
 }
 
 fn lockdown_file() -> PathBuf {

@@ -4,7 +4,7 @@ use psboot_efiboot::{self as efi, Chain, VARS, Vars, block, extents};
 
 /// The image's EFI boot loader, mounted on `mnt`, in whatever case its names are.
 fn loader(mnt: &str) -> Option<String> {
-    efi::find_any_case(mnt, efi::REMOVABLE_LOADER).filter(|p| is_file(p))
+    efi::find_any_case(mnt, efi::REMOVABLE_LOADER).and_then(|p| inside(mnt, &p)).filter(|p| is_file(p))
 }
 
 /// Whether the image mounted on `mnt` is Windows' installer, which the windows plugin starts here.
@@ -20,22 +20,29 @@ pub fn can(mnt: &str) -> bool {
     efi::here() && loader(mnt).is_some()
 }
 
-/// Starts `iso` on `d`, mounted on `mnt`: returns why it did not.
-pub fn boot(d: &Disk, iso: &str, mnt: &str) -> String {
+/// Starts `iso` on `d`, mounted on `mnt`, once asked whether to: returns why it did not, None for Esc there.
+pub fn boot(d: &Disk, iso: &str, mnt: &str) -> Option<String> {
     host::busy(&format!("Finding {} on {}", name(iso), d.dev));
     let set = || {
         let (part, _) = efi::partition(&d.dev).ok_or("not on a partition")?;
         let extents = extents(iso)?;
         let file = block(&loader(mnt).ok_or("no EFI boot loader")?)?;
         check(&d.dev, iso, &extents, file.0)?;
-        Chain { part: &part, size: size_of(iso), file, extents: &extents }.set(&Vars(VARS))
+        if !efi::confirm(name(iso)) {
+            return Ok(false);
+        }
+        Chain { part: &part, size: size_of(iso), file, extents: &extents }.set(&Vars(VARS)).map(|()| true)
     };
-    if let Err(e) = set() {
-        host::log(&format!("cannot start {} through the firmware: {e}", name(iso)));
-        return e;
+    match set() {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(e) => {
+            host::log(&format!("cannot start {} through the firmware: {e}", name(iso)));
+            return Some(e);
+        }
     }
     host::log(&format!("booting {} through the firmware, after a restart", name(iso)));
-    host::restart()
+    Some(host::restart())
 }
 
 /// Whether the boot loader starts at `file` in `iso`, and there on `dev` through `extents`.

@@ -227,15 +227,16 @@ fn signed(p7: &[u8], image: &[u8; 32], t: &Trust) -> By {
         return By::Other;
     }
     let Some(&cert) = s.certs.iter().find(|c| is(c, s.issuer, s.serial)) else { return By::Unread };
-    if s.certs.iter().any(|c| t.no.revokes(c)) {
-        return By::Revoked;
-    }
     let alone = sig::keyring(None);
     if !sig::add_key(cert, &alone).is_some_and(|k| sig::pkey_verify(k, &s.hash, s.rsa)) {
         return By::Forged;
     }
-    let chains = |anchors| {
-        let (chain, mut left) = (sig::keyring(Some(anchors)), s.certs.clone());
+    if t.no.revokes(cert) {
+        return By::Revoked;
+    }
+    // Whether `with`, of the certificates that come with the signature, link the signer's to one of `anchors`.
+    let chains = |anchors, with: &[&[u8]]| {
+        let (chain, mut left) = (sig::keyring(Some(anchors)), with.to_vec());
         // The kernel takes a certificate once its issuer's is in.
         loop {
             let n = left.len();
@@ -248,10 +249,14 @@ fn signed(p7: &[u8], image: &[u8; 32], t: &Trust) -> By {
             }
         }
     };
-    if chains(&t.no_ring) {
+    // Anyone can add a certificate to those: a revoked one counts only when no chain does without it.
+    let good: Vec<&[u8]> = s.certs.iter().copied().filter(|c| !t.no.revokes(c)).collect();
+    if chains(&t.no_ring, &s.certs) {
         By::Revoked
-    } else if t.certs.iter().any(|c| c == cert) || chains(&t.ring) {
+    } else if t.certs.iter().any(|c| c == cert) || chains(&t.ring, &good) {
         By::Trusted
+    } else if chains(&t.ring, &s.certs) {
+        By::Revoked
     } else {
         By::Unknown
     }
@@ -441,5 +446,14 @@ mod tests {
         let mut t = trust(&[ROOT], &[]);
         t.no.tbs.push(Sha256::digest(tbs(&chain[1]).unwrap()).to_vec());
         assert_eq!(why(&only(1), &t), "dbx revokes its signer");
+        // A revoked certificate that only comes with the signature, which is its signer's without it.
+        let mut t = trust(&[&chain[0]], &[]);
+        t.no.tbs.push(Sha256::digest(tbs(&chain[1]).unwrap()).to_vec());
+        assert_eq!(why(&only(1), &t), "");
+        // A signature that is no one's, with a revoked certificate, beside a good one.
+        let mut b = SIGNED.to_vec();
+        let rsa = parse(signatures(layout(SIGNED).unwrap().1).next().unwrap()).unwrap().rsa;
+        b[rsa.as_ptr() as usize - SIGNED.as_ptr() as usize + 100] ^= 1;
+        assert_eq!(why(&b, &trust(&[&db[0], ROOT], &[&db[0]])), "");
     }
 }

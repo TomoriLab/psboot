@@ -11,20 +11,26 @@ offered too: the Linux entries of its `grub.cfg`, else the kernels in its `/boot
 
 It aims to be compatible with systemd-boot: it boots what systemd-boot would, reads `loader.conf`, takes its keys,
 keeps the Boot Loader Interface for `bootctl` and `systemctl`, loads its drivers (`EFI/systemd/drivers/`), and
-gives a UKI what systemd-stub would. Where it does otherwise without this file saying so, that is a bug. It does
-say so of these: an EFI program that is not Linux (an entry's `efi`, `auto-efi-shell`, `auto-efi-default`,
-`auto-osx`) starts after a restart, which only real UEFI firmware can do; so does Windows, always, as if
-`reboot-for-bitlocker` were `yes`; `console-mode` is set at every boot, not only when the menu shows; `beep` is
-silent under Secure Boot; `r` and `R` change no resolution, as the menu keeps the mode the kernel got;
-`LoaderTimeExecUSec`, set from Linux when the entry's kernel starts, is there only under uboot-shim, where the times
-count from the shim's start: on real UEFI it would be a write to NVRAM at every boot, and the loader time
-`systemd-analyze` shows there, from an ACPI FPDT, ends when psboot's kernel starts; `LoaderTimeMenuUSec`, read by
-nothing, is not set; `LoaderEntries`, `LoaderEntrySelected` and `LoaderBootCountPath`, which systemd-boot sets
-for one boot, are set from Linux and stay until psboot sets them again or another loader starts psboot-stub, so a
-boot without psboot sees an earlier one's; a UKI's `.dtbauto` is chosen by the DeviceTree psboot's kernel has, a panel
-in its hardware IDs is the one Linux finds connected, not the firmware's EDID, and psboot's own UKI's by the
-DeviceTree alone. An entry's `$name`s, which GRUB fills in and systemd-boot keeps as they are (Fedora's
-`$tuned_initrd`), are filled in from the `grub2/grubenv` of its file system when it has one, as GRUB does.
+gives a UKI what systemd-stub would. Where it does otherwise without this file saying so, that is a bug. This file
+says so of these:
+
+- an EFI program that is not Linux (an entry's `efi`, `auto-efi-shell`, `auto-efi-default`, `auto-osx`) starts
+  after a restart, which only real UEFI firmware can do
+- Windows always starts after a restart, as if `reboot-for-bitlocker` were `yes`
+- `console-mode` is set at every boot, not only when the menu shows
+- `beep` is silent under Secure Boot
+- `r` and `R` change no resolution, as the menu keeps the mode the kernel got
+- `LoaderTimeExecUSec`, set from Linux when the entry's kernel starts, is there only under uboot-shim, where the
+  times count from the shim's start; on real UEFI it would be a write to NVRAM at every boot, and the loader time
+  `systemd-analyze` shows there, from an ACPI FPDT, ends when psboot's kernel starts
+- `LoaderTimeMenuUSec`, read by nothing, is not set
+- `LoaderEntries`, `LoaderEntrySelected` and `LoaderBootCountPath`, which systemd-boot sets for one boot, are set
+  from Linux and stay until psboot sets them again or another loader starts psboot-stub, so a boot without psboot
+  sees an earlier one's
+- a UKI's `.dtbauto` is chosen by the DeviceTree psboot's kernel has, and a panel in its hardware IDs is the one
+  Linux finds connected, not the firmware's EDID; psboot's own UKI's `.dtbauto` is chosen by the DeviceTree alone
+- an entry's `$name`s, which GRUB fills in and systemd-boot keeps as they are (Fedora's `$tuned_initrd`), are
+  filled in from the `grub2/grubenv` of its file system when it has one, as GRUB does
 
 ## Files
 
@@ -44,6 +50,10 @@ request's from this repository: its head commit's, and `pr-<n>`), hold, for x86_
 | `psboot-install-<arch>` | static psboot-install, psboot's own installer, which puts a system in a drive's free space (`PSBOOT_INSTALLER`, the install set's, beside the platform's config, `PSBOOT_INSTALLER_CONF`), for platform repositories (ghcr.io only) |
 | `psboot-rootfs.tar` | the units an OS image unpacks at its `/` ([`crates/psbootctl/rootfs/`](crates/psbootctl/rootfs/); ghcr.io only) |
 
+A release is tagged `v<version>`, and its [release page](https://github.com/psboot-dev/psboot/releases) has the
+nightly release's files. A build between releases has the version `<release>+<time>g<hash>`, such as
+`0.1.1+202612160500gabcdef0`, which `psbootctl update` takes as newer than that release and older than the next.
+
 ## Install
 
 To try it, unpack `psboot-x86_64.zip` onto a FAT USB drive, or copy `psboot-x86_64.efi` there as
@@ -61,13 +71,14 @@ order; without EFI variables or under U-Boot as `EFI/BOOT/BOOTX64.EFI`. `psbootc
 `psbootctl --graceful update <psboot.efi>` works as `bootctl --graceful update` does in systemd-boot-update.service:
 an OS image that ships psboot.efi runs it every boot, and it replaces the copies on the ESP only with a newer one (by
 the UKI's `.psbver` section, else psboot-stub's version), never an older one after a rollback; `psboot/uboot-shim`
-comes along from beside it.
+comes along from beside it, and so does each plugin (`*.psb`) that is on the ESP already, from the file of the same
+name beside it.
 
 `bootctl status` shows it under "Boot Loaders Listed in EFI Variables"; under "Available Boot Loaders on ESP", with
 its version, only from `EFI/BOOT`.
 
 In the menu `e` edits an entry for one boot and `c` opens a command line (`help`); under Secure Boot there is no
-editor or shell. systemd-boot's keys work too (`h` lists them): `d`/`D` keep the entry as the default and `t`/`T` the
+editor, command line or shell. systemd-boot's keys work too (`h` lists them): `d`/`D` keep the entry as the default and `t`/`T` the
 countdown in EFI variables.
 
 ## Options
@@ -76,9 +87,12 @@ Options are read from its kernel command line, then `config` in its directory (t
 and `save` write it, and `psbootctl config`), then the EFI variable `PsbootOptionsOneShot`, removed once read (without EFI variables
 there is none); later ones win. Other words are kernel arguments for every entry it boots, by design: its own
 command line's too (a loader's `cmdline.txt`, say), and under Secure Boot only those; a signed UKI with a command
-line of its own takes none then, as with systemd-stub. Its directory is one, as GRUB's prefix: `psboot/` at the
+line of its own takes none then, as with systemd-stub. Under Secure Boot psboot-stub adds `lockdown=integrity` to
+psboot's own kernel command line when nothing there locks the kernel down, and on an arm64 machine whose CPUs wait on
+a spin table it adds `nr_cpus=1`; those words are not passed on, but the same words of your own are. Its directory is one, as GRUB's prefix: `psboot/` at the
 top of the partition `psboot.efi` was started from, wherever on it the `.efi` is (`psboot.dir=` names another);
-psboot reads its config, plugins, themes and `connection.json` only there. Options for the next boot only, from Linux:
+psboot reads its config, plugins, themes, `connection.json` and `authorized_keys` only there. Options for the next
+boot only, from Linux:
 
 ```sh
 sudo psbootctl once psboot.entry=fedora.conf quiet
@@ -91,7 +105,8 @@ none does, or the last two say 0 (`menu-hidden`), there is no menu, as in system
   firmware, which has the keyboard sooner than Linux on some machines
 - no root is found, or an entry did not start
 
-loader.conf as systemd-boot reads it:
+loader.conf as systemd-boot reads it, with the keys in `loader/keys/` beside it, from the ESP psboot was started from;
+where that has neither, from the root the menu starts on:
 
 - `preferred`, `default`, `editor`, `auto-entries`, `auto-firmware`, `auto-reboot`, `auto-poweroff`
 - `beep`: a PC's speaker; not under Secure Boot
@@ -104,7 +119,8 @@ loader.conf as systemd-boot reads it:
 
 Windows, macOS, the firmware's setup, Restart and Shut down have systemd-boot's ids (`auto-windows`, `auto-osx`,
 `auto-reboot-to-firmware-setup`, `auto-reboot`, `auto-poweroff`) for `bootctl` and
-`systemctl reboot --boot-loader-entry=`; the last three only for one boot.
+`systemctl reboot --boot-loader-entry=`; the last three only for one boot. Picked in the menu, Windows and macOS
+ask first, as they restart into their own boot loader; picked by those ids or the countdown, they do not.
 
 | Option | |
 |---|---|
@@ -120,11 +136,14 @@ Windows, macOS, the firmware's setup, Restart and Shut down have systemd-boot's 
 | `psboot.keymap=` | keyboard layout: `us` (default); `de`, `fr`, `gb`, `es`, `it`, `dvorak` from the `keymap` plugin |
 | `psboot.url=` | a list of BLS entry files for network boot (without it, PXE) |
 | `psboot.handoff=vsock:<port>` | a host boots the entry (psboot in a browser) |
+| `psboot.remote=1` | an SSH server on the network into the command line's shell (the `remote` plugin): `ssh root@<address>` with a key in `authorized_keys` in its directory, no password; its host key is made in memory at each start, its fingerprint behind the corner's Remote shell icon; not under Secure Boot or with `editor no` |
 | `psboot.uefi=0` | boot without U-Boot's UEFI |
 | `psboot.uefi.entry=` | the entry for this boot, as `psboot.entry=`, on `uboot-shim`'s command line: it sets LoaderEntryOneShot |
 | `psboot.quiet=0` | its messages on the console and drivers' as the kernel's `loglevel` has them, and over the boot logo (`psboot.logo_log`) all of both. By default they are only in the kernel's log, so the boot logo stays alone until the menu and after it to the kexec; on the console again for a shell or a failure; kernel command line only |
 | `psboot.logo_log=0` | no log over the boot logo, and the console as the kernel left it: by default, from psboot's start, the firmware's logo (psboot's, where uboot-shim drew it, when the BGRT is uboot-shim's word psboot for the next OS) stays as the background, scaled to the screen (without one the platform's, psboot-build's `logo` set, else black), the log (`psboot.quiet`; `psboot.logo_log=errors`: the kernel's errors even when quiet) drawn over it from the top left, until the menu, a shell or a failure has the screen; once the menu or a dialog is done, the log has the screen again, so a picture stays to the kexec, the icon of an entry picked in the menu in the logo's place on black when it has one; kernel command line only |
+| `psboot.screen_top_offset=` | rows of the panel above the screen psboot is given, in decimal or `0x` hexadecimal, where the firmware left them out of it but drew its logo in the middle of the whole panel: the platform's logo and an entry's icon go where the firmware's logo was. Without it, 0. psboot-asahi's U-Boot passes it for a Mac's notch; kernel command line only |
 | `psboot.count=always` | count boots (`+3`, systemd-boot's boot counting) without EFI variables too |
+| `psboot.kexec_device_timeout=` | seconds the kexec waits at most for devices that are still coming (3), as a device half set up then (a USB-C port and the adapter behind it, a Mac's built-in keyboard) may not come up in the next kernel; 0 for no wait |
 
 With `psboot.count=always`, an entry whose boot psboot counts gets `psboot.counted=<file system UUID>:<path>`: the
 entry file as renamed, its path from the top of the file system (a btrfs one's top level), for the system to rename
@@ -150,14 +169,18 @@ in its partition's `loader/`; the SMBIOS command line; and its PCR signature and
 
 `*.psb` files in its directory or one below it (`psboot/plugins/`) bring drivers, firmware, themes, programs or
 code (`crates/psboot-plugin`); under Secure Boot firmware, keymaps, programs and code only when signed
-(`psboot-build sign`).
+(`psboot-build sign`). With a TPM each one is measured into PCR 12 before it is unpacked.
 
 - `bt`: Bluetooth game pads
 - `pad`: game pads' drivers and button profiles (`pads/<name>` in its directory adds one); a pad no profile fits goes
   by place with an Xbox pad's names, and a pad's left stick works as its d-pad
 - `keymap`: keyboard layouts for `psboot.keymap=`
-- `net`: network boot from `psboot.url=`, the DHCP boot file, or PXE
+- `net`: network boot from `psboot.url=`, the DHCP boot file, or PXE; the network comes up only when asked for:
+  `psboot.url=`, `psboot.root=net`, psboot itself started from the network, a PXE entry (`pxe-…`) to boot, Wi-Fi
+  networks handed to psboot, the Network menu or the wired icon opened (before that the icon shows only the cable),
+  or a download (an entry's `uki-url`, "Install Linux…", a container image)
 - `wifi`: the same over Wi-Fi
+- `remote`: dropbear for `psboot.remote=1`; files come and go through it as `ssh root@<address> cat <file> > <file>`
 - `https`: `https://` URLs, checked against Mozilla's roots and `/etc/psboot/certs/*.pem`
 - `files`: a file browser that boots a kernel, UKI, BLS entry file or ISO image
 - `bootc`: a bootc container image from its registry, run in memory, its files labelled from its own SELinux policy
@@ -202,7 +225,8 @@ through UEFI: on a BIOS PC (`psboot-build bios <disk> <uboot-shim>`), a board wh
 Raspberry Pi, untested: `kernel=psboot/uboot-shim`, `initramfs psboot.efi followkernel`), or with a machine's own
 crate (`SHIM=`), which may draw psboot's logo (`crates/psboot-logo`) and, where the firmware has no BGRT, add one
 with the word psboot (`uboot_shim::bgrt`, its OEM ID psboot), which the next OS's Plymouth shows.
-The release's archives have it as `psboot/uboot-shim`.
+The release's archives have it as `psboot/uboot-shim`; a root's own `psboot/uboot-shim` is used only where there is no
+UEFI firmware: under a PC's UEFI the entry boots as it is.
 Apple Silicon Macs start psboot through m1n1 and Asahi's U-Boot: [psboot-asahi](https://github.com/psboot-dev/psboot-asahi)
 builds both and an installer.
 
@@ -238,6 +262,9 @@ list) may name `update=`, an https:// directory with psboot's ESP files and thei
 there downloads and checks the files that differ and, after a screen that lists them, puts them on the partition psboot
 was started from, nothing else on it changed. That is all psboot's menu has written besides `psboot/config`.
 
+The image catalog psboot-install reads and the method contract it speaks with an image list's runtime are in
+[docs/contracts.md](docs/contracts.md).
+
 ## Test
 
 `tests/qemu.sh` boots psboot in QEMU and `web/test.mjs` in unkernel; CI runs the first on every pull request and the
@@ -248,7 +275,8 @@ second on those that change `web/`, `crates/`, `Cargo.toml`, `Cargo.lock` or CI 
 [Apache-2.0](LICENSE). The menu's font is [Inter](https://rsms.me/inter/) (`crates/psboot-ui/fonts`, OFL-1.1), the log's
 over the boot logo [Terminus Font](https://terminus-font.sourceforge.net/) (`crates/psboot-ui/fonts/terminus`,
 OFL-1.1). The release's files and the images on ghcr.io also carry Linux (GPL-2.0-only: kernel.org's release in
-`kernel/version`, unmodified, with `kernel/<arch>.config`) and BusyBox (GPL-2.0, Ubuntu's source package).
+`kernel/version`, unmodified, with `kernel/<arch>.config`) and BusyBox (GPL-2.0, Ubuntu's source package); the
+remote plugin Dropbear (MIT, parts BSD-2-Clause and public domain: its `LICENSE` at `build/dropbear.sh`'s commit).
 unkernel's SDK is MIT and its kernel GPL-2.0. The logo's Tux is Larry Ewing's, drawn in vector by Garrett LeSage
 ([garrett/Tux](https://github.com/garrett/Tux), CC0) and flattened. The word psboot of uboot-shim's BGRT
 (`crates/psboot-logo/bgrt.svg`) is in Terminus Font Bold (OFL-1.1), psboot-ui's 10x18, its pixels as squares, "ps"

@@ -1,6 +1,6 @@
 //! Plugins: `.psb` cpio archives (zstd or not) in psboot's own directory, unpacked into its root. Under Secure
 //! Boot an unsigned one may only bring modules, features and themes.
-use psboot_core::{SHARE, cpio, kexec, log};
+use psboot_core::{SHARE, cpio, kexec, log, tpm};
 use psboot_sig as sig;
 use std::borrow::Cow;
 use std::fs;
@@ -15,14 +15,15 @@ const MODULES: [&str; 2] = ["lib/modules", "usr/lib/modules"];
 const PAD_MAX: u64 = 16 << 10;
 const THEME_NAME_MAX: u64 = 64 << 10;
 const CONNECTIONS_MAX: u64 = 1 << 20;
+const KEYS_MAX: u64 = 64 << 10;
 const THEME_FILE_MAX: u64 = 16 << 20;
 
 /// The archives unpacked so far, by file name.
 static DONE: Mutex<Vec<String>> = Mutex::new(vec![]);
 
 /// Unpacks the plugins in `dirs`, psboot's own, into `/`, but those with modules for another kernel; returns
-/// the ones that were new. Themes, icon packs, pad profiles, the theme's name and connection.json there are
-/// copied to where psboot looks for them, the first directory's winning.
+/// the ones that were new. Themes, icon packs, pad profiles, the theme's name, connection.json and
+/// authorized_keys there are copied to where psboot looks for them, the first directory's winning.
 pub fn load(dirs: &[PathBuf]) -> Vec<String> {
     load_into(dirs, Path::new("/"), &kernel())
 }
@@ -74,8 +75,9 @@ fn load_into(dirs: &[PathBuf], root: &Path, kver: &str) -> Vec<String> {
                 let _ = fs::write(to, b);
             }
         }
-        // The theme's name, and Bluetooth pairings.
-        for (f, cap) in [("theme", THEME_NAME_MAX), ("connection.json", CONNECTIONS_MAX)] {
+        // The theme's name, Bluetooth pairings and Wi-Fi networks, and the keys psboot.remote= lets in.
+        for (f, cap) in [("theme", THEME_NAME_MAX), ("connection.json", CONNECTIONS_MAX), ("authorized_keys", KEYS_MAX)]
+        {
             let to = root.join("etc/psboot").join(f);
             if !to.exists()
                 && let Ok(b) = psboot_core::read_file(dir.join(f), cap)
@@ -104,8 +106,8 @@ fn load_into(dirs: &[PathBuf], root: &Path, kver: &str) -> Vec<String> {
 }
 
 fn unpack(f: &Path, root: &Path, kver: &str) -> io::Result<()> {
-    let b = psboot_core::read_file(f, psboot_core::room())?;
-    let (b, s) = sig::split(&b);
+    let file = psboot_core::read_file(f, psboot_core::room())?;
+    let (b, s) = sig::split(&file);
     let locked = kexec::locked_down();
     if let (true, Some(s)) = (locked, s) {
         sig::verify(b, s).map_err(|e| io::Error::other(format!("its signature: {e}")))?;
@@ -119,6 +121,7 @@ fn unpack(f: &Path, root: &Path, kver: &str) -> io::Result<()> {
     if let Some(k) = other_kernel(&entries, kver) {
         return Err(io::Error::other(format!("its modules are for {k}, this kernel is {kver}")));
     }
+    measure(&file)?;
     // Under Secure Boot, only what a Secure Boot key signed or the kernel checks.
     if locked && s.is_none() {
         if !entries.iter().all(data) {
@@ -128,6 +131,14 @@ fn unpack(f: &Path, root: &Path, kver: &str) -> io::Result<()> {
         return cpio::unpack_without_links(&entries, root).map(|_| ());
     }
     cpio::unpack(&entries, root).map(|_| ())
+}
+
+/// The whole file into PCR 12 when there is a TPM, before anything of it is used; one that cannot be is left out.
+fn measure(file: &[u8]) -> io::Result<()> {
+    if !tpm::there() {
+        return Ok(());
+    }
+    tpm::extend(tpm::KERNEL_CONFIG, file).map_err(|e| io::Error::other(format!("cannot measure it into the TPM: {e}")))
 }
 
 /// The kernel that the first of `entries` with modules for another kernel than `kver` has them for.
@@ -222,6 +233,7 @@ mod tests {
         }
         fs::write(second.join("theme"), "light\n").unwrap();
         fs::write(second.join("connection.json"), "{}").unwrap();
+        fs::write(second.join("authorized_keys"), "ssh-ed25519 AAAA me\n").unwrap();
         assert_eq!(load_into(&dirs, &root, "6.1.0"), ["10-net.psb", "40-below.psb", "60-second.psb"]);
         assert_eq!(fs::read(root.join("lib/modules/6.1.0/kernel/r8169.ko")).unwrap(), ko);
         assert!(!root.join("lib/modules/5.0.0").exists());
@@ -233,6 +245,7 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join(SHARE).join("pads/mine")).unwrap(), "id *\nsouth A\n");
         assert!(!root.join(SHARE).join("pads/zero").exists());
         assert_eq!(fs::read_to_string(root.join("etc/psboot/connection.json")).unwrap(), "{}");
+        assert_eq!(fs::read_to_string(root.join("etc/psboot/authorized_keys")).unwrap(), "ssh-ed25519 AAAA me\n");
         assert!(load_into(&dirs, &root, "6.1.0").is_empty());
         assert!(!root.join(SHARE).join("themes/all").exists());
         fs::remove_dir_all(dir).unwrap();

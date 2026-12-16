@@ -69,6 +69,7 @@ impl Root {
 pub fn find_runtime(r: &Root) -> Res {
     let runtime = r.runtime.as_deref().ok_or("no runtime named (runtime= in the settings)")?;
     if r.stored.runtime_layout.is_none() {
+        crate::runtime::by_digest(runtime)?;
         find_layer(runtime)?;
     }
     log(&format!("{runtime}: there"));

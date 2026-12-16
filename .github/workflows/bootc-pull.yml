@@ -32,7 +32,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
             cargo build --locked --release -p psboot --features handoff --target aarch64-unknown-linux-musl
           cd web && npm ci --no-audit --no-fund
-      - name: Pulled onto a disk, then psboot boots it to a login prompt
+      - name: Pulled onto a disk, then psboot boots it to root's shell
         env:
           IMAGE: ${{ matrix.image }}
-        run: node web/login.mjs target/aarch64-unknown-linux-musl/release/psboot "$IMAGE" 50
+        run: node web/login.mjs target/aarch64-unknown-linux-musl/release/psboot "$IMAGE" 50 shell

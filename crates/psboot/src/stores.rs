@@ -8,7 +8,6 @@ use psboot_images::live::{self, Description};
 use psboot_images::store::{self as layout, CATALOG, DIR, INDEX_JSON, OCI_LAYOUT};
 use std::ffi::CString;
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 /// The most a layout's index.json or catalog.json may have.
@@ -71,10 +70,9 @@ pub(crate) fn stores_on(d: &Drive) -> Vec<Layout> {
     out
 }
 
+/// A store's small file: a regular file of `max` bytes at most, and no link, which may lead to what never ends.
 fn read(p: &Path, max: u64) -> Option<Vec<u8>> {
-    let mut b = vec![];
-    fs::File::open(p).ok()?.take(max).read_to_end(&mut b).ok()?;
-    Some(b)
+    psboot_core::read_file(p, max).ok()
 }
 
 /// The layouts under `images`, by their directories' names.
@@ -101,4 +99,30 @@ pub(crate) fn read_store(images: &Path, drive: &str, dev: &str) -> Vec<Layout> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn no_file_through_a_link_and_none_that_waits() {
+        let d = std::env::temp_dir().join(format!("psboot-stores-{}", std::process::id()));
+        for name in ["whole", "linked", "pipe"] {
+            fs::create_dir_all(d.join(name)).unwrap();
+            fs::write(d.join(name).join(OCI_LAYOUT), r#"{"imageLayoutVersion": "1.0.0"}"#).unwrap();
+        }
+        fs::write(d.join("whole").join(INDEX_JSON), "{}").unwrap();
+        // /dev/zero never ends, and a pipe nobody writes to waits for ever.
+        symlink("/dev/zero", d.join("whole").join(CATALOG)).unwrap();
+        symlink("/dev/zero", d.join("linked").join(INDEX_JSON)).unwrap();
+        let pipe = CString::new(d.join("pipe").join(INDEX_JSON).as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let found = read_store(&d, "sda", "/dev/sda1");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].index.as_str(), &found[0].catalog), ("whole", "{}", &None));
+        fs::remove_dir_all(d).unwrap();
+    }
 }
