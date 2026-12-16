@@ -26,7 +26,7 @@ const ESP_SLACK: u64 = 8 << 20;
 
 /// What boots the entry with UEFI, files in `tmp`. Under U-Boot's UEFI (U-Boot
 /// started psboot): the entry's kernel, with the root's saved variables put
-/// back. Else with a shim (the root's own, else BUILTIN without UEFI): the
+/// back. Else, without UEFI, a shim (the root's own, else BUILTIN): the
 /// shim, with the entry on an ESP image. None: no UEFI to give.
 /// `dev` is the device mounted on `root`.
 pub fn wrap(
@@ -60,20 +60,34 @@ enum Via {
 
 /// [`Via`] for the root's `dir`: under U-Boot, its variables put back first. None: no UEFI to give.
 fn via(dir: &Path, dev: &Path) -> Option<Via> {
-    let fw = firmware();
     let own = dir.join("uboot-shim");
-    // Under U-Boot already, a uboot-shim beside the entries is the one that started psboot (the release's
-    // psboot/uboot-shim at an ESP's top): another round through it gives nothing.
-    if fw == Firmware::UBoot {
-        restore(&dir.join("ubootefi.var"), &taken());
-        set_loader_part(dev);
-        Some(Via::UBoot)
-    } else if own.is_file() {
-        Some(Via::Shim(own))
-    } else if fw == Firmware::None && Path::new(BUILTIN).is_file() {
-        Some(Via::Shim(BUILTIN.into()))
-    } else {
-        None
+    match pick(&firmware(), own.is_file(), Path::new(BUILTIN).is_file())? {
+        Pick::UBoot => {
+            restore(&dir.join("ubootefi.var"), &taken());
+            set_loader_part(dev);
+            Some(Via::UBoot)
+        }
+        Pick::Own => Some(Via::Shim(own)),
+        Pick::Builtin => Some(Via::Shim(BUILTIN.into())),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Pick {
+    UBoot,
+    Own,
+    Builtin,
+}
+
+/// Which UEFI the entry gets: under U-Boot already its own, and a uboot-shim beside the entries is the one that
+/// started psboot (the release's psboot/uboot-shim at an ESP's top); without UEFI a shim, the root's before
+/// psboot's; under the firmware's UEFI none, as the firmware boots the entry itself.
+fn pick(fw: &Firmware, own: bool, builtin: bool) -> Option<Pick> {
+    match fw {
+        Firmware::UBoot => Some(Pick::UBoot),
+        Firmware::Real => None,
+        Firmware::None if own => Some(Pick::Own),
+        Firmware::None => builtin.then_some(Pick::Builtin),
     }
 }
 
@@ -607,6 +621,15 @@ mod tests {
         assert_eq!(got, b"initrd+more");
         assert_eq!(fat.root_dir().open_file("vmlinuz").unwrap().seek(SeekFrom::End(0)).unwrap(), 3 << 20);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_shim_only_without_uefi() {
+        assert_eq!(pick(&Firmware::Real, true, true), None);
+        assert_eq!(pick(&Firmware::UBoot, true, true), Some(Pick::UBoot));
+        assert_eq!(pick(&Firmware::None, true, true), Some(Pick::Own));
+        assert_eq!(pick(&Firmware::None, false, true), Some(Pick::Builtin));
+        assert_eq!(pick(&Firmware::None, false, false), None);
     }
 
     #[test]

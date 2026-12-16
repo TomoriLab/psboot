@@ -204,7 +204,8 @@ through UEFI: on a BIOS PC (`psboot-build bios <disk> <uboot-shim>`), a board wh
 Raspberry Pi, untested: `kernel=psboot/uboot-shim`, `initramfs psboot.efi followkernel`), or with a machine's own
 crate (`SHIM=`), which may draw psboot's logo (`crates/psboot-logo`) and, where the firmware has no BGRT, add one
 with the word psboot (`uboot_shim::bgrt`, its OEM ID psboot), which the next OS's Plymouth shows.
-The release's archives have it as `psboot/uboot-shim`.
+The release's archives have it as `psboot/uboot-shim`; a root's own `psboot/uboot-shim` is used only where there is no
+UEFI firmware: under a PC's UEFI the entry boots as it is.
 Apple Silicon Macs start psboot through m1n1 and Asahi's U-Boot: [psboot-asahi](https://github.com/psboot-dev/psboot-asahi)
 builds both and an installer.
 
