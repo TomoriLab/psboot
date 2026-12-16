@@ -26,6 +26,8 @@ struct Object {
 }
 
 static PLUGINS: Mutex<Vec<Object>> = Mutex::new(vec![]);
+/// The one whose start runs: it is among [`PLUGINS`] only once it has said its version.
+static STARTING: Mutex<Option<String>> = Mutex::new(None);
 /// The disks are scanned: every .psb's plugins are loaded.
 static SCANNED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 /// How long a fetch waits for that.
@@ -259,7 +261,9 @@ fn load() {
             }
         };
         let k = PLUGINS.lock().unwrap().len();
+        *STARTING.lock().unwrap() = Some(name.clone());
         let v = inside(k, false, || unsafe { start(&HOST) });
+        *STARTING.lock().unwrap() = None;
         if v != VERSION {
             log!("plugin {name}.so: made for psboot's plugin version {v}, not {VERSION}");
             continue;
@@ -268,6 +272,12 @@ fn load() {
         log!("plugin {name}.so");
         call(k, false, Hook::Early);
     }
+}
+
+/// The name of plugin `k`, for a message.
+fn name_of(k: usize) -> String {
+    let loaded = PLUGINS.lock().unwrap().get(k).map(|p| p.name.clone());
+    loaded.or_else(|| STARTING.lock().unwrap().clone()).unwrap_or_else(|| "unknown".into())
 }
 
 /// Calls the hook of plugin `k`; `picked`: it may show things.
@@ -389,7 +399,7 @@ fn answer(m: FromPlugin) -> ToPlugin {
             ToPlugin::Ok
         }
         // On the console, as psboot's own panic is.
-        FromPlugin::Panic(t) => crate::fail(format!("a plugin panicked: {t}")),
+        FromPlugin::Panic(t) => crate::fail(format!("the {} plugin panicked: {t}", name_of(k))),
         FromPlugin::Choose { head, items, default } => choose(&head, &items, default),
         FromPlugin::Ask { label, note, text, secret } => ask(&label, &note, &text, secret),
         FromPlugin::Busy { text, note } => busy(&text, &note),
@@ -713,5 +723,23 @@ mod tests {
         assert_eq!(get(), ToPlugin::Status(asks));
         assert_eq!(get(), ToPlugin::Status(abi::Status { code: 404, authenticate: None }));
         assert!(matches!(download("http://u@h/", to.to_str().unwrap(), 100, &[]), ToPlugin::Error(_)));
+    }
+
+    #[test]
+    fn a_plugin_by_its_name() {
+        unsafe extern "C" fn hook(_: *const u8, _: usize, _: *mut usize) -> *mut u8 {
+            std::ptr::null_mut()
+        }
+        let k = {
+            let mut loaded = PLUGINS.lock().unwrap();
+            loaded.push(Object { name: "named".into(), hook });
+            loaded.len() - 1
+        };
+        assert_eq!((name_of(k), name_of(usize::MAX)), ("named".to_string(), "unknown".to_string()));
+        // One that panics in its start is not loaded yet.
+        *STARTING.lock().unwrap() = Some("starting".into());
+        assert_eq!(name_of(usize::MAX), "starting");
+        *STARTING.lock().unwrap() = None;
+        PLUGINS.lock().unwrap().retain(|p| p.name != "named");
     }
 }

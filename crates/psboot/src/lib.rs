@@ -1217,8 +1217,17 @@ pub(crate) fn exec_boot(b: &Boot, kernel: &Path, initrd: &Path, cmdline: &str) -
             bli::exec_time();
         }
     };
-    let last = || each(|p| p.kexec());
+    let let_go = std::cell::Cell::new(false);
+    let last = || {
+        let_go.set(true);
+        each(|p| p.kexec())
+    };
     let err = kexec::exec(&loaded, &initrd, cmdline, b.stub.tree.as_deref(), &measured, &before, &last).unwrap_err();
+    // What a plugin let go of for the kexec (a Mac's USB-C ports) no menu has again.
+    if let_go.get() {
+        let because = "the plugins let go of the machine for the kexec";
+        restart(format!("kexec failed for {}: {err}", b.file.display()), because);
+    }
     let unsigned = matches!(
         err.raw_os_error(),
         Some(libc::EPERM | libc::EKEYREJECTED | libc::ENOKEY | libc::EBADMSG | libc::ENODATA)
@@ -1310,9 +1319,14 @@ fn failed_boot(why: String) -> ! {
     if !bli::restart_on_error() {
         fail(why);
     }
+    restart(why, "loader.conf: reboot-on-error")
+}
+
+/// Restarts the machine after 5 s, with `why` and `because` on the console until then.
+fn restart(why: String, because: &str) -> ! {
     ui::quiet(false);
     log!("{why}");
-    log!("restarting in 5s (loader.conf: reboot-on-error)");
+    log!("restarting in 5s ({because})");
     sleep(Duration::from_secs(5));
     fail(power(Power::Restart))
 }
