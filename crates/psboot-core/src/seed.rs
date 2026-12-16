@@ -4,6 +4,7 @@ use crate::efivar;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// The size of the seed written, and the least one used: systemd-boot's.
@@ -48,7 +49,10 @@ pub fn refresh(top: &Path) -> io::Result<Option<bool>> {
     // Replaced before the kernel that uses it starts: a boot that fails does not see it again.
     let mut new = [0u8; SIZE];
     getrandom(&mut new)?;
-    let mut f = File::options().write(true).create(true).truncate(true).open(&file)?;
+    // Only root reads a new one, as bootctl makes it; a link put there since it was looked at is not followed.
+    let mut f = File::options();
+    f.write(true).create(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let mut f = f.open(&file)?;
     f.write_all(&new)?;
     f.sync_all()?;
     Ok(Some(old.is_some()))
@@ -100,6 +104,7 @@ pub(crate) fn getrandom(b: &mut [u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn replaced_and_left_alone() {
@@ -108,6 +113,7 @@ mod tests {
         assert_eq!(refresh(&d).unwrap(), None, "no partition there");
         fs::create_dir_all(d.join("loader")).unwrap();
         assert_eq!(refresh(&d).unwrap(), Some(false), "made, nothing used");
+        assert_eq!(fs::metadata(&seed).unwrap().permissions().mode() & 0o777, 0o600);
         let first = fs::read(&seed).unwrap();
         assert_eq!(first.len(), SIZE);
         assert_eq!(refresh(&d).unwrap(), Some(true));
