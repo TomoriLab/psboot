@@ -259,7 +259,7 @@ fn every_hook() {
     bls::add_layout(HOOKS.layout().unwrap());
     assert_eq!(bls::tree_of(&["quiet".into(), "hooks.tree=a/b".into()]).as_deref(), Some("a/b"));
     assert!(crate::never_menu(&Opts::default()) && crate::no_menu(&Opts::default()));
-    assert!(crate::has_modules("hooks") && !crate::has_modules("bt"));
+    assert!(crate::host::has_modules("hooks") && !crate::host::has_modules("bt"));
     assert_eq!(crate::load_modules("menu"), ["menu-driver"]);
     assert!(crate::uefi_stand_in());
     // Nothing there: the devices are made, the plugin unlocks one and says more came, and psboot looks again.
@@ -309,7 +309,7 @@ fn every_hook() {
     hooks.extend(PINNED);
     hooks.sort();
     hooks.dedup();
-    let mut all = declared(include_str!("../lib.rs"), "pub trait Plugin: Sync {");
+    let mut all = declared(include_str!("../host.rs"), "pub trait Plugin: Sync {");
     all.sort();
     assert_eq!(hooks, all, "each hook of the trait is implemented above, and called or listed in PINNED");
 }
