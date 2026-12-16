@@ -1,5 +1,6 @@
-//! `config` in psboot's directory ([`crate::home`]): kernel command line words that come after the kernel's own,
-//! so they win. The menu's `set` and `unset` change them for this boot, `save` writes them.
+//! `config` in psboot's directory ([`crate::home`]): kernel command line words. [`crate::cmdline`] puts them after
+//! the kernel's own words, so they win. When psboot is locked down, the kernel's words come last and win instead.
+//! The menu's `set` and `unset` change them for this boot, `save` writes them.
 use crate::disk::{mount_at, umount};
 use crate::text;
 use std::ffi::CStr;
