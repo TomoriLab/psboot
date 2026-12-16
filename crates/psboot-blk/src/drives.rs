@@ -106,12 +106,16 @@ fn drive(dir: &Path, node: &Path, name: String) -> Option<Drive> {
     let found = gpt::usable(&f, sector).or_else(|| gpt::usable_at(&f, gpt::elsewhere_of(node)?, sector));
     if let Some(((first, last), entries)) = found {
         d.table = Table::Gpt;
-        d.usable = (first * sector, (last + 1) * sector);
+        // A table whose numbers are past any disk is not one to install beside: the drive is left out.
+        d.usable = (first.checked_mul(sector)?, last.checked_add(1)?.checked_mul(sector)?);
         d.slots = gpt::slots(&f, sector).unwrap_or(128);
         d.parts = entries
             .into_iter()
-            .map(|e| part(&f, e.n, e.first_lba * sector, (e.last_lba + 1 - e.first_lba) * sector, e.name, e.kind))
-            .collect();
+            .map(|e| {
+                let size = e.last_lba.checked_add(1)?.checked_sub(e.first_lba)?.checked_mul(sector)?;
+                Some(part(&f, e.n, e.first_lba.checked_mul(sector)?, size, e.name, e.kind))
+            })
+            .collect::<Option<_>>()?;
     } else if let Some(p) = mbr(&f, sector).filter(|_| !matches!(d.fs.as_str(), "vfat" | "ntfs" | "exfat")) {
         d.table = Table::Mbr;
         d.parts = p;
@@ -152,7 +156,7 @@ fn mbr(f: &File, sector: u64) -> Option<Vec<Partition>> {
             continue;
         }
         let (extended, kind) = (EXTENDED.contains(&kind), format!("{kind:02x}"));
-        let (n, start, size) = (i as u32 + 1, first * sector, n * sector);
+        let (n, start, size) = (i as u32 + 1, first.checked_mul(sector)?, n.checked_mul(sector)?);
         if extended {
             v.push(Partition { n, start, size, kind, ..Default::default() });
             ext = ext.or(Some(first));
@@ -167,7 +171,8 @@ fn mbr(f: &File, sector: u64) -> Option<Vec<Partition>> {
         let Some(s) = read(ebr).as_deref().and_then(slots) else { break };
         let (_, kind, first, len) = s[0];
         if kind != 0 {
-            v.push(part(f, n, (ebr + first) * sector, len * sector, String::new(), format!("{kind:02x}")));
+            let (start, size) = ((ebr + first).checked_mul(sector)?, len.checked_mul(sector)?);
+            v.push(part(f, n, start, size, String::new(), format!("{kind:02x}")));
             n += 1;
         }
         at = EXTENDED.contains(&s[1].1).then(|| ext.unwrap_or(0) + s[1].2);
@@ -372,6 +377,28 @@ mod tests {
         assert_eq!(p.len(), 2);
         assert_eq!((p[1].n, p[1].start), (5, 5 * 512));
         fs::remove_file(img).unwrap();
+    }
+
+    /// A GPT right by its CRCs whose last usable LBA is past any disk: the drive is left out.
+    #[test]
+    fn gpt_past_any_disk() {
+        let t = std::env::temp_dir().join(format!("psboot-drives-past-{}", std::process::id()));
+        fs::create_dir_all(&t).unwrap();
+        fs::write(t.join("size"), "16384\n").unwrap();
+        let img = t.join("disk");
+        File::create(&img).unwrap().set_len(8 << 20).unwrap();
+        sfdisk(&img, &[], "label: gpt\nsize=1MiB, type=linux\n");
+        assert_eq!(drive(&t, &img, "sda".into()).unwrap().parts.len(), 1);
+        let f = File::options().read(true).write(true).open(&img).unwrap();
+        let mut h = [0u8; 92];
+        f.read_exact_at(&mut h, 512).unwrap();
+        h[48..56].fill(0xff);
+        h[16..20].fill(0);
+        let crc = gpt::crc32(&h);
+        gpt::put(&mut h, 16, crc as u64, 4);
+        f.write_all_at(&h, 512).unwrap();
+        assert!(drive(&t, &img, "sda".into()).is_none());
+        fs::remove_dir_all(t).unwrap();
     }
 
     /// A disk image whose extended partition is at LBA 4, its EBRs `(lba, data type, next type, next)` with
