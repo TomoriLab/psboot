@@ -160,9 +160,10 @@ fn mbr(f: &File, sector: u64) -> Option<Vec<Partition>> {
             v.push(part(f, n, start, size, String::new(), kind));
         }
     }
-    let (mut at, mut n) = (ext, 5);
-    // A loop of EBRs ends.
-    while let Some(ebr) = at.filter(|_| n < 5 + 128) {
+    let (mut at, mut n, mut seen) = (ext, 5, vec![]);
+    // No EBR is read twice and at most 128 are, so a chain that loops ends.
+    while let Some(ebr) = at.filter(|e| seen.len() < 128 && !seen.contains(e)) {
+        seen.push(ebr);
         let Some(s) = read(ebr).as_deref().and_then(slots) else { break };
         let (_, kind, first, len) = s[0];
         if kind != 0 {
@@ -346,7 +347,7 @@ mod tests {
         fs::remove_dir_all(t).unwrap();
     }
 
-    /// Slots that are no MBR's: a FAT's boot code, a sector without 55 aa; a loop of EBRs ends.
+    /// Slots that are no MBR's: a FAT's boot code, a sector without 55 aa; an EBR that names itself is read once.
     #[test]
     fn not_an_mbr() {
         let mut b = vec![0u8; 512];
@@ -368,8 +369,38 @@ mod tests {
         (ebr[466], ebr[470], ebr[474]) = (0x05, 0, 8);
         fs::write(&img, &d).unwrap();
         let p = mbr(&File::open(&img).unwrap(), 512).unwrap();
-        assert_eq!(p.len(), 1 + 128);
-        assert_eq!((p[1].n, p[1].start, p[128].n), (5, 5 * 512, 132));
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[1].n, p[1].start), (5, 5 * 512));
         fs::remove_file(img).unwrap();
+    }
+
+    /// A disk image whose extended partition is at LBA 4, its EBRs `(lba, data type, next type, next)` with
+    /// `next` counted from LBA 4.
+    fn chained(name: &str, ebrs: &[(usize, u8, u8, u8)]) -> Vec<Partition> {
+        let img = std::env::temp_dir().join(format!("psboot-{name}-{}", std::process::id()));
+        let mut d = vec![0u8; 16 << 10];
+        d[510..512].copy_from_slice(&[0x55, 0xaa]);
+        (d[450], d[454], d[458]) = (0x05, 4, 24);
+        for &(lba, kind, link, next) in ebrs {
+            let ebr = &mut d[lba * 512..(lba + 1) * 512];
+            ebr[510..512].copy_from_slice(&[0x55, 0xaa]);
+            (ebr[450], ebr[454], ebr[458]) = (kind, 1, 1);
+            (ebr[466], ebr[470], ebr[474]) = (link, next, 2);
+        }
+        fs::write(&img, &d).unwrap();
+        let p = mbr(&File::open(&img).unwrap(), 512).unwrap();
+        fs::remove_file(img).unwrap();
+        p
+    }
+
+    /// EBRs with no partition of their own that name each other end; a chain that goes back to an EBR before
+    /// the last, as fdisk makes one in a gap, is read whole.
+    #[test]
+    fn ebr_chains() {
+        assert_eq!(chained("ebr-self", &[(4, 0, 0x05, 0)]).len(), 1);
+        assert_eq!(chained("ebr-two", &[(4, 0, 0x05, 2), (6, 0, 0x05, 0)]).len(), 1);
+        let p = chained("ebr-back", &[(4, 0x83, 0x05, 8), (12, 0x83, 0x05, 4), (8, 0x83, 0, 0)]);
+        let got: Vec<_> = p.iter().map(|p| (p.n, p.start / 512)).collect();
+        assert_eq!(got, [(1, 4), (5, 5), (6, 13), (7, 9)]);
     }
 }
