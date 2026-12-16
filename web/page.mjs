@@ -4,14 +4,21 @@ import { pull, relabel } from "./container.mjs";
 import { boot, within } from "./host.mjs";
 
 const $ = (id) => document.getElementById(id);
+const status = (s) => ($("status").textContent = s);
 // build.sh's: the registry proxy and the source's URL.
-const config = await fetch("config.json").then((r) => r.json());
+const config = await fetch("config.json")
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+  .catch((e) => {
+    $("boot").disabled = true;
+    status(`This page cannot start: its config.json did not load (${e.message}). Reload to try again.`);
+    throw e;
+  });
 $("source").href = config.source;
 const screen = $("screen");
 const ctx = screen.getContext("2d");
+// 120 columns, as the guest's console has no way to learn another width: a narrower page scrolls them.
 const term = new globalThis.Terminal({ cols: 120, rows: 30, convertEol: false, fontSize: 13 });
 term.open($("term"));
-const status = (s) => ($("status").textContent = s);
 let vm = null;
 
 term.onData((d) => vm?.write(d));
