@@ -9,7 +9,7 @@ cd "$here/../.."
 mkdir -p "$1"
 out=$(realpath "$1")
 commit=$(git rev-parse HEAD)
-build=$(TZ=UTC git log -1 --abbrev=12 --date=format-local:%Y%m%d%H%M%S --format=%cd-g%h)
+build=$(TZ=UTC git log -1 --abbrev=12 --date=format-local:%Y%m%d%H%M%S --format=%cdg%h)
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 git archive --prefix="psboot-$commit/" -o "$t/psboot-$commit.tar.gz" HEAD

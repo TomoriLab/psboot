@@ -258,7 +258,7 @@ fn update(o: &Opts, given: Option<&str>) -> Result {
         let had = version(&have);
         if have == data {
             println!("{}: the same", p.display());
-        } else if newer(&new, &had) {
+        } else if uki::newer(&new, &had) {
             put(&p, &data)?;
             wrote = true;
             println!("{}: psboot {new} from {} (was {had})", p.display(), src.display());
@@ -324,33 +324,6 @@ fn version(b: &[u8]) -> String {
     let at = b.windows(m.len()).position(|w| w == m).map(|i| i + m.len());
     let rest = at.map(|i| &b[i..b.len().min(i + 64)]).unwrap_or_default();
     String::from_utf8_lossy(rest).split(' ').next().unwrap_or_default().to_string()
-}
-
-/// Whether version a is newer than b, as systemd's strverscmp_improved orders them: runs of digits by value, the
-/// rest by byte; nothing at all is the oldest.
-fn newer(a: &str, b: &str) -> bool {
-    use std::cmp::Ordering;
-    let runs = |s: &str| -> Vec<String> {
-        let mut v: Vec<String> = vec![];
-        for c in s.chars() {
-            match v.last_mut() {
-                Some(l) if l.chars().next().is_some_and(|f| f.is_ascii_digit()) == c.is_ascii_digit() => l.push(c),
-                _ => v.push(c.to_string()),
-            }
-        }
-        v
-    };
-    let (a, b) = (runs(a), runs(b));
-    for (x, y) in a.iter().zip(&b) {
-        let o = match (x.parse::<u128>(), y.parse::<u128>()) {
-            (Ok(x), Ok(y)) => x.cmp(&y),
-            _ => x.cmp(y),
-        };
-        if o != Ordering::Equal {
-            return o == Ordering::Greater;
-        }
-    }
-    a.len() > b.len()
 }
 
 fn remove(o: &Opts) -> Result {
@@ -514,14 +487,17 @@ mod tests {
 
     #[test]
     fn versions() {
-        assert!(newer("0.1.0+nightly.20261209000000-gabc", "0.1.0+nightly.20261208235959-gfff"));
-        assert!(!newer("0.1.0+nightly.20261208000000-gabc", "0.1.0+nightly.20261208000000-gabc"));
-        assert!(!newer("0.1.0", "0.1.0+nightly.20261208000000-gabc"));
+        assert!(uki::newer("0.1.0+nightly.20261209000000-gabc", "0.1.0+nightly.20261208235959-gfff"));
+        assert!(!uki::newer("0.1.0+nightly.20261208000000-gabc", "0.1.0+nightly.20261208000000-gabc"));
+        assert!(!uki::newer("0.1.0", "0.1.0+nightly.20261208000000-gabc"));
         // A copy without .psbver has its stub's version.
-        assert!(newer("0.1.0+nightly.20261208000000-gabc", "0.1.0"));
-        assert!(newer("0.10.0", "0.9.3"));
-        assert!(newer("0.1.0", ""));
-        assert!(!newer("", "0.1.0"));
+        assert!(uki::newer("0.1.0+nightly.20261208000000-gabc", "0.1.0"));
+        assert!(uki::newer("0.10.0", "0.9.3"));
+        assert!(uki::newer("0.1.0", ""));
+        assert!(!uki::newer("", "0.1.0"));
+        // An ESP that had a nightly zip takes a later build of any kind.
+        assert!(uki::newer("0.1.0+20261209000000-g123", "0.1.0+nightly.20261208000000-gabc"));
+        assert!(uki::newer("0.1.1~20261201000000g123", "0.1.0+nightly.20261208000000-gabc"));
     }
 
     #[test]

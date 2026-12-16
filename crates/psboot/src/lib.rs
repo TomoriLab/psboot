@@ -450,13 +450,10 @@ pub(crate) fn plugins() -> &'static [&'static dyn Plugin] {
     SETUP.get().map_or(&[], |s| &s.1)
 }
 
-/// This psboot's version, as its UKI's .psbver says it: the crate's, with +BUILD where it was built with BUILD=
+/// This psboot's version, as its UKI's .psbver says it: the crate's, with BUILD where it was built with BUILD=
 /// (build/psboot.sh).
 pub(crate) fn version() -> String {
-    match option_env!("BUILD").filter(|b| !b.is_empty()) {
-        Some(b) => format!("{}+{b}", env!("CARGO_PKG_VERSION")),
-        None => env!("CARGO_PKG_VERSION").into(),
-    }
+    psboot_core::uki::version(env!("CARGO_PKG_VERSION"), option_env!("BUILD").unwrap_or_default())
 }
 
 pub(crate) fn uefi_stand_in() -> bool {

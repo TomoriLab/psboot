@@ -162,7 +162,7 @@ PLUGINS=<set>,...       the only plugins to make, default every set not in WITH
 SETS=<dir>              more sets, or ones in place of the built-in ones
 STUB=<psboot-stub.efi>  the UKI's stub in place of systemd-stub
 PSBOOTCTL=<psbootctl>   in the UKI (made on STUB without ukify, a shell then runs it)
-BUILD=<build>           the UKI's version, <crate version>+<build>, by which psbootctl update orders them
+BUILD=<build>           the UKI's version, <next patch release>~<build>, by which psbootctl update orders them
 SIGN_KEY=<key.pem>      with SIGN_CERT=<cert.pem>: the UKI signed (by ukify) and the plugins
 UKIFY_ARGS=<args>       more ukify arguments (the UKI is then made by ukify)
 A set's programs (each given, or the set makes no plugin):",
@@ -554,9 +554,9 @@ fn kernel(arch: &str, tree: &Path, kdir: &Path, kver: &str, out: &Path) -> Resul
 /// it under Secure Boot.
 const SIGNED: &str = "lockdown=integrity";
 
-/// The UKI's version of a build: in CI `nightly.<commit's UTC time, YYYYMMDDhhmmss>-g<commit>`.
+/// The UKI's version of a build: `<commit's UTC time, YYYYMMDDhhmmss>g<commit>` (build/psboot.sh).
 fn version(build: &str) -> Option<String> {
-    Some(build).filter(|b| !b.is_empty()).map(|b| format!("{}+{b}", env!("CARGO_PKG_VERSION")))
+    Some(build).filter(|b| !b.is_empty()).map(|b| psboot_core::uki::version(env!("CARGO_PKG_VERSION"), b))
 }
 
 /// SIGN_KEY= and SIGN_CERT=, which sign the UKI and the plugins: both or neither.
@@ -957,8 +957,9 @@ mod tests {
     #[test]
     fn build_version() {
         assert_eq!(version(""), None);
-        let v = version("nightly.20261209000000-gabc1234").unwrap();
-        assert_eq!(v, format!("{}+nightly.20261209000000-gabc1234", env!("CARGO_PKG_VERSION")));
+        let v = version("20261209000000gabc1234").unwrap();
+        assert!(v.ends_with("~20261209000000gabc1234"));
+        assert!(psboot_core::uki::newer(&v, env!("CARGO_PKG_VERSION")));
     }
 
     #[test]
