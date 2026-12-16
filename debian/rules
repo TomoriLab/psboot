@@ -6,9 +6,16 @@ ifneq (,$(wildcard /usr/share/rustc/architecture.mk))
 include /usr/share/rustc/architecture.mk
 endif
 
-export DEB_HOST_ARCH DEB_HOST_GNU_TYPE DEB_HOST_RUST_TYPE DEB_BUILD_RUST_TYPE
+export DEB_BUILD_GNU_TYPE DEB_HOST_ARCH DEB_HOST_GNU_TYPE DEB_HOST_RUST_TYPE DEB_BUILD_RUST_TYPE
 export DEB_VERSION SOURCE_DATE_EPOCH
-export BUILD = nightly.20261215034924-g911b92464af9.debian.$(DEB_VERSION_REVISION)
+# The release comes from Cargo.toml. Keep revisions ordered for psbootctl.
+export PSBOOT_BUILD_ID = debian.$(DEB_VERSION_REVISION)
+unexport BUILD PSBOOT_CATALOG PSBOOT_INSTALL_RUNTIME PSBOOT_SETS PSBOOT_SOURCES
+unexport PSBOOT_ARCH PSBOOT_KVER PSBOOT_NAME PSBOOT_WITH PSBOOT_BUSYBOX PSBOOT_FIRMWARE
+unexport PSBOOT_INITRD_ONLY PSBOOT_PLUGINS PSBOOT_STUB PSBOOT_SIGN_KEY PSBOOT_SIGN_CERT PSBOOT_UKIFY_ARGS
+unexport PSBOOT_INSTALLER PSBOOT_INSTALLER_CONF PSBOOT_LOGO PSBOOT_APPLE PSBOOT_EFI
+unexport SIGN_KEY SIGN_CERT UKIFY_ARGS SETS KVER FIRMWARE INITRD_ONLY PLUGINS UBOOT_SHIM
+unexport UBOOT_REPO UBOOT_REV
 export CARGO_HOME = $(CURDIR)/debian/cargo_home
 export CARGO_NET_OFFLINE = true
 export CARGO_INCREMENTAL = 0
@@ -54,11 +61,21 @@ override_dh_installsystemd:
 override_dh_strip:
 	dh_strip -Xusr/lib/psboot
 
+override_dh_strip_nondeterminism:
+	dh_strip_nondeterminism -Xusr/lib/psboot
+
 override_dh_dwz:
 	dh_dwz -Xusr/lib/psboot
 
 override_dh_shlibdeps:
 	dh_shlibdeps -Xusr/lib/psboot
+
+# Recheck the actual package after all file-rewriting helpers have run.
+execute_before_dh_builddeb:
+	debian/check-images debian/psboot/usr/lib/psboot $(DEB_HOST_ARCH)
+
+override_dh_clean:
+	dh_clean -Xfontdue/Cargo.toml.orig
 
 override_dh_auto_clean:
 	debian/prepare clean

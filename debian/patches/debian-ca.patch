@@ -1,15 +1,14 @@
-Description: Use Debian's Mozilla CA set for standalone HTTPS clients
- Debian does not provide webpki-roots and its ureq defaults to the
- platform verifier. The initramfs has no system certificate store.
- Embed only the CA files from the ca-certificates package, retaining
- the private PEM directory and upstream installer test CA override.
- The HTTPS plugin uses getrandom 0.4's linux_raw backend.
+Description: Use Debian's Mozilla CA set for all standalone HTTPS clients
+ Debian does not ship webpki-roots. Embed the packaged PEM data in
+ the HTTPS plugin, registry and clock check. Retain the plugin's
+ extra certificates and registry test override. The Debian ring
+ dependency uses getrandom with the linux_raw backend.
 Forwarded: not-needed
-Last-Update: 2026-12-15
+Last-Update: 2026-12-17
 
 --- a/plugins/https/Cargo.toml
 +++ b/plugins/https/Cargo.toml
-@@ -15,6 +15,3 @@
+@@ -16,6 +16,3 @@
  psboot-url.workspace = true
  rustix = { version = "1.1", default-features = false, features = ["fs", "net", "time", "alloc"] }
  rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
@@ -24,34 +23,92 @@ Last-Update: 2026-12-15
  //! certificates in /etc/psboot/certs (from a plugin; under Secure Boot only from a signed one).
  #![cfg_attr(not(test), no_std)]
  extern crate alloc;
-@@ -112,7 +112,13 @@
- }
+@@ -166,7 +166,12 @@
 
- fn config() -> Result<Arc<rustls::ClientConfig>, String> {
+ /// The roots and the checks of a connection: with `not_yet_valid`, the one that asks a server its time.
+ fn config(not_yet_valid: bool) -> Result<Arc<rustls::ClientConfig>, String> {
 -    let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
 +    let mut roots = rustls::RootCertStore::empty();
-+    for cert in CertificateDer::pem_slice_iter(include_bytes!(env!("PSBOOT_CA_BUNDLE"))) {
-+        roots.add(cert.map_err(err)?).map_err(err)?;
-+    }
++    let pem = include_bytes!(env!("PSBOOT_CA_BUNDLE"));
++    roots.add_parsable_certificates(CertificateDer::pem_slice_iter(pem).flatten());
 +    if roots.is_empty() {
 +        return Err("no Mozilla root certificates".into());
 +    }
      for pem in certs() {
          for c in CertificateDer::pem_slice_iter(&pem).flatten() {
              if let Err(e) = roots.add(c) {
+--- a/crates/psboot-registry/Cargo.toml
++++ b/crates/psboot-registry/Cargo.toml
+@@ -26,5 +26,4 @@
+ ruzstd = "0.9.1"
+ serde_json.workspace = true
+ # 3.5: timeout_per_read.
+-ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+-webpki-roots = { version = "1", default-features = false }
++ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider"] }
 --- a/crates/psboot-registry/src/registry.rs
 +++ b/crates/psboot-registry/src/registry.rs
-@@ -17,8 +17,11 @@
-         let mut c = ureq::Agent::config_builder()
-             .timeout_connect(Some(Duration::from_secs(20)))
-             .timeout_recv_response(Some(Duration::from_secs(30)));
--        if let Some(pem) = crate::test_hook("PSBOOT_REGISTRY_CA").and_then(|p| std::fs::read(p).ok()) {
--            let certs = ureq::tls::parse_pem(&pem)
+@@ -23,7 +23,8 @@
+             .timeout_recv_response(Some(Duration::from_secs(30)))
+             .timeout_per_read(Some(STALL));
+         let mut tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(provider());
+-        if let Some(pem) = test_ca() {
 +        {
-+            // The standalone installer has no host certificate filesystem.
-+            let custom = crate::test_hook("PSBOOT_REGISTRY_CA").and_then(|p| std::fs::read(p).ok());
-+            let pem = custom.as_deref().unwrap_or(include_bytes!(env!("PSBOOT_CA_BUNDLE")));
-+            let certs = ureq::tls::parse_pem(pem)
++            let pem = ca_bundle();
+             let certs = ureq::tls::parse_pem(&pem)
                  .filter_map(|i| match i {
                      Ok(ureq::tls::PemItem::Certificate(c)) => Some(c),
-                     _ => None,
+@@ -48,18 +49,21 @@
+     Arc::new(rustls::crypto::ring::default_provider())
+ }
+
+-/// The tests' certificate authority, in PEM (PSBOOT_REGISTRY_CA), in place of webpki's roots.
+-fn test_ca() -> Option<Vec<u8>> {
+-    crate::test_hook("PSBOOT_REGISTRY_CA").and_then(|p| std::fs::read(p).ok())
+-}
+-
+-/// [`test_ca`] as rustls takes roots.
+-pub(crate) fn test_roots() -> Option<Vec<rustls::pki_types::TrustAnchor<'static>>> {
++/// The standalone installer has no CA store on disk. Tests can supply their own CA.
++fn ca_bundle() -> std::borrow::Cow<'static, [u8]> {
++    if let Some(pem) = crate::test_hook("PSBOOT_REGISTRY_CA").and_then(|p| std::fs::read(p).ok()) {
++        return std::borrow::Cow::Owned(pem);
++    }
++    std::borrow::Cow::Borrowed(include_bytes!(env!("PSBOOT_CA_BUNDLE")))
++}
++
++/// Use the same roots for the registry and its initial clock check.
++pub(crate) fn server_roots() -> rustls::RootCertStore {
+     use rustls::pki_types::CertificateDer;
+     use rustls::pki_types::pem::PemObject;
+     let mut roots = rustls::RootCertStore::empty();
+-    roots.add_parsable_certificates(CertificateDer::pem_slice_iter(&test_ca()?).flatten());
+-    Some(roots.roots)
++    roots.add_parsable_certificates(CertificateDer::pem_slice_iter(&ca_bundle()).flatten());
++    roots
+ }
+
+ pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+--- a/crates/psboot-registry/src/date.rs
++++ b/crates/psboot-registry/src/date.rs
+@@ -1,7 +1,7 @@
+ //! A server's time, for a machine whose clock is not set: the Date header of one answer. Over https it is asked on a
+ //! connection of its own that nothing else is read from, its server checked by psboot_clock::NotYetValid: the
+ //! clock of such a machine is its build's time, when a certificate issued since is not valid yet.
+-use crate::registry::{agent, test_roots};
++use crate::registry::{agent, server_roots};
+ use psboot_clock::{NotYetValid, date_header};
+ use rustls::pki_types::ServerName;
+ use rustls::{ClientConfig, ClientConnection, RootCertStore};
+@@ -25,10 +25,7 @@
+ pub(crate) fn asked(method: &str, url: &str) -> Result<String, String> {
+     let uri: Uri = url.parse().map_err(|e| format!("{url}: {e}"))?;
+     let date = match uri.scheme_str() {
+-        Some("https") => {
+-            let roots = test_roots().unwrap_or_else(|| webpki_roots::TLS_SERVER_ROOTS.to_vec());
+-            over_tls(method, &uri, RootCertStore { roots })
+-        }
++        Some("https") => over_tls(method, &uri, server_roots()),
+         _ => plain(method, url),
+     };
+     date.map_err(|e| format!("{url}: {e}"))

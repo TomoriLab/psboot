@@ -21,16 +21,23 @@ esac
 image="$files/psboot-$cpu"
 cd "$out"
 if [ "$mode" = secure ]; then
-    test "$arch" = amd64
-    firmware=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
-    platform[1]="${platform[1]},smm=on"
-    platform+=(-global "driver=cfi.pflash01,property=secure,value=on")
+    if [ "$arch" = amd64 ]; then
+        firmware=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd
+        platform[1]="${platform[1]},smm=on"
+        platform+=(-global "driver=cfi.pflash01,property=secure,value=on")
+        tpm_device=tpm-tis
+        loader=BOOTX64.EFI
+    else
+        firmware=/usr/share/AAVMF/AAVMF_CODE.secboot.fd
+        tpm_device=tpm-tis-device
+        loader=BOOTAA64.EFI
+    fi
     mkdir tpm
     swtpm socket --tpm2 --tpmstate "dir=$PWD/tpm" --ctrl "type=unixio,path=$PWD/tpm/sock" \
         --terminate --pid "file=$PWD/tpm/pid" --daemon
     trap 'rm -f db.key; if [ -s tpm/pid ]; then kill "$(cat tpm/pid)" 2>/dev/null || true; fi' EXIT
     platform+=(-chardev "socket,id=tpm,path=$PWD/tpm/sock" -tpmdev "emulator,id=tpm,chardev=tpm"
-               -device "tpm-tis,tpmdev=tpm")
+               -device "$tpm_device,tpmdev=tpm")
 fi
 mkdir -p root/boot/loader/entries root/psboot/plugins final/{dev,bin,sys,proc}
 zstd -qdc "$image.initrd" | cpio --quiet -i --to-stdout bin/busybox > final/bin/busybox
@@ -45,7 +52,7 @@ exec </dev/console >/dev/console 2>&1
 /bin/busybox mount -t proc proc /proc
 /bin/busybox sleep 1
 echo "PSBOOT-QEMU-FINAL $(/bin/busybox cat /proc/cmdline)"
-if /bin/busybox grep -q psboot-test=amd64-secure /proc/cmdline; then
+if /bin/busybox grep -qE 'psboot-test=(amd64|arm64)-secure' /proc/cmdline; then
     /bin/busybox mount -t sysfs sysfs /sys
     /bin/busybox modprobe efivarfs
     /bin/busybox mount -t efivarfs efivarfs /sys/firmware/efi/efivars
@@ -90,9 +97,35 @@ case "$mode" in
                 -keyout db.key -out db.crt
             virt-fw-vars -i "$vars" -o vars.fd --set-pk "$owner" db.crt --add-kek "$owner" db.crt \
                 --add-db "$owner" db.crt --sb
-            sbsign --key db.key --cert db.crt --output esp/EFI/BOOT/BOOTX64.EFI "$image.efi"
-            sbsign --key db.key --cert db.crt --output root/boot/vmlinuz "$image.linux"
-            sbverify --cert db.crt esp/EFI/BOOT/BOOTX64.EFI
+            target="$image.linux"
+            if [ "$arch" = arm64 ]; then
+                # kexec reserves Image.image_size bytes, including the signature.
+                # Only the copy for this BLS entry may lose trailing zero padding.
+                target=target.efi
+                /usr/bin/python3 - "$image.linux" "$target" <<'TARGET'
+from pathlib import Path
+import struct
+import sys
+
+data = Path(sys.argv[1]).read_bytes()
+pe = struct.unpack_from("<I", data, 60)[0]
+if data[56:60] != b"ARMd" or data[pe:pe + 4] != bytes.fromhex("50450000"):
+    sys.exit("Expected an arm64 EFI kernel")
+count = struct.unpack_from("<H", data, pe + 6)[0]
+table = pe + 24 + struct.unpack_from("<H", data, pe + 20)[0]
+end = max(sum(struct.unpack_from("<II", data, table + i * 40 + 16)) for i in range(count))
+if not table + count * 40 <= end <= len(data) or any(data[end:]):
+    sys.exit("Refusing to discard arm64 kernel data")
+Path(sys.argv[2]).write_bytes(data[:end])
+TARGET
+            fi
+            sbsign --key db.key --cert db.crt --output "esp/EFI/BOOT/$loader" "$image.efi"
+            sbsign --key db.key --cert db.crt --output root/boot/vmlinuz "$target"
+            if [ "$arch" = arm64 ]; then
+                limit=$(od -An -tu8 -j16 -N8 "$image.linux")
+                test "$(stat -c %s root/boot/vmlinuz)" -le "$limit"
+            fi
+            sbverify --cert db.crt "esp/EFI/BOOT/$loader"
             sbverify --cert db.crt root/boot/vmlinuz
             rm -f db.key
         else
@@ -118,7 +151,7 @@ esac
 truncate -s 164M root.img
 printf 'label: gpt\nstart=2048, size=327680, type=%s\n' "$guid" | /usr/sbin/sfdisk -q root.img
 /usr/sbin/mke2fs -q -F -t ext4 -L kroot -E offset=1048576 -d root root.img 160M
-timeout 150 "$emulator" "${platform[@]}" -m 2048 -smp 2 -nodefaults -nic none -no-reboot -display none -serial stdio -qmp unix:qmp,server=on,wait=off \
+timeout 300 "$emulator" "${platform[@]}" -m 2048 -smp 2 -nodefaults -nic none -no-reboot -display none -serial stdio -qmp unix:qmp,server=on,wait=off \
     "${boot[@]}" -drive file=root.img,if=virtio,format=raw,snapshot=on >serial.log 2>&1 || {
     tail -16 serial.log |cut -c1-160
     exit 1
@@ -131,6 +164,7 @@ if [ "$mode" = secure ]; then
     done
 fi
 if [ "$mode" = standard ]; then
+    grep -aF "psboot: plugin psboot-$cpu-remote.psb" serial.log
     plugins=(bootc files https windows)
     if [ "$arch" = arm64 ]; then plugins+=(apple); fi
     for name in "${plugins[@]}"; do

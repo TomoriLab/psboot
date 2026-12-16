@@ -54,11 +54,13 @@ Copyright: 2010-2019 Dimitar Toshkov Zhekov
 License: OFL-1.1
 Comment: Terminus Font is a reserved font name.
 
-Files: crates/psboot-sig/test/*
+Files: crates/psboot-sig/test/* crates/psboot-clock/test/*
 Copyright: 2026 PSBoot contributors
 License: Apache-2.0
 Comment: The public certificate and signed PE test vector are read as
- data by crates/psboot-sig/src/pe.rs. Neither is installed or executed.
+ data by crates/psboot-sig/src/pe.rs. The clock tests use public X.509
+ certificates covering different validity periods. The package does not
+ install any of these fixtures.
 
 Files: uboot/*
 Copyright: Wolfgang Denk and the U-Boot contributors
@@ -93,6 +95,102 @@ License: BSD-3-clause
 Comment: hostap/COPYING.Debian contains the detailed per-file licensing
  of the Debian wpa source, including the optional GPL, ISC and public
  domain files. This notice is also installed as part of NOTICE.gz.
+
+Files: dropbear/*
+Copyright: © 2002-2022 Matt Johnston <matt@ucc.asn.au>
+           © 2004 Mihnea Stoenescu
+License: MIT
+Comment: The component is extracted from Debian dropbear 2026.95-1.
+ The multi-call program is built with the settings in build/dropbear.sh.
+ See also dropbear/LICENSE and dropbear/COPYING.Debian.
+
+Files: dropbear/libtomcrypt/* dropbear/libtommath/*
+Copyright: Tom St Denis
+License: public-domain
+ Tom St Denis's license is as follows:
+ .
+ This software is public domain.  As should all quality software be.
+
+Files: dropbear/src/sshpty.c dropbear/src/sshpty.h
+Copyright: © 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+License: OpenSSH
+
+Files: dropbear/src/atomicio.c dropbear/src/atomicio.h dropbear/src/loginrec.c dropbear/src/loginrec.h dropbear/src/progressmeter.c dropbear/src/progressmeter.h
+Copyright: © 1995,1999 Theo de Raadt
+           © Andre Lucas
+           © 2003 Nils Nordman
+License: BSD-2-clause
+
+Files: dropbear/src/chachapoly.c dropbear/src/gcm.c dropbear/src/chachapoly.h dropbear/src/gcm.h
+Copyright: © 2002,2003 Matt Johnston <matt@ucc.asn.au>
+           © 2020 Vladislav Grishenko
+License: MIT
+
+Files: dropbear/src/curve25519.c
+Copyright: Matt Johnston
+           Daniel J. Bernstein
+           Bernard van Gastel
+           Wesley Janssen
+           Tanja Lange
+           Peter Schwabe
+           Sjaak Smetsers
+License: public-domain
+ Modified TweetNaCl version 20140427, a self-contained public-domain C library.
+ https://tweetnacl.cr.yp.to/
+
+Files: dropbear/src/keyimport.c
+Copyright: © 2003-2022 Matt Johnston <matt@ucc.asn.au>
+           © 1997-2003 Simon Tatham
+License: MIT
+
+Files: dropbear/src/compat.c dropbear/src/dbutil.c
+Copyright: © 2002,2003 Matt Johnston <matt@ucc.asn.au>
+           © 1998 Todd C. Miller <Todd.Miller@courtesan.com>
+           © 1990, 1993 The Regents of the University of California
+License: MIT and BSD-3-clause
+
+Files: dropbear/src/scp.c dropbear/src/scpmisc.c dropbear/src/scpmisc.h
+Copyright: © 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+           © 1999 Theo de Raadt
+           © Aaron Campbell
+           © 1983, 1990, 1992, 1993, 1995 The Regents of the University of California
+License: OpenSSH and BSD-2-clause and BSD-3-clause
+
+Files: dropbear/COPYING.Debian
+Copyright: © 2003 Grahame Bowland <grahame.angrygoats.net>
+           © 2003-2005 Matt Johnston <matt@ucc.asn.au>
+           © 2004-2014 Gerrit Pape <pape@smarden.org>
+           © 2015-2022 Guilhem Moulin <guilhem@debian.org>
+License: MIT
+
+Files: fontdue/*
+Copyright: 2019 Joe C (mooman219)
+License: Apache-2.0
+Comment: The crate offers a choice of MIT, Apache-2.0 and Zlib.
+ This package uses Apache-2.0 for the files covered by that choice.
+
+Files: fontdue/src/hash.rs
+Copyright: 2015 The Rust Project Developers
+License: Apache-2.0 or MIT
+
+Files: fontdue/src/unicode/*
+Copyright: 2016 The xi-editor Authors
+           Joe C (mooman219)
+License: Apache-2.0
+Comment: tables.rs is the xi-unicode line break trie. See README.source.
+
+Files: fontdue/src/platform/float/ceil.rs fontdue/src/platform/float/floor.rs
+ fontdue/src/platform/float/sqrt.rs fontdue/src/platform/float/trunc.rs
+Copyright: 2018 Jorge Aparicio
+License: MIT
+
+Files: fontdue/src/platform/float/atan.rs fontdue/src/platform/float/atan2.rs
+Copyright: 1993 Sun Microsystems, Inc.
+License: SunPro
+ Developed at SunPro, a Sun Microsystems, Inc. business.
+ Permission to use, copy, modify, and distribute this
+ software is freely granted, provided that this notice
+ is preserved.
 
 Files: debian/*
 Copyright: 2026 Euiseo Cha <escha@zeroday0619.dev>
@@ -174,3 +272,32 @@ License: BSD-3-clause
  LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+License: MIT
+ Permission is hereby granted, free of charge, to any person obtaining a
+ copy of this software and associated documentation files (the
+ "Software"), to deal in the Software without restriction, including
+ without limitation the rights to use, copy, modify, merge, publish,
+ distribute, sublicense, and/or sell copies of the Software, and to
+ permit persons to whom the Software is furnished to do so, subject to
+ the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included
+ in all copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+ OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+License: OpenSSH
+ Tatu Ylonen's original license is as follows:
+ .
+ As far as I am concerned, the code I have written for this software can be
+ used freely for any purpose.  Any derived versions of this software must be
+ clearly marked as such, and if the derived work is incompatible with the
+ protocol description in the RFC file, it must be called by a name other than
+ "ssh" or "Secure Shell".

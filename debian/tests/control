@@ -8,7 +8,10 @@ Tests: files
 Depends: psboot
 
 Tests: images
-Depends: psboot, python3
+Depends: psboot, python3, dpkg-dev
+
+Tests: upgrade
+Depends: psboot, python3, openssl, sbsigntool
 
 Tests: luks
 Restrictions: isolation-machine

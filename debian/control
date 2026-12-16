@@ -27,7 +27,6 @@ Build-Depends:
  libnl-3-dev,
  libnl-genl-3-dev,
  libpython3-dev:native,
- librust-ab-glyph-0.2-dev:native (>= 0.2.32),
  librust-aes-0.9-dev:native,
  librust-argon2-0.6+alloc-dev:native,
  librust-argon2-0.6+parallel-dev:native,
@@ -48,6 +47,7 @@ Build-Depends:
  librust-rustix-1+rand-dev:native,
  librust-rustix-1+system-dev:native,
  librust-rustix-1+time-dev:native,
+ librust-rustls-0.23+aws-lc-rs-dev:native,
  librust-rustls-0.23+ring-dev:native,
  librust-rustls-0.23+tls12-dev:native,
  librust-ruzstd-0.9+std-dev:native (>= 0.9.1),
@@ -55,8 +55,10 @@ Build-Depends:
  librust-sha1-0.11-dev:native,
  librust-sha2-0.11-dev:native,
  librust-tar-0.4-dev:native,
+ librust-ttf-parser-0.25+no-std-float-dev:native,
+ librust-ttf-parser-0.25+opentype-layout-dev:native,
  librust-uefi-raw-0.17-dev:native,
- librust-ureq-3+rustls-dev:native,
+ librust-ureq-3+rustls-no-provider-dev:native (>= 3.5),
  libssl-dev,
  libssl-dev:native <cross>,
  libstd-rust-dev (>= 1.99.1),
@@ -101,8 +103,6 @@ Depends:
  zstd
 Recommends: busybox-static, systemd-boot-efi, systemd-ukify
 Suggests: openssl
-Conflicts: psboot-build, psbootctl
-Replaces: psboot-build, psbootctl
 Built-Using: ${cargo:Built-Using}
 Static-Built-Using: ${cargo:Static-Built-Using}
 Description: Linux-based boot loader with unified kernel images and plugins

@@ -21,5 +21,19 @@ cmp "$dir/psboot.efi" "$esp/EFI/BOOT/$boot"
 for plugin in "$dir"/plugins/*.psb; do
     cmp "$plugin" "$esp/psboot/plugins/${plugin##*/}"
 done
-psbootctl --esp "$esp" --no-variables update
+# Run the service's exact command against the staged ESP. Some unshare
+# testbeds expose the host's Secure Boot state through sysfs.
+SYSTEMD_ESP_PATH="$esp" psbootctl --graceful update "$dir/psboot.efi" >"$esp/service.log"
+psbootctl --esp "$esp" status >"$esp/status.log"
+if grep -Fxq 'Secure Boot: on' "$esp/status.log"; then
+    grep -F 'protected ESP:' "$esp/service.log"
+    if psbootctl --esp "$esp" --no-variables update 2>"$esp/refusal"; then
+        echo "An unsigned default update was allowed under Secure Boot" >&2
+        exit 1
+    fi
+    grep -F 'protected ESP:' "$esp/refusal"
+else
+    grep -F "$esp/EFI/BOOT/$boot: the same" "$esp/service.log"
+    psbootctl --esp "$esp" --no-variables update
+fi
 cmp "$dir/psboot.efi" "$esp/EFI/BOOT/$boot"

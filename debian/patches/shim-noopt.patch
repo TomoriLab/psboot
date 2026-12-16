@@ -1,0 +1,21 @@
+Description: Limit the noopt exception to the final freestanding PC shim link
+ The loader relocates the GOT only. With an unoptimised staticlib
+ link, ld emits absolute addresses in .data and the upstream section
+ check rejects the result. Keep size optimisation on the final wrapper.
+ Dependencies still use opt-level 0 under noopt.
+Forwarded: not-needed
+Last-Update: 2026-12-17
+
+--- a/uefi/Cargo.toml
++++ b/uefi/Cargo.toml
+@@ -17,5 +17,10 @@
+ lto = true
+ codegen-units = 1
+
++# Only the final staticlib link must remove absolute relocations.
++# With opt-level 0 even fat LTO leaves an unrelocatable .data section.
++[profile.release.package.uboot-shim-pc]
++opt-level = "s"
++
+ [workspace]
+ members = ["pc"]

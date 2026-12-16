@@ -1,0 +1,72 @@
+Description: Do not automatically replace signed boot files with Debian payloads
+ The distribution images are unsigned. Check Secure Boot and all
+ installed loaders before changing anything, including a second copy,
+ plugins or the shim. Require the kernel-specific files and bootc
+ replacements before the unattended update. An explicit manual update
+ with an administrator-selected image remains available.
+Forwarded: no
+Last-Update: 2026-12-17
+
+--- a/crates/psbootctl/src/main.rs
++++ b/crates/psbootctl/src/main.rs
+@@ -265,6 +265,20 @@
+ /// U-Boot's shim, where psboot starts from it (psboot.efi beside it on the PS5, BIOS PCs, kernel-only boards).
+ const SHIM: &str = "psboot/uboot-shim";
+
++/// A nonempty certificate directory may contain a local signature. Unknown
++/// headers are unsafe too. This checks for presence, not cryptographic trust.
++fn unsigned_uki(image: &[u8]) -> bool {
++    if !psboot_formats::pe::end(image).is_some_and(|end| end <= image.len()) {
++        return false;
++    }
++    let pe = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
++    let opt = u16::from_le_bytes(image[pe + 20..pe + 22].try_into().unwrap());
++    // pe::end has already checked the PE32+ magic and header bounds.
++    let Some(header) = image.get(pe + 24..pe + 24 + opt as usize) else { return false };
++    let Some(count) = header.get(108..112) else { return false };
++    u32::from_le_bytes(count.try_into().unwrap()) >= 5 && header.get(144..152) == Some(&[0; 8])
++}
++
+ fn update(o: &Opts, given: Option<&str>) -> Result {
+     let (src, data) = source(given)?;
+     let esp = match esp(o) {
+@@ -282,7 +296,39 @@
+         }
+         return Err(format!("psboot is not on {}: psbootctl install", esp.display()));
+     }
++    // Check all destinations before writing even the first loader. The
++    // package has no signing key for the UKI or the matching plugins.
+     let new = version(&data);
++    let packaged = Path::new(SYSTEM_EFI).parent().unwrap();
++    if o.graceful || src.starts_with(packaged) || src.canonicalize().is_ok_and(|p| p.starts_with(packaged)) {
++        let mut protected = efivar::secure_boot();
++        let mut advancing = false;
++        for path in &there {
++            let have = read(path)?;
++            protected |= !unsigned_uki(&have);
++            advancing |= uki::newer(&new, &version(&have));
++        }
++        if protected {
++            let reason = "protected ESP: deploy a trusted PSBoot image and its plugins manually";
++            if o.graceful {
++                println!("{reason}");
++                return Ok(());
++            }
++            return Err(reason.into());
++        }
++        if advancing {
++            for path in plugins(&esp) {
++                let name = path.file_name().unwrap();
++                let plugin = name.to_string_lossy();
++                if plugin.starts_with("psboot-") && (plugin.ends_with("-files.psb") || plugin.ends_with("-bootc.psb")) {
++                    let from = src.with_file_name(name);
++                    if !from.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
++                        return Err(format!("{} missing: keep the installed kernel and plugins", from.display()));
++                    }
++                }
++            }
++        }
++    }
+     let (mut older, mut wrote) = (false, false);
+     for p in there {
+         let have = read(&p)?;

@@ -1,2 +1,1 @@
 unapply-patches
-extend-diff-ignore = ^(uboot(/.*)?|hostap(/.*)?|crates/psboot-ui/fonts/(Inter-(Regular|SemiBold)\.otf|terminus/ter-u18b\.bin)|crates/psboot-wim/src/test\.wim|web/psboot-log\.woff2)$

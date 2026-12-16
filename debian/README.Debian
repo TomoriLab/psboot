@@ -4,8 +4,7 @@ PSBoot on Debian
 Installing psboot places the commands in /usr/bin and the boot files in
 /usr/lib/psboot. It leaves the EFI system partition (ESP), firmware boot
 order and existing boot loader unchanged. The systemd services are off by
-default. To migrate from the earlier split packages, install psboot with
-APT. The command and unit names stay the same.
+default.
 
 Inspect the images
 ------------------
@@ -22,6 +21,17 @@ The standard image includes Bluetooth, keymaps, network drivers, gamepad
 support and Wi-Fi. The plugins directory selects only the external sets
 needed with the standard image. The top-level .psb files also include
 the sets needed to extend a minimal image.
+
+The Wi-Fi and Bluetooth sets provide drivers but no device firmware.
+Adapters requiring firmware may not work on diskless systems. Secure
+Boot disables the local-disk firmware fallback. For such hardware,
+provide a compatible firmware set separately and sign it with a trusted
+key when Secure Boot is in use.
+
+The external remote plugin includes Dropbear. It is inactive unless
+psboot.remote=1 and psboot/authorized_keys are supplied. It is not
+available with Secure Boot or when editing is disabled. Installing
+the package does not start an SSH server on the host.
 
 The package supplies unsigned images and plugins. Systems enforcing
 Secure Boot require an appropriate signing and trust policy. Keep an
@@ -53,12 +63,24 @@ copy in /usr/local/bin. Use the packaged /usr/bin/psbootctl instead.
 Upgrades
 --------
 
-An APT upgrade updates /usr/lib/psboot. An explicit psbootctl update or
-the optional psboot-update.service refreshes existing copies of the UKI
-and a previously installed uboot-shim. It does not refresh external
-plugins. Deploy matching plugins together with the new image, especially
-when the embedded kernel changes. The optional psboot-health service
-runs local checks before psboot-bless marks a boot successful.
+APT updates /usr/lib/psboot. The optional psboot-update.service runs
+psbootctl --graceful update at boot. It refreshes existing copies of the
+UKI, the installed U-Boot shim and previously deployed plugins whose
+names match files beside the UKI. It does not add new plugins or remove
+custom ones. The update stops if a deployed files or bootc plugin has
+no matching packaged replacement.
+
+Keep automatic updates disabled for locally signed installations.
+The service skips the entire ESP when Secure Boot is active, when a
+PSBoot copy has a certificate table or when its PE header cannot be
+checked. This guard does not establish trust in a signature. Prepare
+and verify a locally signed UKI and matching signed plugins together
+before an explicit manual update. The guard covers all packaged image
+paths and --graceful updates. Use an explicitly selected image outside
+/usr/lib/psboot for a manual deployment with your own signing policy.
+
+The optional psboot-health service runs local checks before psboot-bless
+marks a boot successful.
 
 Platform files
 --------------

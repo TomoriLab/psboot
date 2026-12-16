@@ -1,27 +1,37 @@
 #!/bin/bash
 # Fetch source inputs here so the source package builds with the network disabled.
 set -euo pipefail
-commit=911b92464af9cd6b2513c4dc4f8bb22e8dbe214c
-stamp=$(git show -s --format=%ct "$commit")
-date=$(TZ=Asia/Seoul date -d "@$stamp" +%Y%m%d)
+if [ "$#" -gt 1 ]; then
+    echo "Usage: debian/orig-tar [new-source-directory]" >&2
+    exit 2
+fi
 version=$(dpkg-parsechangelog -S Version)
 version=${version%-*}
-test "$version" = "0.1.0~git$date.${commit:0:12}+dfsg2"
+tag=v${version%+dfsg}
+commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+grep -Fxq "Upstream-Tag: $tag" debian/README.source
+grep -Fxq "Upstream-Commit: $commit" debian/README.source
+stamp=$(git show -s --format=%ct "$commit")
 temp=$(mktemp -d ../psboot-archive.XXXXXXXX)
 trap 'rm -rf "$temp"' EXIT
 temp=$(realpath "$temp")
 export LC_ALL=C TZ=UTC
 umask 022
 
-sed -n '/^Files-Excluded:/,/^[^ ]/{s/^ //p;}' debian/copyright >"$temp/exclusions"
-set -- .
+/usr/bin/python3 -c '
+from debian.deb822 import Deb822
+with open("debian/copyright", "rb") as source:
+    for path in Deb822(source)["Files-Excluded"].split():
+        print(path)
+' >"$temp/exclusions"
+excludes=(.)
 while read -r file; do
     git cat-file -e "$commit:$file"
-    set -- "$@" ":(exclude)$file"
+    excludes+=(":(exclude)$file")
 done <"$temp/exclusions"
-test "$#" -gt 1
+test "${#excludes[@]}" -gt 1
 archive="psboot_$version.orig"
-git archive --format=tar --prefix="psboot-$version/" "$commit" -- "$@" |
+git archive --format=tar --prefix="psboot-$version/" "$commit" -- "${excludes[@]}" |
     xz -T1 >"$temp/$archive.tar.xz"
 
 # The EFI handover requires the exact bootefi interface targeted by the shim.
@@ -51,10 +61,45 @@ CHECKSUMS
 )
 dpkg-source -x "$wpa/wpa_2.11-10.dsc" "$temp/hostap"
 cp "$temp/hostap/debian/copyright" "$temp/hostap/COPYING.Debian"
-tar -C "$temp" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$stamp" \
-    --exclude=hostap/debian --exclude=hostap/.pc -cf - hostap |
-    xz -T1 >"$temp/$archive-hostap.tar.xz"
+# The remote set needs a static multi-call binary with upstream's localoptions.h.
+dropbear=${PSBOOT_DROPBEAR_DIR:-$temp}
+if [ -z "${PSBOOT_DROPBEAR_DIR:-}" ]; then
+    (cd "$dropbear" && apt-get source --download-only dropbear=2026.95-1)
+fi
+(cd "$dropbear" && sha256sum -c - <<'CHECKSUMS'
+116ac8fd536d73ecdd48de6e079b7764ae9f4347a8ddea4b7810ed528a165576  dropbear_2026.95-1.dsc
+931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36  dropbear_2026.95.orig.tar.bz2
+4a85834087edf47a70a15fa6fef43af16b6792194f1fb58d95d16b631f3e86d6  dropbear_2026.95.orig.tar.bz2.asc
+bf7adf239e70eddcc035bd6c51aa3a632de18ef7ac5e17298a576cf27eb24051  dropbear_2026.95-1.debian.tar.xz
+CHECKSUMS
+)
+dpkg-source -x "$dropbear/dropbear_2026.95-1.dsc" "$temp/dropbear"
+cp "$temp/dropbear/debian/copyright" "$temp/dropbear/COPYING.Debian"
+
+# Keep the rasterizer selected by the release lockfile, including all license notices.
+read -r font_version font_sha < <(git show "$commit:Cargo.lock" | python3 -c '
+import sys, tomllib
+font, = (p for p in tomllib.load(sys.stdin.buffer)["package"] if p["name"] == "fontdue")
+print(font["version"], font["checksum"])
+')
+font=fontdue-$font_version
+crate=${PSBOOT_FONTDUE_CRATE:-$temp/$font.crate}
+if [ -z "${PSBOOT_FONTDUE_CRATE:-}" ]; then
+    curl -fsSL "https://static.crates.io/crates/fontdue/$font.crate" -o "$crate"
+fi
+printf '%s  %s\n' "$font_sha" "$crate" | sha256sum -c -
+tar -xf "$crate" -C "$temp" "$font"/{Cargo.toml,Cargo.toml.orig,src,licenses,LICENSE-APACHE,LICENSE-MIT,LICENSE-ZLIB,README.md}
+mv "$temp/$font" "$temp/fontdue"
+
+for name in hostap dropbear fontdue; do
+    tar -C "$temp" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$stamp" \
+        --exclude="$name/debian" --exclude="$name/.pc" -cf - "$name" |
+        xz -T1 >"$temp/$archive-$name.tar.xz"
+done
 for f in "$temp/$archive"*.tar.xz; do
     test -s "$f"
     mv "$f" ../
 done
+if [ "$#" -eq 1 ]; then
+    debian/source-tree "$1"
+fi

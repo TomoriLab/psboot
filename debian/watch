@@ -4,5 +4,5 @@ Template: GitHub
 Owner: psboot-dev
 Project: psboot
 Dversion-Mangle: s/\+dfsg\d*$//
-Repacksuffix: +dfsg2
+Repacksuffix: +dfsg
 Compression: xz

@@ -2,7 +2,7 @@
 set -eu
 esp=$(mktemp -d)
 trap 'rm -rf "$esp"' EXIT
-psbootctl --help | grep -q 'psbootctl install'
+psbootctl --help | grep -F 'psbootctl install' >/dev/null
 psbootctl --esp "$esp" config set quiet psboot.entry=example
 grep -Fx 'quiet psboot.entry=example' "$esp/psboot/config"
 psbootctl --esp "$esp" config unset quiet

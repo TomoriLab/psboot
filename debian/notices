@@ -30,9 +30,14 @@ missing = sources.difference(notices)
 if missing:
     sys.exit(f"Missing installed notices for {sorted(missing)}")
 
-hostap, uboot = map(Path, sys.argv[1:])
+hostap, uboot, dropbear, fontdue = map(Path, ("hostap", "uboot", "dropbear", "fontdue"))
 with (work / "NOTICE").open("wb") as output:
     for title, path in [("WPA supplicant", hostap / "COPYING.Debian"),
+                        ("Dropbear", dropbear / "COPYING.Debian"),
+                        ("Dropbear upstream", dropbear / "LICENSE"),
+                        ("fontdue", fontdue / "LICENSE-APACHE"),
+                        ("fontdue authors", fontdue / "LICENSE-MIT"),
+                        *((str(path), path) for path in sorted((fontdue / "licenses").glob("*/*")) if path.is_file()),
                         ("U-Boot", uboot / "Licenses/README"),
                         ("U-Boot exceptions", uboot / "Licenses/Exceptions"),
                         *((f"{name} {version}", notices[(name, version)]) for name, version in sorted(notices))]:

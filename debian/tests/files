@@ -1,7 +1,17 @@
 #!/bin/sh
 set -eu
 dpkg-query -W -f='${db:Status-Status}\n' psboot | grep -Fx installed
-for file in /usr/share/doc/psboot/README.Debian /usr/share/doc/psboot/README.md.gz; do
+# dh_compress chooses whether to gzip documentation based on its size.
+for source in debian/README.Debian README.md debian/copyright; do
+    file=/usr/share/doc/psboot/${source##*/}
+    if [ -f "$file.gz" ]; then
+        test ! -e "$file"
+        file=$file.gz
+        gzip -t "$file"
+        gzip -dc "$file" | cmp "$source" -
+    else
+        cmp "$source" "$file"
+    fi
     test -s "$file"
     dpkg-query -S "$file" | grep -Fx "psboot: $file"
 done

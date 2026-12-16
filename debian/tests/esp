@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Exercise self-update on a disposable copy, never on the installed tool."""
+"""Exercise updates on a temporary ESP with an isolated copy of psbootctl."""
 
 import gzip
 from pathlib import Path
@@ -9,21 +9,28 @@ import subprocess
 import tempfile
 
 
-def image(version):
+def image(version, certificate=False):
     # A non-bootable PE fixture has just the sections read by psbootctl.
     sections = [
         (b".linux", b"#### LoaderInfo: psboot-stub 0.1.0 ####"),
         (b".psbver", version.encode()),
-        (b".psbctl", gzip.compress(b"deliberately different test data")),
+        (b".psbctl", gzip.compress(original, compresslevel=1)),
     ]
     data = bytearray(512)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 60, 64)
     struct.pack_into("<4sHH", data, 64, b"PE\0\0", 0, len(sections))
+    struct.pack_into("<H", data, 64 + 20, 240)
+    struct.pack_into("<H", data, 88, 0x20B)
+    struct.pack_into("<I", data, 88 + 108, 16)
     for index, (name, content) in enumerate(sections):
-        struct.pack_into("<8sIIII", data, 88 + 40 * index, name, len(content),
+        struct.pack_into("<8sIIII", data, 88 + 240 + 40 * index, name, len(content),
                          0, len(content), len(data))
         data.extend(content)
+    if certificate:
+        # A nonempty PE security directory must block unattended replacement.
+        struct.pack_into("<II", data, 88 + 144, len(data), 8)
+        data.extend(struct.pack("<IHH", 8, 0x200, 2))
     return data
 
 
@@ -42,14 +49,53 @@ with tempfile.TemporaryDirectory() as directory:
             raise SystemExit(f"{args}: psbootctl modified its own installation")
 
     old, new = root / "old.efi", root / "new.efi"
-    old.write_bytes(image("0.1.0+9"))
-    new.write_bytes(image("0.1.0+10"))
+    old.write_bytes(image("0.1.1+debian.9"))
+    new.write_bytes(image("0.1.1+debian.10"))
     run("--graceful", "update", old)
     assert not list(esp.iterdir())
     run("install", old)
     installed, = (esp / "EFI/BOOT").glob("BOOT*.EFI")
     assert installed.read_bytes() == old.read_bytes()
+    plugins = esp / "psboot/plugins"
+    plugins.mkdir(parents=True)
+    managed = plugins / "psboot-x86_64-files.psb"
+    custom = plugins / "custom.psb"
+    managed.write_bytes(b"old")
+    custom.write_bytes(b"local")
+    (root / managed.name).write_bytes(b"new")
+    (root / "extra.psb").write_bytes(b"not deployed")
+    shim = esp / "psboot/uboot-shim"
+    shim.write_bytes(b"old")
+    (root / shim.name).write_bytes(b"new")
     run("update", new)
     assert installed.read_bytes() == new.read_bytes()
+    assert managed.read_bytes() == shim.read_bytes() == b"new"
+    assert custom.read_bytes() == b"local" and not (plugins / "extra.psb").exists()
     run("update", old)
     assert installed.read_bytes() == new.read_bytes()
+
+    # Check every copy before writing any loader, shim or plugin.
+    protected = image("0.1.1+debian.9", certificate=True)
+    installed.write_bytes(protected)
+    other = esp / "EFI/psboot/psboot.efi"
+    other.parent.mkdir()
+    other.write_bytes(old.read_bytes())
+    managed.write_bytes(b"local plugin")
+    shim.write_bytes(b"local shim")
+    run("--graceful", "update", new)
+    assert installed.read_bytes() == protected, "replaced an image with a PE certificate table"
+    assert other.read_bytes() == old.read_bytes(), "partially updated a protected ESP"
+    assert managed.read_bytes() == b"local plugin" and shim.read_bytes() == b"local shim"
+
+    # Do not advance an unattended update if its kernel-specific plugin is absent.
+    installed.write_bytes(old.read_bytes())
+    (root / managed.name).unlink()
+    attempt = subprocess.run([tool, "--esp", esp, "--no-variables", "--graceful", "update", new],
+                             capture_output=True, text=True)
+    status = subprocess.check_output([tool, "--esp", esp, "status"], text=True)
+    if "Secure Boot: on" in status.splitlines():
+        assert attempt.returncode == 0 and "protected ESP:" in attempt.stdout, attempt
+    else:
+        assert attempt.returncode != 0 and managed.name in attempt.stderr, attempt
+    assert installed.read_bytes() == other.read_bytes() == old.read_bytes()
+    assert managed.read_bytes() == b"local plugin" and shim.read_bytes() == b"local shim"

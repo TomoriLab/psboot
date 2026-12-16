@@ -11,7 +11,7 @@ esac
 work="$PWD/debian/work"
 tools="$work/artifacts"
 out="$work/release"
-export PSBOOT_NATIVE_BUILDER="$work/native-builder"
+export PSBOOT_BUILD="$work/native-builder"
 export PSBOOT_JOBS=1
 for option in ${DEB_BUILD_OPTIONS:-}; do
     case "$option" in parallel=*) PSBOOT_JOBS=${option#parallel=} ;; esac
@@ -22,28 +22,14 @@ export KBUILD_BUILD_USER=debian KBUILD_BUILD_HOST=psboot KBUILD_BUILD_VERSION=1 
 export CROSS_COMPILE="$DEB_HOST_GNU_TYPE-"
 export KERNEL_TREE="$work/linux"
 export PSBOOT_SHIM_TARGET="$work/cargo/uboot-shim-pc"
-export PSBOOT_UBOOT_SOURCE
 export TMPDIR="$work/tmp"
 mkdir -p "$TMPDIR"
-unset SIGN_KEY SIGN_CERT UKIFY_ARGS PSBOOT_INSTALLER PSBOOT_INSTALLER_CONF PSBOOT_LOGO \
-    SETS KVER FIRMWARE INITRD_ONLY BUSYBOX PSBOOT_APPLE UBOOT_SHIM
-# A checkout can also be built directly after debian/orig-tar.
-component() {
-    local name=$1
-    if [ -d "$PWD/$name" ]; then
-        echo "$PWD/$name"
-    else
-        local path="$work/sources/$name"
-        mkdir -p "$path"
-        tar -xf "../psboot_${DEB_VERSION%-*}.orig-$name.tar.xz" -C "$path" --strip-components=1
-        echo "$path"
-    fi
-}
-PSBOOT_UBOOT_SOURCE=$(component uboot)
-hostap=$(component hostap)
+export PSBOOT_UBOOT_SOURCE="$PWD/uboot"
+export PSBOOT_DROPBEAR_SOURCE="$PWD/dropbear"
+hostap="$PWD/hostap"
 test -s "$PSBOOT_UBOOT_SOURCE/Makefile"
 test -s "$hostap/wpa_supplicant/Makefile"
-debian/notices "$hostap" "$PSBOOT_UBOOT_SOURCE"
+test -s "$PSBOOT_DROPBEAR_SOURCE/configure"
 
 build_kernel() (
     # Kbuild makes an ephemeral key for its modules. Never ship or reuse it.
@@ -53,13 +39,16 @@ build_kernel() (
     bash build/kernel.sh "$work/kernel"
 )
 
-build_shim() {
+build_shim() (
+    case " ${DEB_BUILD_OPTIONS:-} " in
+        *" noopt "*) export CARGO_PROFILE_RELEASE_OPT_LEVEL=0 CARGO_PROFILE_RELEASE_LTO=true ;;
+    esac
     # Firmware must not inherit the native Linux linker arguments.
     RUSTFLAGS="--sysroot=$work/sysroot -C panic=abort --remap-path-prefix=$PWD=/usr/src/psboot" \
         sh uefi/build.sh "$out/uboot-shim" "$ARCH"
-}
+)
 
-build_wifi() {
+build_wifi() (
     local tree="$work/hostap" compiler="$DEB_HOST_GNU_TYPE-gcc"
     mkdir -p "$tree"
     cp -a "$hostap"/{src,wpa_supplicant} "$tree/"
@@ -79,7 +68,7 @@ EOF
     chmod 755 "$tree/cc"
     LDFLAGS="-static $LDFLAGS" make -s -C "$dir" -j"$PSBOOT_JOBS" CC="$tree/cc" wpa_supplicant
     "$DEB_HOST_GNU_TYPE-strip" -o "$work/wpa_supplicant" "$dir/wpa_supplicant"
-}
+)
 
 assemble() {
     local prefix="psboot-$ARCH"
@@ -98,6 +87,7 @@ assemble() {
     export PSBOOT_FILES="$tools/libpsboot_files.so" PSBOOT_BOOTC="$tools/libpsboot_bootc.so"
     export PSBOOT_WINDOWS="$tools/libpsboot_windows.so" PSBOOT_WINPE="$tools/psboot-winpe.exe"
     export PSBOOT_HTTPS="$out/psboot-https-$ARCH.so" PSBOOT_LIVE="$out/psboot-live-$ARCH"
+    export DROPBEAR="$work/remote/dropbear"
     export WPA_SUPPLICANT="$work/wpa_supplicant" PSBOOTCTL="$out/psbootctl-$ARCH"
     export STUB="$out/psboot-stub-$ARCH.efi" BUSYBOX=/usr/bin/busybox
     if [ "$ARCH" = aarch64 ]; then
@@ -106,16 +96,16 @@ assemble() {
         export UBOOT_SHIM="$out/uboot-shim"
     fi
     # Generate all optional plugins first, then keep the default sets inside the full image.
-    WITH='' NAME="$prefix-minimal" "$PSBOOT_NATIVE_BUILDER" "$out/psboot" "$work/kernel" "$out"
-    export WITH=bt,keymap,net,pad,wifi
-    NAME="$prefix" "$PSBOOT_NATIVE_BUILDER" "$out/psboot" "$work/kernel" "$out"
+    PSBOOT_WITH='' PSBOOT_NAME="$prefix-minimal" "$PSBOOT_BUILD" "$out/psboot" "$work/kernel" "$out"
+    export PSBOOT_WITH=bt,keymap,net,pad,wifi
+    PSBOOT_NAME="$prefix" "$PSBOOT_BUILD" "$out/psboot" "$work/kernel" "$out"
     sh build/esp.sh "$out" "$ARCH" "$out/uboot-shim"
     cd "$out"
     ln -s "$prefix.efi" psboot.efi
     mkdir plugins
     for file in "$prefix"-*.psb; do
         setname=${file#"$prefix-"}
-        case ",$WITH," in *",${setname%.psb},"*) continue ;; esac
+        case ",$PSBOOT_WITH," in *",${setname%.psb},"*) continue ;; esac
         ln -s "../$file" "plugins/$file"
     done
     find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs sha256sum > "$work/SHA256SUMS"
@@ -123,9 +113,15 @@ assemble() {
 }
 
 # The work directory is private to this build. Never reuse stale module trees.
-rm -rf "$work/linux" "$work/kernel" "$work/hostap" "$out"
+rm -rf "$work/linux" "$work/kernel" "$work/hostap" "$work/remote" "$out"
 mkdir -p "$out"
-build_kernel
+bash build/dropbear.sh "$work/remote"
+test -s "$work/remote/dropbear"
 build_shim
+if [ "$DEB_HOST_ARCH" = amd64 ]; then
+    debian/build-tools record-shim
+fi
+debian/notices
 build_wifi
+build_kernel
 assemble

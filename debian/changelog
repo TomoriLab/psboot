@@ -1,9 +1,10 @@
-psboot (0.1.0~git20261215.911b92464af9+dfsg2-1) UNRELEASED; urgency=medium
+psboot (0.1.1+dfsg-1) UNRELEASED; urgency=medium
 
-  * Initial packaging of PSBoot for amd64 and arm64.
-  * Build the standard and minimal images, plugins, installer and platform
-    tools from source. Include the pinned U-Boot and Debian WPA sources.
-  * Rebuild font data from Debian packages and regenerate the WIM fixture.
-  * Keep boot integration opt-in and disable executable self-updates.
+  * Initial Debian packaging of PSBoot 0.1.1 for amd64 and arm64.
+  * Build the host tools, platform binaries, boot images and plugins
+    offline from source, including the remote plugin and upstream font
+    renderer. Rebuild fonts and the WIM test fixture.
+  * Leave boot integration disabled by default and protect signed images
+    during unattended updates.
 
- -- Euiseo Cha <escha@zeroday0619.dev>  Tue, 15 Dec 2026 19:45:00 +0900
+ -- Euiseo Cha <escha@zeroday0619.dev>  Wed, 16 Dec 2026 17:59:23 +0000

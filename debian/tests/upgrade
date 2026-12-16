@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+"""Check the update service against actual UKIs on a disposable ESP."""
+
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+payload = Path("/usr/lib/psboot")
+image = payload / "psboot.efi"
+
+
+def run(*args):
+    output = subprocess.run(args, text=True, capture_output=True)
+    if output.returncode:
+        raise SystemExit(f"{args}: {output.stdout}{output.stderr}")
+    return output.stdout
+
+
+def previous_uki():
+    # Change only the release ID. Keep a real EFI application and kernel.
+    data = bytearray(image.read_bytes())
+    pe = struct.unpack_from("<I", data, 60)[0]
+    count = struct.unpack_from("<H", data, pe + 6)[0]
+    table = pe + 24 + struct.unpack_from("<H", data, pe + 20)[0]
+    for i in range(count):
+        name, size, _, _, offset = struct.unpack_from("<8sIIII", data, table + i * 40)
+        if name.rstrip(b"\0") == b".psbver":
+            assert size >= 5 and offset + size <= len(data)
+            data[offset:offset + size] = b"0.0.0".ljust(size)
+            return data
+    raise SystemExit("Missing PSBoot version section")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    esp = root / "esp"
+    esp.mkdir()
+    os.environ["SYSTEMD_ESP_PATH"] = str(esp)
+    os.environ.pop("PSBOOT_EFI", None)
+    old = root / "old.efi"
+    old.write_bytes(previous_uki())
+    run("psbootctl", "--no-variables", "--removable", "--plugins", payload / "plugins", "install", old)
+    installed, = (esp / "EFI/BOOT").glob("BOOT*.EFI")
+    managed, = (esp / "psboot/plugins").glob("psboot-*-files.psb")
+    custom = managed.with_name("local.psb")
+    custom.write_bytes(b"local")
+    shim = esp / "psboot/uboot-shim"
+    secure = "Secure Boot: on" in run("psbootctl", "status").splitlines()
+
+    def service():
+        return run("psbootctl", "--graceful", "update", image)
+
+    managed.write_bytes(b"previous plugin")
+    shim.write_bytes(b"previous shim")
+    result = service()
+    if secure:
+        assert "protected ESP:" in result
+        assert installed.read_bytes() == old.read_bytes()
+        assert managed.read_bytes() == b"previous plugin" and shim.read_bytes() == b"previous shim"
+    else:
+        assert installed.read_bytes() == image.read_bytes()
+        assert managed.read_bytes() == (payload / managed.name).read_bytes()
+        assert shim.read_bytes() == (payload / "uboot-shim").read_bytes()
+    assert custom.read_bytes() == b"local"
+
+    # Never enroll the test key. The package must leave signed loaders alone
+    # even on firmware that is not currently enforcing Secure Boot.
+    key, cert = root / "key", root / "cert"
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=PSBoot disposable update test", "-keyout", key, "-out", cert)
+    installed.unlink()
+    run("sbsign", "--key", key, "--cert", cert, "--output", installed, old)
+    run("sbverify", "--cert", cert, installed)
+    signed = installed.read_bytes()
+    managed.write_bytes(b"locally signed plugin")
+    shim.write_bytes(b"local shim")
+    assert "protected ESP:" in service()
+    for source in (image, image.resolve()):
+        attempt = subprocess.run(["psbootctl", "update", source], capture_output=True, text=True)
+        assert attempt.returncode and "protected ESP:" in attempt.stderr, attempt
+    assert installed.read_bytes() == signed
+    assert managed.read_bytes() == b"locally signed plugin" and shim.read_bytes() == b"local shim"
+    assert custom.read_bytes() == b"local"
+    run("sbverify", "--cert", cert, installed)
+    print(f"Verified update policy with Secure Boot {'on' if secure else 'off'}")

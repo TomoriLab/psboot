@@ -1,0 +1,40 @@
+Description: Use the Debian Dropbear source and target compiler
+ Build the same public-key-only multi-call binary as upstream. Use
+ the Debian target C library and honour the cross prefix. Configure
+ only the temporary copy of the unpacked source.
+Forwarded: not-needed
+Last-Update: 2026-12-17
+
+--- a/build/dropbear.sh
++++ b/build/dropbear.sh
+@@ -12,13 +12,7 @@
+ W="$(mktemp -d)"
+ trap 'rm -rf "$W"' EXIT
+ mkdir -p "$OUT" "$W/src"
+-if [ -n "${PSBOOT_SOURCES:-}" ]; then
+-    tar -xzf "$PSBOOT_SOURCES/dropbear-$REV.tar.gz" -C "$W/src" --strip-components=1
+-else
+-    git -C "$W/src" init -q
+-    git -C "$W/src" fetch -q --depth 1 https://github.com/mkj/dropbear "$REV"
+-    git -C "$W/src" checkout -q FETCH_HEAD
+-fi
++cp -a "${PSBOOT_DROPBEAR_SOURCE:?Missing unpacked Dropbear source}/." "$W/src/"
+ cat > "$W/src/localoptions.h" << 'EOF'
+ #define DROPBEAR_SVR_PASSWORD_AUTH 0
+ #define DROPBEAR_SVR_LOCALTCPFWD 0
+@@ -29,10 +23,13 @@
+ #define DO_MOTD 0
+ EOF
+ cd "$W/src"
+-./configure -q CC=musl-gcc --enable-static --disable-zlib --disable-shadow --disable-lastlog \
++export CFLAGS="$CFLAGS -ffile-prefix-map=$W/src=/usr/src/psboot/dropbear"
++./configure -q --build="$DEB_BUILD_GNU_TYPE" --host="$DEB_HOST_GNU_TYPE" \
++    CC="${CROSS_COMPILE}gcc" AR="${CROSS_COMPILE}ar" RANLIB="${CROSS_COMPILE}ranlib" \
++    --enable-static --enable-bundled-libtom --disable-zlib --disable-shadow --disable-lastlog \
+     --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx --disable-loginfunc --disable-pututline \
+     --disable-pututxline > "$W/configure.log" 2>&1 || { tail -30 "$W/configure.log"; exit 1; }
+ make -s -j"${PSBOOT_JOBS:-$(nproc)}" PROGRAMS="dropbear dropbearkey" MULTI=1 > "$W/make.log" 2>&1 ||
+     { tail -30 "$W/make.log"; exit 1; }
+-strip -o "$OUT/dropbear" dropbearmulti
++"${CROSS_COMPILE}strip" -o "$OUT/dropbear" dropbearmulti
+ ls -l "$OUT"

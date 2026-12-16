@@ -1,0 +1,18 @@
+#!/bin/sh
+# Keep post-release upstream commits out of the source package.
+set -eu
+test "$#" -eq 1 || { echo "Usage: debian/source-tree new-directory" >&2; exit 2; }
+for path in debian/work debian/tmp debian/psboot debian/cargo_home debian/cargo_registry debian/.debhelper debian/*.substvars; do
+    if [ -e "$path" ]; then
+        echo "debian/source-tree: clean the build tree first ($path)" >&2
+        exit 1
+    fi
+done
+version=$(dpkg-parsechangelog -S Version)
+orig="../psboot_${version%-*}.orig"
+mkdir "$1"
+tar -C "$1" --strip-components=1 -xf "$orig.tar.xz"
+for name in uboot hostap dropbear fontdue; do
+    tar -C "$1" -xf "$orig-$name.tar.xz"
+done
+cp -a debian "$1/"

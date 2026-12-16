@@ -54,6 +54,8 @@ def targets():
 
 
 def relationships(directory):
+    if not any((directory / "deps").glob("*.d")):
+        raise SystemExit(f"No Cargo dependency records in {directory}")
     # dh-rust reads the dep-info for this program, never the workspace tests.
     output = Path("debian/psboot.substvars")
     output.unlink(missing_ok=True)
@@ -182,8 +184,21 @@ def build_all():
         add_source(package)
     if not any(s.startswith("rust-libc ") for s in fields["cargo:Static-Built-Using"]):
         raise SystemExit("dh-rust did not find the linked Rust sources")
+    save_relationships()
+
+
+def save_relationships():
     (work / "rust.substvars").write_text("".join(
         key + "=" + ", ".join(sorted(deps)) + "\n" for key, deps in fields.items()))
+
+
+def record_shim():
+    # U-Boot must exist before Cargo can link the final PC shim.
+    for line in (work / "rust.substvars").read_text().splitlines():
+        key, value = line.split("=", 1)
+        fields[key].update(item.strip() for item in value.split(",") if item.strip())
+    relationships(Path(os.environ["PSBOOT_SHIM_TARGET"]) / "x86_64-unknown-none/release")
+    save_relationships()
 
 
 def tests():
@@ -206,4 +221,4 @@ def install():
 
 
 if __name__ == "__main__":
-    {"build": build_all, "test": tests, "install": install}[sys.argv[1]]()
+    {"build": build_all, "record-shim": record_shim, "test": tests, "install": install}[sys.argv[1]]()

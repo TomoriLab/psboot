@@ -1,55 +1,73 @@
 PSBoot source package
 =====================
 
-This package builds PSBoot for amd64 and arm64 from
-https://github.com/psboot-dev/psboot at
-911b92464af9cd6b2513c4dc4f8bb22e8dbe214c (2026-12-15 12:49:24 KST).
-Upstream publishes a moving nightly tag. The snapshot sorts before the
-prospective 0.1.0 release. The second repack adds the U-Boot and WPA
-source components to the source package. The previous host-only package
-had the suffix +dfsg. Keep the UNRELEASED entry until the first upload.
+Upstream-Tag: v0.1.1
+Upstream-Commit: b4cebc1d068bc7058945008d8460fa05849a0945
 
 Source preparation
 ------------------
 
-In the packaging/debian checkout with a Debian sid deb-src entry, run
+Keep debian/ on the packaging/debian branch of the packaging repository.
+The upstream project uses Rust and shell. The Python helpers here are
+specific to Debian and are not installed as user commands.
 
-    debian/orig-tar
+Use a clean packaging checkout with git, curl, Python 3.11 or newer,
+python3-debian, xz-utils, dpkg-dev and sid deb-src entries. Fetch both
+histories. Compare the old packaged commit with the release itself,
+even if later commits have already been merged into the packaging branch.
+
+    git fetch --no-tags origin packaging/debian
+    git fetch --no-tags https://github.com/psboot-dev/psboot.git refs/tags/v0.1.1:refs/tags/v0.1.1
+    git diff --stat 911b92464af9cd6b2513c4dc4f8bb22e8dbe214c v0.1.1
     dpkg-parsechangelog -S Version
+    debian/orig-tar ../psboot-0.1.1+dfsg
+    cd ../psboot-0.1.1+dfsg
     debian/check-targets
     dpkg-buildpackage -S -us -uc
 
-The only networked preparation is debian/orig-tar. To use an existing
-U-Boot git checkout and a directory with the three Debian WPA source
-files, set PSBOOT_UBOOT_REPO and PSBOOT_WPA_DIR respectively. These
-inputs are pinned and verified by the script. Do not run the upstream
-release driver in debian/rules. It normally downloads rustup components
-and source tarballs. Source-only inspection without installed build
-dependencies may use -d. Record that exception in the build report.
+The optional directory must be new. The script creates the original
+tarballs beside the checkout. When reusing those archives, run
+debian/source-tree ../psboot-0.1.1+dfsg instead of debian/orig-tar.
+Build from that exported tree. This keeps post-release changes in the
+checkout out of the source package. Source-only inspection without the
+build dependencies can use -d. Record that exception in the build report.
 
-The .dsc refers to three original tarballs. Keep them together.
+Only debian/orig-tar fetches sources. It verifies the release tag against
+the full commit above. Keep all five original archives with the .dsc.
+debian/gbp.conf lists the four additional components for gbp import-orig
+and pristine-tar. To prepare the source offline, set PSBOOT_UBOOT_REPO
+to a git repository containing the pinned object, PSBOOT_WPA_DIR and
+PSBOOT_DROPBEAR_DIR to directories containing the respective Debian
+source packages and PSBOOT_FONTDUE_CRATE to the original .crate file.
 
-* The main tarball comes from git archive at the commit above, minus
-  the five Files-Excluded paths. debian/source/local-options accounts
-  for the excluded files and separately supplied component directories
-  when working directly from git. The source tree extracted by
-  dpkg-source contains the components.
+* The main tarball comes from git archive at the tagged commit minus
+  the paths in Files-Excluded. The control files and patches are in the
+  Debian tarball. The version is the release plus the repack suffix
+  and Debian revision. The bootloader and both UKIs identify themselves
+  as 0.1.1+debian.1 so psbootctl can order Debian revisions.
 * orig-uboot is a git archive of https://github.com/u-boot/u-boot at
   d1caced3a435607435cb7969e34499051a4ac1e6, pinned by uefi/u-boot.rev.
-  It excludes unused documentation, fonts and test data. The U-Boot
-  source in sid (2025.01) lacks the initrd form of bootefi used by the
-  shim. PSBoot applies uefi/u-boot.patch to a temporary source tree.
-* orig-hostap is extracted from Debian wpa 2:2.11-10 with the Debian
-  patches applied. Its source descriptor and input hashes are checked
-  before extraction. COPYING.Debian preserves the detailed copyright
-  file. The boot image needs a static nl80211 supplicant.
+  It excludes unused documentation, fonts and test data. PSBoot needs
+  the initrd form of bootefi. The shim builds from a temporary copy with
+  uefi/u-boot.patch applied.
+* orig-hostap and orig-dropbear come from Debian wpa 2:2.11-10 and
+  dropbear 2026.95-1. Check the .dsc and input files against the SHA256
+  values in debian/orig-tar before extraction. Both include Debian fixes
+  and COPYING.Debian. Build the static nl80211 supplicant and the
+  public-key-only Dropbear multi-call program from source. hostapd
+  serves the upstream Wi-Fi test rig and is not a release payload.
+* orig-fontdue contains the fontdue 0.9.5 sources and licenses verified
+  against the tagged Cargo.lock. The published crate is not packaged in
+  sid. Use the upstream std map and SIMD features with Debian ttf-parser
+  to avoid hashbrown 0.15. Replace this component with a Debian crate
+  when available. The embedded xi-unicode tables were generated from
+  Unicode LineBreak-10.0.0.txt by xi-unicode's mk_tables.py.
 
-When refreshing the package, fetch the packaging branch and upstream
-separately. Compare the previous packaged commit with the new upstream
-commit even if the branch has already advanced. Update the pin, UTC
-BUILD timestamp in debian/rules, KST version, changelog, patches and
-this file. Verify ordering with dpkg --compare-versions. Review both
-additional components for security updates and source changes.
+For each new release, review the component revisions and licenses, update
+the tag and commit here, and check the upstream manifests against sid.
+Check version ordering with dpkg --compare-versions. Refresh only the
+patches still needed by that release. Keep the initial entry UNRELEASED
+until the first upload.
 
 Build inputs
 ------------
@@ -73,15 +91,17 @@ licensing information before the release is assembled.
 
 rust-src supplies core, compiler_builtins and alloc for UEFI, WinPE and
 the x86_64 shim. RUSTC_BOOTSTRAP is limited to this standard library
-build. Under noopt, the application crates use opt-level 0. The minimal
+build. Under noopt, application crates use opt-level 0. The minimal
 sysroot keeps size optimisation and WinPE uses thin LTO to discard unused
-CRT references. Kbuild and U-Boot retain their architecture constraints.
-nocheck skips the Rust test suites and the WIM fixture. Image integrity
-checks are always required.
+CRT references. Only the final uboot-shim-pc crate keeps opt-level s
+with full LTO. Otherwise the linker emits absolute pointers in .data,
+which the relocatable shim cannot use. Kbuild and U-Boot retain their
+architecture constraints. The build option nocheck skips the Rust test
+suites and the WIM fixture. Image integrity checks are always required.
 
 debian/build-images builds linux-source-7.3 using the upstream architecture
-configuration and validates the requested options. Debian 7.3.9 was used
-in place of upstream's 7.3.8. Rebuild the package when Debian updates
+configuration and validates the requested options. Debian 7.3.9 matches
+kernel/version. Rebuild the package when Debian updates
 its kernel, TLS libraries, embedded CA set, BusyBox or static dependencies.
 Kbuild signs modules with a fresh per-build key. The private key is
 discarded. Because of these signatures, independent kernel images and
@@ -92,9 +112,12 @@ Assets
 ------
 
 debian/prepare subsets the packaged Inter fonts and extracts the
-printable ASCII glyphs from Terminus Bold 10x18. The UI uses ab_glyph
-and resvg from Debian. The HTTPS plugin and installer embed the Mozilla
-bundle from ca-certificates without importing local administrator roots.
+printable ASCII glyphs from Terminus Bold 10x18. The UI uses upstream
+fontdue without changes to glyph positioning. Debian has resvg 0.48 and
+uefi-raw 0.17 instead of the upstream 0.50 and 0.13. Check SVG rendering,
+the EFI stub and the test driver on both architectures when refreshing
+these patches. The HTTPS plugin and installer embed the Mozilla bundle
+from ca-certificates without importing local administrator roots.
 The logo BMPs and SVG sources are in the source package. Rebuild the
 bitmaps following crates/psboot-logo/src/lib.rs using librsvg2-bin and
 ImageMagick. The WIM test uses generated inert data and wimlib with
@@ -128,6 +151,11 @@ With an unprivileged sid build environment on amd64, run
 The cross build does not run arm64 code. Repeat installation and runtime
 tests on arm64 or under system emulation.
 
+The upgrade test creates a temporary key and signs an older copy of the
+packaged UKI. It uses a disposable ESP and never enrolls keys. Check both
+the default symlink and the architecture-specific path. With Secure Boot
+off, an unsigned installation also exercises the plugin and shim refresh.
+
 The luks autopkgtest installs cryptsetup-bin only in a machine-isolated
 testbed. It builds psboot-dm offline in a temporary workspace and runs
 the ignored luks::tests::volume_keys case on temporary files. The
@@ -135,8 +163,8 @@ unshare backend skips it. To run it with a prepared sid QEMU image, use
 
     autopkgtest --no-built-binaries --test-name=luks "$dsc" -- qemu --ram-size=4096 sid.img
 
-Run the remaining privileged Rust tests in a
-disposable VM with no physical disks attached. These cases use loop
+Run the remaining privileged Rust tests in a disposable VM with no
+physical disks attached. These cases use loop
 devices, mounts, LVM, keyrings and temporary files. The ignored HTTPS
 server test needs its own local CA and a loopback server.
 
@@ -149,11 +177,17 @@ unzip on the test runner. From the directory created above, run
             src/debian/tests/boot "$arch" "$arch/usr/lib/psboot" "$mode" "$arch-$mode"
         done
     done
-    src/debian/tests/boot amd64 amd64/usr/lib/psboot secure amd64-secure
+    for arch in amd64 arm64; do
+        src/debian/tests/boot "$arch" "$arch/usr/lib/psboot" secure "$arch-secure"
+    done
 
-The secure test also needs python3-virt-firmware, swtpm, openssl and
-sbsigntool. It signs temporary copies, uses a private OVMF variable
-store and reads SecureBoot and virtual TPM PCRs in the second kernel.
+The secure tests also need python3-virt-firmware, swtpm, openssl and
+sbsigntool. They sign temporary copies, use a private OVMF or AAVMF
+variable store and read SecureBoot and virtual TPM PCRs in the second
+kernel. On arm64, kexec reserves the size declared in the Image header.
+Before signing the second kernel, the test removes only zero padding
+after the last PE section from a disposable copy so the signature fits.
+The distributed .linux and UKI files are never modified.
 No host disk or network is attached. Each run requires a fresh output
 directory and checks the second kernel's serial marker. The tests do
 not certify a physical machine, its firmware or its TPM.

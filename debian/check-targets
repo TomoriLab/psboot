@@ -1,8 +1,11 @@
 #!/usr/bin/python3
 """Catch release target drift before the expensive kernel and firmware builds."""
 
+import ast
+import configparser
 from pathlib import Path
 import re
+import subprocess
 import tomllib
 
 from debian.deb822 import Deb822
@@ -28,8 +31,19 @@ with open("debian/control", "rb") as control:
 package = source["Source"]
 compare([item["Package"] for item in binaries], [package], "binary packages")
 compare(binaries[0]["Architecture"].split(), ["amd64", "arm64"], "architectures")
-commit = re.search(r"^commit=([0-9a-f]{40})$", Path("debian/orig-tar").read_text(), re.MULTILINE)
-require(commit and f"-g{commit[1][:12]}.debian." in Path("debian/rules").read_text(), "stale build ID")
+version = subprocess.check_output(["dpkg-parsechangelog", "-S", "Version"], text=True).strip()
+release = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+require(version.rsplit("-", 1)[0] == release + "+dfsg", "changelog must match the released workspace")
+require(f"Upstream-Tag: v{release}" in lines("debian/README.source"), "stale release tag")
+gbp = configparser.ConfigParser(interpolation=None)
+gbp.read("debian/gbp.conf")
+compare(ast.literal_eval(gbp["DEFAULT"]["components"]), ["uboot", "hostap", "dropbear", "fontdue"],
+        "source components")
+sets = Path("crates/psboot-build/sets")
+compare([f.parent.name for f in sets.glob("*/set")],
+        ["apple", "base", "base-aarch64", "base-x86_64", "bootc", "bt", "files", "https", "install",
+         "keymap", "live", "logo", "net", "pad", "remote", "uefi", "wifi", "windows"], "image sets")
+require("bin DROPBEAR usr/sbin/dropbear" in lines(sets / "remote/set"), "missing remote program")
 targets = {}
 for row in lines("debian/targets.list"):
     fields = row.split()
@@ -52,7 +66,7 @@ for name, role in [("psboot", "init"), ("psboot-live", "live"), ("psboot-install
 for suffix in ("install", "manpages", "docs"):
     compare([p.stem for p in Path("debian").glob(f"*.{suffix}")], [package], suffix)
 units = Path("crates/psbootctl/rootfs/usr/lib/systemd/system")
-compare([p.name for p in units.glob("*.service")],
+compare([p.name for p in units.iterdir() if not p.is_dir()],
         ["psboot-bless.service", "psboot-health.service", "psboot-update.service"], "services")
 compare(lines(f"debian/{package}.install"),
         [*(f"usr/bin/{name}" for name in commands), "usr/lib/psboot",

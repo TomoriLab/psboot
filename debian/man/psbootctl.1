@@ -24,7 +24,12 @@ Without EFI variables it uses the removable boot path.
 .TP
 .BR update " [image.efi]"
 Update existing copies if the supplied image is newer.
-The executable in /usr/bin is managed by dpkg.
+Also refresh previously deployed plugins and the U-Boot shim from
+beside the image. Packaged images and
+.B \-\-graceful
+skip automatic replacement of signed images and systems enforcing
+Secure Boot. For a manual update, supply a trusted image path and
+matching plugins. The executable in /usr/bin is managed by dpkg.
 .TP
 .B remove
 Remove EFI/psboot/psboot.efi and its firmware entries.
@@ -62,7 +67,7 @@ Allow replacing another loader at the fallback path.
 .BI "\-\-plugins " directory
 Copy plugin archives from this directory during installation.
 Use /usr/lib/psboot/plugins with the standard packaged UKI.
-The update command does not refresh external plugins.
+Updates refresh matching files previously deployed on the ESP.
 .TP
 .B \-\-graceful
 Treat a missing ESP or absent installation as a successful update.

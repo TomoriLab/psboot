@@ -11,6 +11,9 @@ import tarfile
 import zipfile
 
 root = Path(sys.argv[1])
+version = subprocess.check_output(["dpkg-parsechangelog", "-S", "Version"], text=True).strip()
+release, revision = version.rsplit("-", 1)
+build_id = f"{release.removesuffix('+dfsg')}+debian.{revision}".encode()
 arch = sys.argv[2]
 cpu, machine, pe_machine, fallback, extra = {
     "amd64": ("x86_64", 62, 0x8664, "BOOTX64.EFI", "uefi"),
@@ -18,7 +21,7 @@ cpu, machine, pe_machine, fallback, extra = {
 }[arch]
 prefix = "psboot-" + cpu
 internal = {"bt", "keymap", "net", "pad", "wifi"}
-external = {"bootc", "files", "https", "windows", extra}
+external = {"bootc", "files", "https", "remote", "windows", extra}
 plugins = {f"{prefix}-{name}.psb" for name in internal | external}
 tools = {"psboot", f"psbootctl-{cpu}", f"psboot-build-{cpu}", f"psboot-live-{cpu}", f"psboot-install-{cpu}"}
 required = tools | plugins | {prefix + suffix for suffix in
@@ -107,7 +110,8 @@ for variant, expected in [("", internal), ("-minimal", set())]:
     check(b"#### LoaderInfo: psboot-stub " in image, f"missing PSBoot stub in {base}")
     parts = pe(image, base)
     check(parts[b".cmdline"] == b"quiet loglevel=3", f"wrong command line in {base}")
-    check(parts[b".psbver"] and gzip.decompress(parts[b".psbctl"]) == (root / f"psbootctl-{cpu}").read_bytes(),
+    check(parts.get(b".psbver") == build_id, f"wrong build ID in {base}")
+    check(gzip.decompress(parts[b".psbctl"]) == (root / f"psbootctl-{cpu}").read_bytes(),
           f"missing version or wrong embedded manager in {base}")
     kernel = parts[b".linux"]
     if arch == "arm64" and kernel[4:8] == b"zimg":
@@ -135,6 +139,8 @@ for name in sorted(internal | external):
             check(library == (root / f"psboot-https-{cpu}.so").read_bytes(), "HTTPS plugin mismatch")
     if name == "bootc":
         check(files["usr/lib/psboot/live"] == (root / f"psboot-live-{cpu}").read_bytes(), "live init mismatch")
+    if name == "remote":
+        elf(files["usr/sbin/dropbear"], "Dropbear")
     if name == "windows":
         pe(files["usr/lib/psboot/winpe.exe"], "WinPE", subsystem=2)
     if name == "uefi":
