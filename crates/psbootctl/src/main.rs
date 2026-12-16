@@ -24,7 +24,7 @@ fn usage() -> &'static str {
     "usage: psbootctl [status]               psboot on the ESP, and what booted
        psbootctl install [<psboot.efi>]  as EFI/psboot/psboot.efi, first in the firmware's BootOrder; as
                                          EFI/BOOT/BOOT<ARCH>.EFI without EFI variables, under U-Boot, or with
-                                         --removable (over another boot loader than systemd-boot: --force)
+                                         --removable (over another boot loader: --force)
        psbootctl update [<psboot.efi>]   psboot where it is on the ESP when <psboot.efi> is newer (as bootctl
                                          update: never older), with psboot/uboot-shim and the plugins that are
                                          on the ESP from beside it, and psbootctl; --graceful: no error without
@@ -38,7 +38,8 @@ fn usage() -> &'static str {
        psbootctl bless [good | bad | status]
                                          as systemd-bless-boot, for the entry psboot.counted= names
        psbootctl health                  the checks in /usr/lib/psboot/health.d and /etc/psboot/health.d
-  --esp <dir>        the ESP, else /efi, /boot/efi or /boot, the first that is FAT with EFI/ on it
+  --esp <dir>        the ESP, else $SYSTEMD_ESP_PATH, else /efi, /boot or /boot/efi, the first that is FAT with
+                     EFI/ on it
   --no-variables     no boot entry
   --graceful         (update) nothing to do without an ESP or psboot on it
   --plugins <dir>    its *.psb in psboot/plugins too
@@ -110,12 +111,20 @@ fn is_fat(p: &Path) -> bool {
 }
 
 fn esp(o: &Opts) -> Result<PathBuf> {
-    if let Some(e) = &o.esp {
-        return Ok(e.clone());
+    if let Some(e) = o.esp.clone().or_else(|| std::env::var_os("SYSTEMD_ESP_PATH").map(PathBuf::from)) {
+        return Ok(e);
     }
-    let found =
-        ["/efi", "/boot/efi", "/boot"].into_iter().map(PathBuf::from).find(|d| d.join("EFI").is_dir() && is_fat(d));
-    found.ok_or_else(|| "no ESP at /efi, /boot/efi or /boot: --esp <dir>".into())
+    let is_esp = |d: &Path| d.join("EFI").is_dir() && is_fat(d);
+    let dev = |d: &Path| fs::metadata(d).map(|m| std::os::unix::fs::MetadataExt::dev(&m)).ok();
+    let found = find_esp(is_esp, |d| dev(d).is_some() && dev(d) != d.parent().and_then(dev));
+    found.ok_or_else(|| "no ESP at /efi, /boot or /boot/efi: --esp <dir>".into())
+}
+
+/// The ESP where bootctl looks, in its order: /efi, /boot, /boot/efi; but not /boot over an ESP mounted at /boot/efi.
+fn find_esp(is_esp: impl Fn(&Path) -> bool, mounted: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let inner = Path::new("/boot/efi");
+    let skip = |d: &Path| d == Path::new("/boot") && mounted(inner) && is_esp(inner);
+    ["/efi", "/boot", "/boot/efi"].into_iter().map(Path::new).find(|&d| !skip(d) && is_esp(d)).map(Path::to_path_buf)
 }
 
 /// Whether an EFI program is psboot (its stub's LoaderInfo), or systemd-boot.
@@ -197,10 +206,18 @@ fn install(o: &Opts, given: Option<&str>) -> Result {
     let esp = esp(o)?;
     let vars = efivar::there();
     let removable = o.removable || !vars || uboot();
+    if removable && !o.removable {
+        let why = if vars { "under U-Boot" } else { "no EFI variables" };
+        println!("{why}: psboot goes where the firmware starts it without a boot entry");
+    }
     let rel = if removable { REMOVABLE } else { OWN };
     let to = esp.join(rel);
-    if fs::read(&to).is_ok_and(|b| loader_of(&b).is_none()) && !o.force {
-        return Err(format!("{} is another boot loader: --force to put psboot over it", to.display()));
+    let other = fs::read(&to).ok().and_then(|b| match loader_of(&b) {
+        Some("psboot") => None,
+        l => Some(l.unwrap_or("another boot loader")),
+    });
+    if let Some(l) = other.filter(|_| !o.force) {
+        return Err(format!("{} is {l}: --force to put psboot over it", to.display()));
     }
     put(&to, &data)?;
     println!("{}: psboot from {}", to.display(), src.display());
@@ -498,6 +515,18 @@ mod tests {
         // An ESP that had a nightly zip takes a later build of any kind.
         assert!(uki::newer("0.1.0+20261209000000-g123", "0.1.0+nightly.20261208000000-gabc"));
         assert!(uki::newer("0.1.1~20261201000000g123", "0.1.0+nightly.20261208000000-gabc"));
+    }
+
+    #[test]
+    fn the_esp_is_found_in_bootctl_order() {
+        let find = |esps: &[&str], mounted: bool| {
+            find_esp(|d| esps.iter().any(|e| Path::new(e) == d), |_| mounted).map(|p| p.display().to_string())
+        };
+        assert_eq!(find(&["/boot/efi", "/boot", "/efi"], true).as_deref(), Some("/efi"));
+        assert_eq!(find(&["/boot", "/boot/efi"], false).as_deref(), Some("/boot"));
+        assert_eq!(find(&["/boot", "/boot/efi"], true).as_deref(), Some("/boot/efi"));
+        assert_eq!(find(&["/boot/efi"], true).as_deref(), Some("/boot/efi"));
+        assert_eq!(find(&[], true), None);
     }
 
     #[test]
