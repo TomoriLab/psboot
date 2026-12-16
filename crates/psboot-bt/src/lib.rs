@@ -20,8 +20,8 @@ use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 use trace::{monitor, note};
@@ -166,6 +166,9 @@ fn revive(load: &impl Fn() -> Vec<String>) {
     load();
 }
 
+/// A pad's address and its HID channels.
+type Channels = ([u8; 6], OwnedFd, OwnedFd);
+
 fn run(keys: &[Key], load: impl Fn() -> Vec<String>) -> io::Result<()> {
     let start = Instant::now();
     set("waiting for the adapter".into());
@@ -210,7 +213,7 @@ fn run(keys: &[Key], load: impl Fn() -> Vec<String>) -> io::Result<()> {
         format!("{} paired, switch the pad on (adapter {a})", paired.join(", "))
     });
     let mut waiting: Vec<(OwnedFd, [u8; 6])> = vec![];
-    let mut kept: Vec<([u8; 6], OwnedFd, OwnedFd)> = vec![];
+    let kept: Arc<Mutex<Vec<Channels>>> = Arc::default();
     loop {
         let mut fds =
             [&ctrl, &intr, &m.fd].map(|f| libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 });
@@ -237,14 +240,22 @@ fn run(keys: &[Key], load: impl Fn() -> Vec<String>) -> io::Result<()> {
                         continue;
                     };
                     let (c, _) = waiting.remove(at);
-                    match add(&c, &i, peer, &name(peer).unwrap_or_default()) {
-                        Ok(()) => {
-                            connected(peer);
-                            // hidp holds the channels; closing them is the kexec's job. A pad's former ones are dead.
-                            kept.retain(|(p, _, _)| *p != peer);
-                            kept.push((peer, c, i));
+                    // Its SDP answers may be slow: the other pads do not wait for them.
+                    let kept = kept.clone();
+                    let added = thread::Builder::new().spawn(move || {
+                        match add(&c, &i, peer, &name(peer).unwrap_or_default()) {
+                            Ok(()) => {
+                                connected(peer);
+                                // hidp holds the channels; closing them is the kexec's job. A pad's former ones are dead.
+                                let mut kept = kept.lock().unwrap();
+                                kept.retain(|(p, _, _)| *p != peer);
+                                kept.push((peer, c, i));
+                            }
+                            Err(e) => fail(format!("a pad connected, but: {e}")),
                         }
-                        Err(e) => fail(format!("a pad connected, but: {e}")),
+                    });
+                    if let Err(e) = added {
+                        fail(format!("a pad connected, but: {e}"));
                     }
                 }
             }
