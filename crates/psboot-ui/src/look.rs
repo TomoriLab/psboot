@@ -520,6 +520,62 @@ fn layout(width: f32, icon: f32, n: usize, top: f32, bottom: f32, sel: usize) ->
     Layout { cells, icon: (icon * k).round() as usize, ..Default::default() }
 }
 
+/// `text` in rows no wider than `max`, `most` of them, broken between words (inside one wider than a row); … at
+/// the end of the last when there is more.
+fn words(f: &mut Fonts, bold: bool, size: f32, text: &str, max: f32, most: usize) -> Vec<String> {
+    let mut rows = vec![];
+    for l in text.lines() {
+        let mut row = String::new();
+        for word in l.split_whitespace() {
+            let with = if row.is_empty() { word.to_string() } else { format!("{row} {word}") };
+            if f.width(bold, size, &with) <= max {
+                row = with;
+                continue;
+            }
+            if !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+            }
+            for c in word.chars() {
+                if !row.is_empty() && f.width(bold, size, &row) + f.width(bold, size, c.encode_utf8(&mut [0; 4])) > max
+                {
+                    rows.push(std::mem::take(&mut row));
+                }
+                row.push(c);
+            }
+        }
+        rows.push(row);
+    }
+    if rows.len() > most {
+        rows.truncate(most);
+        if let Some(last) = rows.last_mut() {
+            *last = f.fit(bold, size, &format!("{last}…"), max);
+        }
+    }
+    rows
+}
+
+/// [`words`] centred on `cx`, the first row's baseline at `y`, each `step` under the one before; how many rows.
+fn centred(
+    c: &mut Canvas,
+    f: &mut Fonts,
+    bold: bool,
+    size: f32,
+    cx: f32,
+    y: f32,
+    step: f32,
+    color: u32,
+    text: &str,
+    max: f32,
+    most: usize,
+) -> usize {
+    let rows = words(f, bold, size, text, max, most);
+    for (i, r) in rows.iter().enumerate() {
+        let w = f.width(bold, size, r);
+        f.text(c, bold, size, cx - w / 2.0, y + step * i as f32, color, r);
+    }
+    rows.len()
+}
+
 fn wrap(f: &mut Fonts, size: f32, text: &str, max: f32) -> Vec<String> {
     let mut rows = vec![];
     for l in text.lines() {
@@ -732,19 +788,26 @@ pub fn prompt(
     let top = if osk.is_some() { 200.0 } else { 330.0 } * s;
     cache.background(c, t);
     centre(c, f, true, TITLE * s, mid, top, t.text, title, bw);
-    centre(c, f, false, 28.0 * s, mid, top + 70.0 * s, t.text, label, bw);
-    hints(c, f, cache, t, mid, foot(c), s, keys);
+    // What is under a row that wraps is as much lower.
+    let (step, foot) = (36.0 * s, foot(c));
+    let more = |rows: usize| step * rows.saturating_sub(1) as f32;
+    let top = top + more(centred(c, f, false, 28.0 * s, mid, top + 70.0 * s, step, t.text, label, bw, 3));
+    hints(c, f, cache, t, mid, foot, s, keys);
     let Some((typed, at)) = typed else {
-        for (i, l) in note.lines().enumerate() {
-            centre(c, f, false, TEXT * s, mid, top + (130.0 + 36.0 * i as f32) * s, t.dim, l, bw);
-        }
+        let y = top + 130.0 * s;
+        let room = ((foot - 60.0 * s - y) / step) as usize + 1;
+        centred(c, f, false, TEXT * s, mid, y, step, t.dim, note, bw, room);
         return vec![];
     };
     let (y, h) = (top + 110.0 * s, 72.0 * s);
     field(c, f, t, mid - bw / 2.0, y, bw, h, "", typed, at);
-    centre(c, f, false, TEXT * s, mid, y + h + 68.0 * s, t.dim, note, bw);
+    // No more rows than leave the keyboard on the screen.
+    let unit = (bw / osk::WIDTH).min(80.0 * s);
+    let under = if osk.is_some() { osk::HEIGHT as f32 * unit + 52.0 * s } else { 0.0 };
+    let room = ((foot - 60.0 * s - under - (y + h + 68.0 * s)) / step) as usize + 1;
+    let y = y + more(centred(c, f, false, TEXT * s, mid, y + h + 68.0 * s, step, t.dim, note, bw, room.clamp(1, 3)));
     let Some(osk) = osk else { return vec![] };
-    keyboard(c, f, cache, t, osk, y + h + 120.0 * s, (bw / osk::WIDTH).min(80.0 * s))
+    keyboard(c, f, cache, t, osk, y + h + 120.0 * s, unit)
 }
 
 /// The keyboard on the screen, its top at `y0`, a key `unit` wide. Returns its keys' boxes.
@@ -823,6 +886,22 @@ mod tests {
             assert_eq!(shown.chars().skip(edge).take(i - edge).collect::<String>(), s[at - (i - edge)..at]);
             assert_eq!(cut, at > 0);
         }
+    }
+
+    #[test]
+    fn rows_of_words() {
+        let mut f = Fonts::new();
+        let text = "Nothing checks what comes from tftp://192.168.7.1: anyone on this network can have put it there.";
+        let rows = words(&mut f, false, 24.0, text, 400.0, 9);
+        assert!(rows.len() > 2 && rows.iter().all(|r| f.width(false, 24.0, r) <= 400.0), "{rows:?}");
+        assert_eq!(rows.join(" "), text);
+        // Its own line breaks stay; a word wider than a row is broken inside; … for what is left out.
+        assert_eq!(words(&mut f, false, 24.0, "one\n\ntwo  words", 400.0, 9), ["one", "", "two words"]);
+        let long = words(&mut f, false, 24.0, &"x".repeat(100), 400.0, 9);
+        assert!(long.len() > 1 && long.concat() == "x".repeat(100));
+        let cut = words(&mut f, false, 24.0, text, 400.0, 2);
+        assert!(cut.len() == 2 && cut[1].ends_with('…') && f.width(false, 24.0, &cut[1]) <= 400.0, "{cut:?}");
+        assert!(words(&mut f, false, 24.0, "", 400.0, 9).is_empty());
     }
 
     /// PSBOOT_UI_PPM=<file> keeps the menu's picture, to look at, and the others' beside it (<file>.console);
@@ -1044,5 +1123,18 @@ mod tests {
             &bind::CONFIRM.hints(0),
         );
         keep(&c, ".confirm");
+        // A question and a note longer than a row, and a note that leaves the keyboard its room.
+        let label = "Could not write the boot files to the EFI system partition of Samsung SSD 990 PRO 2TB";
+        let note = "The drive is full, or it stopped answering. ".repeat(6);
+        let before = c.px.clone();
+        prompt(&mut c, &mut f, &mut cache, &t, "fedora-bootc", label, None, &note, None, &bind::TELL.hints(0));
+        keep(&c, ".tell");
+        assert!(c.px != before);
+        let (osk, keys) = (Osk::default(), bind::LINE.screen.hints(0));
+        let boxes =
+            prompt(&mut c, &mut f, &mut cache, &t, "fedora-bootc", label, Some(("", 0)), &note, Some(&osk), &keys);
+        keep(&c, ".ask");
+        let low = boxes.iter().map(|b| b.y + b.h).fold(0.0, f32::max);
+        assert!(boxes.len() == osk.caps().len() && low < foot(&c) - 30.0, "{low}");
     }
 }
