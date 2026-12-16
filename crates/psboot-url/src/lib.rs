@@ -27,16 +27,18 @@ fn parts(s: &str) -> Parts<'_> {
     (scheme, authority, path, query, fragment)
 }
 
-/// RFC 3986's remove_dot_segments.
+/// RFC 3986's remove_dot_segments; in a path that is not absolute `..` takes the first segment away too, so
+/// `a/../b` is `b`.
 fn dots(path: &str) -> String {
     let mut out: Vec<&str> = vec![];
+    // The first of an absolute path's segments is the root, which stays.
+    let root = path.starts_with('/') as usize;
     let mut segments = path.split('/').peekable();
     while let Some(s) = segments.next() {
         let last = segments.peek().is_none();
         match s {
             "." | ".." => {
-                // The first of an absolute path's is the root, which stays.
-                if s == ".." && out.len() > 1 {
+                if s == ".." && out.len() > root {
                     out.pop();
                 }
                 if last {
@@ -190,5 +192,15 @@ mod tests {
             assert_eq!(join(base, rel), want, "{rel}");
         }
         assert_eq!(join("tftp://10.0.2.2/pxe/a.cfg", "b/c"), "tftp://10.0.2.2/pxe/b/c");
+        // Paths that are not absolute: a base without a host, a reference with a scheme.
+        for (base, rel, want) in
+            [("a/b/c", "../d", "a/d"), ("a/b", "../d", "d"), ("a/b", "../../d", "d"), ("a/b", "..", "")]
+        {
+            assert_eq!(join(base, rel), want, "{base} {rel}");
+        }
+        assert_eq!(
+            (join("http://a/b", "g:x/../y"), dots("a/./b/.."), dots("/..")),
+            ("g:y".into(), "a/".into(), "/".into())
+        );
     }
 }
