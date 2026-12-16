@@ -11,8 +11,7 @@ struct Mem<'a>(&'a [u8]);
 
 impl Read for Mem<'_> {
     fn read(&mut self, at: u64, buf: &mut [u8]) -> bool {
-        let at = at as usize;
-        match self.0.get(at..at + buf.len()) {
+        match self.0.get(at as usize..).and_then(|b| b.get(..buf.len())) {
             Some(b) => {
                 buf.copy_from_slice(b);
                 true
@@ -105,6 +104,34 @@ fn patches_only_hashes() {
     let count = find(&meta, &["Windows", "System32", "count.txt"]).unwrap();
     assert_eq!(meta[count + 40..count + 60], times);
     assert_eq!(file(&out, &["Windows", "System32", "winpeshl.exe"]), program);
+}
+
+struct Zeros;
+
+impl Read for Zeros {
+    fn read(&mut self, _: u64, buf: &mut [u8]) -> bool {
+        buf.fill(0);
+        true
+    }
+}
+
+/// Lengths and offsets near the top of a u64, in metadata and in a resource: refused, and nothing wraps.
+#[test]
+fn numbers_that_overflow() {
+    let h = Header::read(&mut Mem(WIM)).unwrap();
+    let mut meta = read(WIM, &h, &h.boot());
+    assert_eq!(hash(&meta, usize::MAX - 70), None);
+    let windows = find(&meta, &["Windows"]).unwrap();
+    let mut sub = meta.clone();
+    sub[windows + 16..windows + 24].copy_from_slice(&(u64::MAX - 4).to_le_bytes());
+    assert_eq!(find(&sub, &["Windows", "System32"]), None);
+    let first = u64_at(&meta, root(&meta).unwrap() + 16).unwrap() as usize;
+    meta[first..first + 8].copy_from_slice(&(u64::MAX - 2).to_le_bytes());
+    assert_eq!(find(&meta, &["no such name"]), None);
+    let res = Res { size: 16, flags: COMPRESSED, at: u64::MAX - 1, raw: 2 * CHUNK as u64 };
+    let mut out = vec![0; res.raw as usize];
+    assert_eq!(h.resource(&mut Zeros, &res, &mut out, &mut [0; CHUNK]), Err(Error::Corrupt));
+    assert_eq!(h.resource(&mut Zeros, &Res { raw: 0, ..res }, &mut [], &mut [0; CHUNK]), Ok(()));
 }
 
 /// Every resource of `wim` read back to its hash; PSBOOT_WIM=<file> checks another.

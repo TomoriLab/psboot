@@ -91,24 +91,28 @@ impl Header {
         {
             return Err(Error::Compression);
         }
+        if dst.is_empty() {
+            return Ok(());
+        }
         let chunks = res.raw.div_ceil(CHUNK as u64);
         let wide = if res.raw > u32::MAX as u64 { 8 } else { 4 };
         let table = (chunks - 1) * wide;
+        let past = |from: u64, n: u64| from.checked_add(n).ok_or(Error::Corrupt);
         let start = |r: &mut dyn Read, i: u64| -> Result<u64, Error> {
             if i == 0 {
                 return Ok(table);
             }
             let mut b = [0u8; 8];
-            if !r.read(res.at + (i - 1) * wide, &mut b[..wide as usize]) {
+            if !r.read(past(res.at, (i - 1) * wide)?, &mut b[..wide as usize]) {
                 return Err(Error::Read);
             }
-            Ok(table + u64::from_le_bytes(b))
+            past(table, u64::from_le_bytes(b))
         };
         for (i, out) in dst.chunks_mut(CHUNK).enumerate() {
             let i = i as u64;
             let (from, to) = (start(r, i)?, if i + 1 == chunks { res.size } else { start(r, i + 1)? });
-            let len = to.checked_sub(from).filter(|&l| l as usize <= chunk.len()).ok_or(Error::Corrupt)? as usize;
-            if !r.read(res.at + from, &mut chunk[..len]) {
+            let len = to.checked_sub(from).filter(|&l| l <= chunk.len() as u64).ok_or(Error::Corrupt)? as usize;
+            if !r.read(past(res.at, from)?, &mut chunk[..len]) {
                 return Err(Error::Read);
             }
             if len == out.len() {
@@ -122,11 +126,16 @@ impl Header {
 }
 
 fn u64_at(b: &[u8], i: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?))
+    Some(u64::from_le_bytes(b.get(i..i.checked_add(8)?)?.try_into().ok()?))
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<usize> {
-    Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?) as usize)
+    Some(u16::from_le_bytes(b.get(i..i.checked_add(2)?)?.try_into().ok()?) as usize)
+}
+
+/// Where the entry after the one of `len` bytes at `at` starts: at the next multiple of 8.
+fn after(at: usize, len: u64) -> Option<usize> {
+    at.checked_add(usize::try_from(len).ok()?.checked_next_multiple_of(8)?)
 }
 
 /// The root directory entry, after the security data.
@@ -139,22 +148,23 @@ fn root(meta: &[u8]) -> Option<usize> {
 pub fn find(meta: &[u8], path: &[&str]) -> Option<usize> {
     let mut at = root(meta)?;
     for name in path {
-        let mut child = u64_at(meta, at + 16)? as usize;
+        let mut child = usize::try_from(u64_at(meta, at.checked_add(16)?)?).ok()?;
         at = loop {
-            let len = u64_at(meta, child)? as usize;
+            let len = u64_at(meta, child)?;
             if len == 0 {
                 return None;
             }
-            let n = u16_at(meta, child + 100)?;
-            let utf16 = meta.get(child + 102..child + 102 + n)?;
+            let n = u16_at(meta, child.checked_add(100)?)?;
+            let utf16 = meta.get(child.checked_add(102)?..)?.get(..n)?;
             if utf16.len() == 2 * name.len()
                 && utf16.chunks(2).zip(name.bytes()).all(|(c, a)| c[1] == 0 && c[0].eq_ignore_ascii_case(&a))
             {
                 break child;
             }
-            child += len.next_multiple_of(8);
-            for _ in 0..u16_at(meta, child - len.next_multiple_of(8) + 96)? {
-                child += (u64_at(meta, child)? as usize).next_multiple_of(8);
+            let streams = u16_at(meta, child.checked_add(96)?)?;
+            child = after(child, len)?;
+            for _ in 0..streams {
+                child = after(child, u64_at(meta, child)?)?;
             }
         };
     }
@@ -163,16 +173,16 @@ pub fn find(meta: &[u8], path: &[&str]) -> Option<usize> {
 
 /// The hash of a directory entry's data: its own, else its unnamed stream's.
 pub fn hash(meta: &[u8], at: usize) -> Option<[u8; 20]> {
-    let own: [u8; 20] = meta.get(at + 64..at + 84)?.try_into().ok()?;
+    let own: [u8; 20] = meta.get(at.checked_add(64)?..)?.get(..20)?.try_into().ok()?;
     if own != [0; 20] {
         return Some(own);
     }
-    let mut s = at + (u64_at(meta, at)? as usize).next_multiple_of(8);
-    for _ in 0..u16_at(meta, at + 96)? {
-        if u16_at(meta, s + 36)? == 0 {
-            return meta.get(s + 16..s + 36)?.try_into().ok();
+    let mut s = after(at, u64_at(meta, at)?)?;
+    for _ in 0..u16_at(meta, at.checked_add(96)?)? {
+        if u16_at(meta, s.checked_add(36)?)? == 0 {
+            return meta.get(s.checked_add(16)?..)?.get(..20)?.try_into().ok();
         }
-        s += (u64_at(meta, s)? as usize).next_multiple_of(8);
+        s = after(s, u64_at(meta, s)?)?;
     }
     None
 }
