@@ -266,12 +266,7 @@ jobs:
         if: steps.fedora.outputs.cache-hit != 'true'
         run: |
           mkdir -p work/fedora/usr/lib
-          # quay.io's CDN sometimes drops a blob midway.
-          for try in 1 2 3; do
-            sudo podman pull -q "quay.io/fedora/fedora-bootc:$FEDORA" && break
-            if [ "$try" = 3 ]; then exit 1; fi
-            sleep 30
-          done
+          sudo bash tests/pull.sh "quay.io/fedora/fedora-bootc:$FEDORA"
           sudo cp -r "$(sudo podman image mount "quay.io/fedora/fedora-bootc:$FEDORA")/usr/lib/modules" work/fedora/usr/lib/
           sudo chown -R "$USER" work/fedora
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -374,7 +369,7 @@ jobs:
       - name: The arm64 Alpine sample boots to a login prompt
         run: |
           cp site/try/samples/alpine-arm64.img "$RUNNER_TEMP/alpine-arm64.img"
-          node web/login.mjs target/aarch64-unknown-linux-musl/release/psboot "$RUNNER_TEMP/alpine-arm64.img" 5
+          node web/login.mjs target/aarch64-unknown-linux-musl/release/psboot "$RUNNER_TEMP/alpine-arm64.img" 5 login
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: github.event_name == 'push'
         with:
