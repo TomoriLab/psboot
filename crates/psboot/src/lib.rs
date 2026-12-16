@@ -881,10 +881,10 @@ pub(crate) fn entry_on(dev: &Path, name: &str, id: &str) -> Result<(Vec<(PathBuf
 /// Root `dev` mounted on /mnt, its entries, and the first one that one of `wants` names as psboot.entry= does
 /// ([`bls::named`]), with tries left where it is to be good; else the first.
 fn picked_on(dev: &Path, wants: &[Want]) -> (Vec<(PathBuf, bls::Entry)>, usize) {
-    mount(dev).unwrap_or_else(|e| fail(format!("cannot mount {}: {e}", dev.display())));
+    mount(dev).unwrap_or_else(|e| failed_boot(format!("cannot mount {}: {e}", dev.display())));
     let list = bls::mounted().entries();
     if list.is_empty() {
-        fail(format!("no BLS entries on {}", dev.display()));
+        failed_boot(format!("no BLS entries on {}", dev.display()));
     }
     let local = disk::Kind::of(dev) == disk::Kind::Disk;
     let at = |w: &Want| {
