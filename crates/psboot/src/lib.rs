@@ -1007,16 +1007,21 @@ fn settle() {
 
 /// Boots the entry chosen, on its root on /mnt.
 fn boot_entry(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> ! {
+    bli::report(&c.list, &menu::item_ids(), &c.list[c.at]);
+    launch(chosen(o, roots, args, c).unwrap_or_else(|e| failed_boot(e)))
+}
+
+/// What the entry chosen boots, its files fetched and read. An EFI program is started here: its error is why not.
+fn chosen(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> Result<Boot, String> {
     let (conf, e) = &c.list[c.at];
     let dev = c.dev;
-    bli::report(&c.list, &menu::item_ids(), &c.list[c.at]);
     if e.program {
         let file = e.efi.as_deref().and_then(|f| bls::mounted().resolve(f));
         let Some(file) = file.as_deref().and_then(|f| f.strip_prefix(MNT).ok()) else {
-            fail(format!("EFI program of {} not found", conf.display()))
+            return Err(format!("EFI program of {} not found", conf.display()));
         };
         let (title, file) = (bls::title(conf, e), file.to_string_lossy());
-        failed_boot(program::start(&title, &dev, Path::new(MNT), &file, &e.options.join(" ")));
+        return Err(program::start(&title, &dev, Path::new(MNT), &file, &e.options.join(" ")));
     }
     if let Some(look) = &c.look {
         ui::logo_entry(look);
@@ -1024,28 +1029,27 @@ fn boot_entry(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> ! {
     // Locked down, a UKI is verified whole below; a Type #1 entry's initrd and arguments are not.
     let from_disk = disk::Kind::of(&dev) == disk::Kind::Disk && e.uki_url.is_none();
     let trusted = c.edited.is_none() && from_disk && (!policy().locked || bls::mounted().uki_file(e).is_some());
-    let e = &uki_url(e.clone()).unwrap_or_else(|e| fail(e));
+    let e = &uki_url(e.clone())?;
     let (kernel, initrd, options, extra, stub) = match c.edited {
         Some((kernel, initrd, options)) => (kernel, initrd, options, vec![], Stub::entry(None)),
         None => {
             for p in plugins() {
-                p.fetch(&dev, &bls::entry_files(e)).unwrap_or_else(|e| fail(e));
+                p.fetch(&dev, &bls::entry_files(e))?;
             }
             let uki = bls::mounted().uki_file(e);
             let image =
                 uki.as_deref().map(|u| measure::staged(u, "uki.efi").map_err(|err| format!("{}: {err}", u.display())));
-            let image = image.transpose().unwrap_or_else(|e| fail(e));
+            let image = image.transpose()?;
             let read = &bls::Entry { file: image.clone().or_else(|| e.file.clone()), ..e.clone() };
             let (kernel, initrd, own) = match uki.as_deref().zip(image.as_deref()).filter(|_| policy().locked) {
                 Some((u, i)) => signed(u, i, e.profile),
                 None => {
                     bls::mounted().boot_files(conf, read, Path::new(psboot_core::SCRATCH)).map(|(k, i)| (k, i, None))
                 }
-            }
-            .unwrap_or_else(|e| fail(e));
+            }?;
             let mut stub = Stub::entry(uki.zip(image).map(|(u, i)| (u, i, e.profile)));
             stub.sealed = own.is_some();
-            stub.tree = devicetree(read).unwrap_or_else(|e| fail(e));
+            stub.tree = devicetree(read)?;
             let (initrd, own) = stub.files(initrd, own.unwrap_or_else(|| bls::options(e)));
             let (options, extra) = if stub.sealed { (own, vec![]) } else { arguments(o, args, &dev, own) };
             (kernel, initrd, options, extra, stub)
@@ -1053,7 +1057,7 @@ fn boot_entry(o: &Opts, roots: &[Root], args: &[String], c: menu::Chosen) -> ! {
     };
     let spec = roots.iter().find(|r| r.dev == dev).map_or_else(|| dev.display().to_string(), |r| r.spec.clone());
     let (id, title) = (bls::mounted().entry_id(conf, e), bls::title(conf, e));
-    launch(Boot { spec, id, title, dev, kernel, initrd, options, extra, file: conf.clone(), trusted, stub })
+    Ok(Boot { spec, id, title, dev, kernel, initrd, options, extra, file: conf.clone(), trusted, stub })
 }
 
 /// The entry's own DeviceTree for the next kernel, as systemd-boot installs one: its `devicetree`, which must

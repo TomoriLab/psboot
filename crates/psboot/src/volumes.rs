@@ -2,7 +2,7 @@
 //! initrd gets it.
 use crate::Plugin;
 #[cfg(feature = "luks")]
-use crate::{Boot, Picked, Place, fail, log, title, ui};
+use crate::{Boot, Picked, Place, failed_boot, log, title, ui};
 #[cfg(feature = "luks")]
 use psboot_dm::luks;
 #[cfg(feature = "luks")]
@@ -90,7 +90,7 @@ impl Plugin for Volumes {
             }
             return;
         }
-        b.initrd =
-            luks::with_keys(&b.initrd, &b.dev).unwrap_or_else(|e| fail(format!("cannot add the passphrases: {e}")));
+        b.initrd = luks::with_keys(&b.initrd, &b.dev)
+            .unwrap_or_else(|e| failed_boot(format!("cannot add the passphrases: {e}")));
     }
 }
