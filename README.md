@@ -151,7 +151,7 @@ in its partition's `loader/`; the SMBIOS command line; and its PCR signature and
 
 `*.psb` files in its directory or one below it (`psboot/plugins/`) bring drivers, firmware, themes, programs or
 code (`crates/psboot-plugin`); under Secure Boot firmware, keymaps, programs and code only when signed
-(`psboot-build sign`).
+(`psboot-build sign`). With a TPM each one is measured into PCR 12 before it is unpacked.
 
 - `bt`: Bluetooth game pads
 - `pad`: game pads' drivers and button profiles (`pads/<name>` in its directory adds one); a pad no profile fits goes

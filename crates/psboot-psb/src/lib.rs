@@ -1,6 +1,6 @@
 //! Plugins: `.psb` cpio archives (zstd or not) in psboot's own directory, unpacked into its root. Under Secure
 //! Boot an unsigned one may only bring modules, features and themes.
-use psboot_core::{SHARE, cpio, kexec, log};
+use psboot_core::{SHARE, cpio, kexec, log, tpm};
 use psboot_sig as sig;
 use std::borrow::Cow;
 use std::fs;
@@ -104,8 +104,8 @@ fn load_into(dirs: &[PathBuf], root: &Path, kver: &str) -> Vec<String> {
 }
 
 fn unpack(f: &Path, root: &Path, kver: &str) -> io::Result<()> {
-    let b = psboot_core::read_file(f, psboot_core::room())?;
-    let (b, s) = sig::split(&b);
+    let file = psboot_core::read_file(f, psboot_core::room())?;
+    let (b, s) = sig::split(&file);
     let locked = kexec::locked_down();
     if let (true, Some(s)) = (locked, s) {
         sig::verify(b, s).map_err(|e| io::Error::other(format!("its signature: {e}")))?;
@@ -119,6 +119,7 @@ fn unpack(f: &Path, root: &Path, kver: &str) -> io::Result<()> {
     if let Some(k) = other_kernel(&entries, kver) {
         return Err(io::Error::other(format!("its modules are for {k}, this kernel is {kver}")));
     }
+    measure(&file)?;
     // Under Secure Boot, only what a Secure Boot key signed or the kernel checks.
     if locked && s.is_none() {
         if !entries.iter().all(data) {
@@ -128,6 +129,14 @@ fn unpack(f: &Path, root: &Path, kver: &str) -> io::Result<()> {
         return cpio::unpack_without_links(&entries, root).map(|_| ());
     }
     cpio::unpack(&entries, root).map(|_| ())
+}
+
+/// The whole file into PCR 12 when there is a TPM, before anything of it is used; one that cannot be is left out.
+fn measure(file: &[u8]) -> io::Result<()> {
+    if !tpm::there() {
+        return Ok(());
+    }
+    tpm::extend(tpm::KERNEL_CONFIG, file).map_err(|e| io::Error::other(format!("cannot measure it into the TPM: {e}")))
 }
 
 /// The kernel that the first of `entries` with modules for another kernel than `kver` has them for.
