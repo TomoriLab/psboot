@@ -71,7 +71,7 @@ impl host::Plugin for Bootc {
         }
     }
 
-    /// An image's name typed in the Network menu's Other: docker:// in front, or none.
+    /// An image's name typed in the Network menu's Other: docker:// in front, or its registry's host.
     fn address(&self, text: &str) -> Option<Picked> {
         let r = image(text)?;
         remember(r);
@@ -80,10 +80,13 @@ impl host::Plugin for Bootc {
     }
 }
 
-/// `text` when it names an image: no URL but docker://, no spaces.
+/// `text` when it names an image: no URL but docker://, no spaces. Without docker:// it starts with its registry's
+/// host: a word alone, which Docker reads as an image of Docker Hub, may be meant as anything.
 fn image(text: &str) -> Option<&str> {
-    let r = text.strip_prefix("docker://").unwrap_or(text);
-    (!r.contains("://") && !r.contains(char::is_whitespace) && registry::parse(r).is_ok()).then_some(r)
+    let (r, said) = text.strip_prefix("docker://").map_or((text, false), |r| (r, true));
+    let hosted = r.split_once('/').is_some_and(|(h, _)| h.contains(['.', ':']) || h == "localhost");
+    let named = !r.contains("://") && !r.contains(char::is_whitespace) && registry::parse(r).is_ok();
+    ((said || hosted) && named).then_some(r)
 }
 
 /// Asks how to log in, pulls `r`, asks SELinux's mode and boots it: false when it did not boot (said why) or Esc was
@@ -385,6 +388,9 @@ mod tests {
     fn images() {
         assert_eq!(image("quay.io/fedora/fedora-bootc:42"), Some("quay.io/fedora/fedora-bootc:42"));
         assert_eq!(image("docker://alpine"), Some("alpine"));
+        assert_eq!((image("localhost/a"), image("r.lan:5000/a:1")), (Some("localhost/a"), Some("r.lan:5000/a:1")));
+        // No registry named: not taken for Docker Hub's.
+        assert_eq!((image("alpine"), image("alpine:3"), image("fedora/fedora-bootc")), (None, None, None));
         assert_eq!(image("ftp://a/b"), None);
         assert_eq!(image("a b"), None);
         remember("quay.io/a/b:1");
