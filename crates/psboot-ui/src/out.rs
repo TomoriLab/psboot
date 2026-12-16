@@ -311,7 +311,8 @@ impl Out {
         self.pic.as_ref().map_or(Cursor::new(0, 0), |p| Cursor::new(p.c.w, p.c.h).turned(p.turn))
     }
 
-    /// `left`: the countdown's seconds, and how much of it, of 1; `keys`: [`bind::MENU`]'s state, but the picked entry's.
+    /// `left`: the countdown's seconds, and how much of it, of 1; `keys`: [`bind::MENU`]'s state, but for the
+    /// picked entry's part of it.
     pub(crate) fn draw(
         &mut self,
         title: &str,
@@ -557,7 +558,7 @@ impl Out {
             return false;
         }
         let Some(p) = self.pic.take() else { return false };
-        crate::logo::park(p.px);
+        crate::logo::park(p.px, p.turn);
         true
     }
 
