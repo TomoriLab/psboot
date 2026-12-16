@@ -6,7 +6,8 @@
 // for and at no other, and never after it has said that it failed.
 // Usage: node login.mjs <psboot for aarch64, static> <disk.img | image> <minutes> [login|shell] [proxy]
 //   (login or shell: the prompt the boot must reach; default login for a disk, and shell for an image, where
-//   pull logs root in on the console. The proxy: REGISTRY_PROXY, else registry-proxy/url)
+//   pull logs root in on the console. The proxy: REGISTRY_PROXY, else registry-proxy/url; REGISTRY_ORIGIN:
+//   a page the proxy answers, default https://psboot.dev)
 import { existsSync, mkdtempSync, readFileSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,8 +34,9 @@ let disk;
 if (existsSync(what)) disk = await openDisk(what, { readOnly: false });
 else {
   // The proxy answers pages: a browser would send the Origin.
+  const origin = process.env.REGISTRY_ORIGIN || "https://psboot.dev";
   const fetch0 = globalThis.fetch;
-  globalThis.fetch = (u, o = {}) => fetch0(u, { ...o, headers: { ...o.headers, origin: "http://localhost" } });
+  globalThis.fetch = (u, o = {}) => fetch0(u, { ...o, headers: { ...o.headers, origin } });
   const path = join(mkdtempSync(join(tmpdir(), "psboot-image-")), "disk.img");
   await createImageFromKwsparse(path, bundledBoot(kernel).datadisk);
   truncateSync(path, 32 * 2 ** 30);
