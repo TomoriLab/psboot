@@ -1042,7 +1042,7 @@ fn follow(mut child: Child, log: Arc<Log>, noun: &'static str) -> Arc<Mutex<Opti
         .collect();
     let done = ok.clone();
     // The power button asks the child to stop and waits for it.
-    let job = crate::job(|| {
+    let job = crate::power::job(|| {
         if let Some(i) = installer() {
             i.cancel()
         }
