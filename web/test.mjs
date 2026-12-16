@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { bundledBoot, fetchRoutes, openDisk } from "unkernel/node";
 import { cpio, stage1 as stage1Of } from "./cpio.mjs";
 import { boot, flatten, within } from "./host.mjs";
+import { judge } from "./prompt.mjs";
 
 const w = mkdtempSync(join(tmpdir(), "psboot-unkernel-"));
 const cat = (...parts) => Buffer.concat(parts);
@@ -134,6 +135,11 @@ check(refused(rd.subarray(0, 4096)) && refused(corrupt), "an initramfs cut short
 const page = "https://h/p/index.html?x";
 check(within("/a/b", page)?.href === "https://h/p/a/b" && ["/https://o/x", "///o/x", "//x"].every((p) => !within(p, page)),
   "a guest's path for the page's files stays on its host and under its directory");
+const ends = (expected, ...texts) => texts.map(judge(expected)).at(-1);
+check(ends("login", "Welcome\n", "alpine login: ") === "ok" && ends("shell", "~ # \x1b[6n") === "ok" && ends("login", "~ # ") === "wrong" && !ends("login", "booting"),
+  "login.mjs passes a boot at the prompt asked for, not at the other");
+check(ends("shell", "psboot: dropping to a shell\n", "/ # ") === "failed" && ends("login", "Entering emergency mode.\n", "x".repeat(400), "sh-5.2# ") === "failed",
+  "and never at a shell after the boot said it failed");
 
 rmSync(w, { recursive: true, force: true });
 if (fails.length) {

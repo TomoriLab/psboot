@@ -2,9 +2,11 @@
 // the host boots it on unkernel's kernel, until a login prompt. Given a
 // container image instead of a disk, it pulls the image onto a new disk
 // first, through the registry proxy (registry-proxy/), as the page does,
-// and says where the boot's time went.
-// Usage: node login.mjs <psboot for aarch64, static> <disk.img | image> <minutes> [proxy]
-//   (the proxy: REGISTRY_PROXY, else registry-proxy/url)
+// and says where the boot's time went. The boot passes at the prompt asked
+// for and at no other, and never after it has said that it failed.
+// Usage: node login.mjs <psboot for aarch64, static> <disk.img | image> <minutes> [login|shell] [proxy]
+//   (login or shell: the prompt the boot must reach; default login for a disk, and shell for an image, where
+//   pull logs root in on the console. The proxy: REGISTRY_PROXY, else registry-proxy/url)
 import { existsSync, mkdtempSync, readFileSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,8 +14,11 @@ import { bundledBoot, createImageFromKwsparse, openDisk } from "unkernel/node";
 import { pull, relabel } from "./container.mjs";
 import { pullStage, stage1 as stage1Of } from "./cpio.mjs";
 import { boot } from "./host.mjs";
+import { judge } from "./prompt.mjs";
 
-const [psboot, what, minutes, proxy = process.env.REGISTRY_PROXY || readFileSync(new URL("registry-proxy/url", import.meta.url), "utf8").trim()] = process.argv.slice(2);
+const [psboot, what, minutes, ...more] = process.argv.slice(2);
+const expected = ["login", "shell"].includes(more[0]) ? more.shift() : existsSync(what) ? "login" : "shell";
+const proxy = more[0] || process.env.REGISTRY_PROXY || readFileSync(new URL("registry-proxy/url", import.meta.url), "utf8").trim();
 const kernel = await WebAssembly.compile(readFileSync(new URL(import.meta.resolve("unkernel/unkernel.wasm"))));
 const stage1 = stage1Of(psboot);
 const t0 = Date.now();
@@ -52,24 +57,39 @@ const end = await boot({
   attach(v, what) {
     vm = v;
     console.error(`\n[login] ${what} at ${s()} s`);
+    const prompts = { login: "login prompt", shell: "shell" };
+    const says = judge(expected);
     let tail = "";
-    let sos = false;
+    let failed = false;
+    let wrong;
     v.onOutput((x) => {
       process.stdout.write(x);
-      tail = (tail + new TextDecoder().decode(x)).slice(-300);
-      if (/dropping to a shell/.test(tail)) v.stop();
-      if (!sos && /Entering emergency mode/.test(tail)) {
-        // What failed, from the emergency shell (root has no password).
-        sos = true;
-        setTimeout(() => v.write("\n"), 2000);
-        setTimeout(() => v.write("systemctl --failed --no-pager; journalctl -b --no-pager -p warning | tail -n 60; echo DONE-\"\"-BLAME\n"), 5000);
-        setTimeout(() => v.stop(), 60000);
+      const text = new TextDecoder().decode(x);
+      tail = (tail + text).slice(-300);
+      const state = says(text);
+      if (!ok && state === "failed" && !failed) {
+        failed = true;
+        console.error(`\n[login] the boot failed at ${s()} s`);
+        if (/Entering emergency mode/.test(tail)) {
+          // What failed, from the emergency shell (root has no password).
+          setTimeout(() => v.write("\n"), 2000);
+          setTimeout(() => v.write("systemctl --failed --no-pager; journalctl -b --no-pager -p warning | tail -n 60; echo DONE-\"\"-BLAME\n"), 5000);
+          setTimeout(() => v.stop(), 60000);
+        } else setTimeout(() => v.stop(), 2000);
       }
-      if (!ok && /login: $|# (\x1b\[6n)?$/.test(tail)) {
-        console.error(`\n[login] ${tail.endsWith("login: ") ? "login prompt" : "shell"} at ${s()} s`);
+      // The other prompt counts once the console has stayed at it: text that only looks like one goes on.
+      clearTimeout(wrong);
+      if (!ok && state === "wrong") {
+        wrong = setTimeout(() => {
+          console.error(`\n[login] a ${prompts[expected === "login" ? "shell" : "login"]}, not the ${prompts[expected]} asked for, at ${s()} s`);
+          v.stop();
+        }, 10000);
+      }
+      if (!ok && state === "ok") {
+        console.error(`\n[login] ${prompts[expected]} at ${s()} s`);
         ok = true;
         // Where the boot's time went, when root has no password (a pulled image) and systemd booted it.
-        if (tail.endsWith("login: ")) v.write("root\n");
+        if (expected === "login") v.write("root\n");
         setTimeout(() => v.write("ls /dev/dri; if command -v systemctl > /dev/null; then sleep 30; systemctl status gdm --no-pager -n 30; journalctl -b --no-pager -o cat _COMM=gnome-shell | tail -n 30; loginctl list-sessions --no-pager; systemd-analyze; systemd-analyze blame | head -n 20; fi; echo DONE-\"\"-BLAME\n"), 3000);
         setTimeout(() => v.stop(), 240000);
       }
