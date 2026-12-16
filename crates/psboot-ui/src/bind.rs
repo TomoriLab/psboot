@@ -52,10 +52,10 @@ pub(crate) struct Screen<A: 'static> {
 }
 
 /// A hint to draw: for each of what it does, the buttons that do it; the keys; what they do.
-pub(crate) struct Shown {
+pub(crate) struct Shown<'a> {
     pad: Vec<&'static [u16]>,
     key: &'static str,
-    what: &'static str,
+    what: &'a str,
 }
 
 impl<A: Copy + PartialEq> Screen<A> {
@@ -109,7 +109,7 @@ impl<A: Copy + PartialEq> Screen<A> {
     }
 
     /// The hints for the screen in `state`.
-    pub(crate) fn hints(&self, state: u8) -> Vec<Shown> {
+    pub(crate) fn hints(&self, state: u8) -> Vec<Shown<'static>> {
         let now = |h: &&Hint<A>| h.when & !state == 0 && h.unless & state == 0;
         let shown = |h: &Hint<A>| Shown { pad: h.acts.iter().map(|&a| self.on(a)).collect(), key: h.key, what: h.what };
         self.hints.iter().filter(now).map(shown).collect()
@@ -123,8 +123,8 @@ pub(crate) fn name<'a>(pad: Option<&'a Profile>, on: &[u16]) -> &'a str {
 
 /// Hints as drawn with `pad`: its buttons' names, the keys, what they do. One with neither buttons nor keys is
 /// for a pad that is not there.
-pub(crate) fn lines(hints: &[Shown], pad: Option<&Profile>) -> Vec<(String, &'static str, &'static str)> {
-    let line = |h: &Shown| {
+pub(crate) fn lines<'a>(hints: &[Shown<'a>], pad: Option<&Profile>) -> Vec<(String, &'static str, &'a str)> {
+    let line = |h: &Shown<'a>| {
         let mut names: Vec<&str> = h.pad.iter().map(|on| name(pad, on)).filter(|n| !n.is_empty()).collect();
         names.dedup();
         (names.join(" "), h.key, h.what)
@@ -233,6 +233,13 @@ pub(crate) const TELL: Screen<Key> =
 /// A question before something boots.
 pub(crate) const CONFIRM: Screen<Key> =
     Screen { binds: &[ANSWER], hints: &[hint(&[Key::Boot], "Enter", "boot"), hint(&[Key::Back], "Esc", "back")] };
+
+/// A question's hints, with what Enter does there in place of "boot".
+pub(crate) fn confirm(verb: &str) -> Vec<Shown<'_>> {
+    let mut hints: Vec<Shown> = CONFIRM.hints(0);
+    hints[0].what = verb;
+    hints
+}
 
 /// What is done with text to read.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -407,6 +414,8 @@ mod tests {
         );
         assert_eq!(shown(&TELL, 0, ds), ["Enter OK | Esc back", "cross: Enter OK | circle: Esc back"]);
         assert_eq!(shown(&CONFIRM, 0, ds), ["Enter boot | Esc back", "cross: Enter boot | circle: Esc back"]);
+        let stop: Vec<_> = lines(&confirm("stop"), None).into_iter().map(|l| (l.1, l.2)).collect();
+        assert_eq!(stop, [("Enter", "stop"), ("Esc", "back")]);
         assert_eq!(shown(&READ, 0, ds), ["↑ ↓ scroll | Enter OK", "dpad: ↑ ↓ scroll | L1 R1: page | cross: Enter OK"]);
         assert_eq!(
             shown(&LINE.screen, 0, ds),

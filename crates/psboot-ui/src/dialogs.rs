@@ -52,6 +52,11 @@ pub fn tell(title: &str, label: &str, note: &str) {
 
 /// A question on the screen, or the console without one: true for Enter or a pad's button for it, false for Esc.
 pub fn confirm(title: &str, label: &str, note: &str) -> bool {
+    confirm_to(title, label, note, "boot")
+}
+
+/// [`confirm`] for a question that is not about booting: `verb` is what the hints say Enter does ("stop", "enroll").
+pub fn confirm_to(title: &str, label: &str, note: &str, verb: &str) -> bool {
     log!("{label}");
     let mut screen = OnScreen::open();
     let mut console = match screen {
@@ -67,10 +72,10 @@ pub fn confirm(title: &str, label: &str, note: &str) -> bool {
         if out.pad(inputs.pad()) || !shown {
             // Text has no hints: the keys go under the note.
             let or = |key, act| or(inputs.pad(), key, bind::CONFIRM.on(act));
-            let keys = format!("{}: boot   {}: back", or("Enter", Key::Boot), or("Esc", Key::Back));
+            let keys = format!("{}: {verb}   {}: back", or("Enter", Key::Boot), or("Esc", Key::Back));
             let text = format!("{}\n\n  {keys}", note.replace('\n', "\n  "));
             let note = if out.pic.is_some() { note } else { &text };
-            out.prompt(title, label, None, note, None, &no_cursor, &bind::CONFIRM.hints(0));
+            out.prompt(title, label, None, note, None, &no_cursor, &bind::confirm(verb));
             shown = true;
         }
         // A key held since the menu repeats: only one pressed now counts.
