@@ -5,6 +5,7 @@
 set -euo pipefail
 IMG=$1 OUT=$(realpath -m "$3")
 args=(--filesystem ext4 --karg "${4:-console=ttyS0}" --via-loopback --wipe)
+bash "$(dirname "$0")/pull.sh" "$IMG"
 if [ "$2" = composefs ]; then
     podman build -t localhost/psboot-bootc -f - <<CONTAINERFILE
 FROM $IMG
@@ -16,12 +17,6 @@ CONTAINERFILE
     IMG=localhost/psboot-bootc args+=(--composefs-backend --bootloader systemd)
     # Its initramfs has bootc's module, which mounts the composefs root.
     podman run --rm "$IMG" sh -c 'bootc --version; rpm -q kernel systemd; lsinitrd /usr/lib/modules/*/initramfs.img | grep -E "initramfs-setup|bootc-root-setup"'
-else
-    for try in 1 2 3; do
-        podman pull -q "$IMG" > /dev/null && break
-        if [ "$try" = 3 ]; then exit 1; fi
-        sleep 30
-    done
 fi
 rm -f "$OUT"
 truncate -s 12G "$OUT"
