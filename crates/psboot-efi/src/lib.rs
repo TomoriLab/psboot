@@ -349,10 +349,15 @@ struct Var<'a> {
 fn vars(b: &[u8]) -> Vec<Var<'_>> {
     let u32_at = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
     let mut out = vec![];
-    if b.get(8..16) != Some(&MAGIC.to_le_bytes()[..]) {
+    // As U-Boot reads it: one whose header, length or CRC is wrong has no variables.
+    let end = u32_at(16).map_or(0, |l| l as usize);
+    let body = b.get(24..end.max(24));
+    if b.get(..8) != Some(&[0; 8]) || b.get(8..16) != Some(&MAGIC.to_le_bytes()[..]) || body.is_none() {
         return out;
     }
-    let end = u32_at(16).map_or(0, |l| (l as usize).min(b.len()));
+    if u32_at(20) != body.map(gpt::crc32) {
+        return out;
+    }
     let mut at = 24;
     while at + 32 <= end {
         let (len, attr) = (u32_at(at).unwrap() as usize, u32_at(at + 4).unwrap());
@@ -634,6 +639,8 @@ mod tests {
         b.extend(var(7, "BootOrder", &[0, 0]));
         let n = b.len() as u32;
         b[16..20].copy_from_slice(&n.to_le_bytes());
+        let crc = gpt::crc32(&b[24..]);
+        b[20..24].copy_from_slice(&crc.to_le_bytes());
         let got = saved_vars(&b);
         let names: Vec<_> = got.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
@@ -678,6 +685,10 @@ mod tests {
         let b = with_var(&b, "B", g, 7, None);
         assert_eq!(names(&b), [("A".into(), b"\x07\0\0\0three".to_vec())]);
         assert_eq!(with_var(b"not U-Boot's", "A", g, 7, None).len(), 24);
+        let mut bad = b.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(saved_vars(&bad).is_empty(), "a CRC that does not match");
+        assert!(saved_vars(&b[..b.len() - 8]).is_empty(), "shorter than its length");
     }
 
     #[test]
