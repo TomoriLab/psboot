@@ -29,7 +29,7 @@ impl Ast {
     fn nothing(&self) -> bool {
         match self {
             Ast::Cat(v) => v.iter().all(Ast::nothing),
-            Ast::Rep(x, ..) => x.nothing(),
+            Ast::Rep(x, _, max) => *max == Some(0) || x.nothing(),
             _ => false,
         }
     }
@@ -511,5 +511,7 @@ mod tests {
         assert!(Regex::new("/a{65536}").is_err() && Regex::new("/a{1,4000000000}").is_err());
         assert!(Regex::new("/a{99999999999999999999}").is_err());
         assert!(m("/a(){65535}b", "/ab") && m("/((){65535}){65535}x{2}", "/xx") && m("/a{0,1000}", "/aaa"));
+        // Nothing repeated is compiled at once, not 65535 times over at each level.
+        assert!(m("/(((a{0}){65535}){65535}){65535}b", "/b") && !m("/((a{0,0}){65535}){65535}b", "/ab"));
     }
 }

@@ -336,9 +336,7 @@ impl Labels {
                     break;
                 }
                 if s.kind.fits(kind) && r.matches(&key, cache) {
-                    if s.context == NONE {
-                        return None;
-                    }
+                    // <<none>> too: a later line of a shallower node wins over it.
                     best = Some(s);
                     break;
                 }
@@ -456,6 +454,10 @@ mod tests {
         is("/dev/null", Kind::Chr, Some("null_device_t"));
         is("/dev/null", Kind::Reg, None);
         is("", Kind::Reg, None);
+        let fc = "/usr/lib/x(/.*)? <<none>>\n/usr/.* a:b:usr_t:s0\n/var/.* a:b:var_t:s0\n/var/lib/x(/.*)? <<none>>\n";
+        let l = Labels::new([Some(fc), None, None], "", "").unwrap();
+        assert_eq!(l.lookup("/usr/lib/x/y", Kind::Reg), Some("a:b:usr_t:s0"), "the later line wins over <<none>>");
+        assert_eq!(l.lookup("/var/lib/x/y", Kind::Reg), None);
     }
 
     #[test]
