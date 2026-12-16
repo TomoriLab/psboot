@@ -89,6 +89,8 @@ pub(crate) static LATE: AtomicBool = AtomicBool::new(false);
 
 /// A keyboard that came after [`held`] looked (USB ones after a warm reboot, a Mac's seconds late) and a key held on
 /// it: psboot again, with the boot menu.
+///
+/// [`held`]: crate::held
 fn late_key_menu() {
     if !LATE.load(Ordering::Relaxed) || !ui::key_down() {
         return;

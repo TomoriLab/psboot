@@ -162,7 +162,7 @@ fn advanced(roots: &[Root]) -> Pick {
     }
 }
 
-/// A plugin's command line ([`Plugin::console`]), unless the [`crate::Policy`] says none.
+/// A plugin's command line ([`Plugin::console`]), unless the [`crate::Policy`](crate::opts::Policy) says none.
 fn console() -> Option<fn()> {
     plugins().iter().find_map(|p| p.console()).filter(|_| policy().console)
 }

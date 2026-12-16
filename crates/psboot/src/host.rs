@@ -37,7 +37,7 @@ pub enum Picked {
 }
 
 /// A part of psboot: what a feature or a machine adds. Every hook has a default that does nothing; they run
-/// in the order the plugins were given to [`run`].
+/// in the order the plugins were given to [`run`](crate::run).
 pub trait Plugin: Sync {
     fn name(&self) -> &'static str;
 
@@ -109,11 +109,11 @@ pub trait Plugin: Sync {
         false
     }
 
-    /// The root found to boot, before psboot reads what bootctl and systemctl asked of this boot ([`bli`]).
+    /// The root found to boot, before psboot reads what bootctl and systemctl asked of this boot ([`bli`](crate::bli)).
     fn found(&self, _dev: &Path) {}
 
     /// The root to boot when nothing is picked in the menu; else psboot.root=, else, without it, one by its
-    /// partition type (see [`find_root`]).
+    /// partition type (see [`find_root`](crate::find_root)).
     fn find_root(&self, _o: &Opts) -> Option<PathBuf> {
         None
     }

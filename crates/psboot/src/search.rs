@@ -26,7 +26,7 @@ pub(crate) struct Search {
     /// The block devices at the last look, and when that was.
     seen: Vec<std::ffi::OsString>,
     tried: Option<Instant>,
-    /// [`Plugin::unlock`] was asked.
+    /// [`Plugin::unlock`](crate::Plugin::unlock) was asked.
     asked: bool,
     settled: bool,
 }
@@ -112,7 +112,7 @@ fn blocks() -> Vec<std::ffi::OsString> {
 }
 
 /// The first of `specs` there is, else with none the first root by its partition type: with entries, or without
-/// them when `unlisted`. The plugins make theirs first ([`Plugin::devices`]).
+/// them when `unlisted`. The plugins make theirs first ([`Plugin::devices`](crate::Plugin::devices)).
 fn look(specs: &[impl AsRef<str>], unlisted: bool) -> Option<PathBuf> {
     each(|p| p.devices());
     if !specs.is_empty() {
@@ -125,7 +125,7 @@ fn look(specs: &[impl AsRef<str>], unlisted: bool) -> Option<PathBuf> {
 
 /// `s` waited out with a look when it is time, until the root is there, the wait is over, it looked `by` its
 /// start or later, or with `early` once the devices [`SETTLED`] and a look after found none. One plugin may
-/// unlock a volume once when none is there ([`Plugin::unlock`]), when [`Search::asks`] says so.
+/// unlock a volume once when none is there ([`Plugin::unlock`](crate::Plugin::unlock)), when [`Search::asks`] says so.
 fn wait_for(specs: &[impl AsRef<str>], s: &mut Search, by: Duration, early: bool) -> Option<PathBuf> {
     while !s.looked_after(by) {
         match s.step(Instant::now(), blocks(), |unlisted| look(specs, unlisted)) {
@@ -156,12 +156,15 @@ fn wait_for(specs: &[impl AsRef<str>], s: &mut Search, by: Duration, early: bool
 /// after [`UNLISTED_WAIT`] without) there is, looked for once a second and as a block device comes, until `wait`
 /// is over. The plugins make theirs before each look ([`Plugin::devices`]), and one may unlock a volume once
 /// when none is there ([`Plugin::unlock`]).
+///
+/// [`Plugin::devices`]: crate::Plugin::devices
+/// [`Plugin::unlock`]: crate::Plugin::unlock
 pub fn find_root(specs: &[&str], wait: Duration) -> Option<PathBuf> {
     wait_for(specs, &mut Search::new(wait, Instant::now()), wait, false)
 }
 
 /// The root looked for behind the menu for the rest of its wait ([`MENU_AFTER`]): the menu steps it each second,
-/// and never asks [`Plugin::unlock`], which may ask on the screen.
+/// and never asks [`Plugin::unlock`](crate::Plugin::unlock), which may ask on the screen.
 pub(crate) struct Behind {
     pub(crate) specs: Vec<String>,
     pub(crate) search: Search,
