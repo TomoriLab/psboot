@@ -1,0 +1,13 @@
+# Keys as BURG's hot key file binds them; psboot's own keys come first.
+onkey {
+  n = ui_next_class
+  f9 = halt
+  f10 = reboot
+  q = ui_quit
+  f7 = ui_prev_anchor
+  x = "set gfxmode=640x480"
+}
+
+mapkey {
+  f6 = tab
+}

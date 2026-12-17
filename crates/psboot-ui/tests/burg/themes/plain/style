@@ -1,0 +1,110 @@
++class {
+  text {
+    color = "#e8ecf2"
+    font = "Sans Regular 18"
+  }
+
+  heading {
+    color = "white"
+    font = "Blocky Bold 26"
+  }
+
+  name {
+    color = "#aab3c2:#ffffff"
+    font = "Sans Bold 20"
+  }
+
+  foot {
+    color = "#9aa4b4"
+    font = "Sans Regular 17"
+  }
+
+  progressbar {
+    height = 10/1
+    image = "$$/fg.png,,light-green/blue,#0x23:$$/bg.png,,dark-gray/blue,#0x2e"
+  }
+
+  strip {
+    background = "$$/stripe.png,tiling,#262e40/black/cyan,#0"
+  }
+
+  box {
+    top_left = "$$/box-tl.png,,white/blue,#0x250c"
+    top = "$$/box-t.png,,white/blue,#0x2500"
+    top_right = "$$/box-tr.png,,white/blue,#0x2510"
+    left = "$$/box-l.png,,white/blue,#0x2502"
+    background = "$$/box-bg.png,,blue,#0"
+    right = "$$/box-r.png,,white/blue,#0x2502"
+    bottom_left = "$$/box-bl.png,,white/blue,#0x2514"
+    bottom = "$$/box-b.png,,white/blue,#0x2500"
+    bottom_right = "$$/box-br.png,,white/blue,#0x2518"
+  }
+
+  # Nothing normally, a frame when picked: the frame's size is the picked pieces'.
+  item {
+    top_left = ":$$/sel-tl.png,,yellow/blue,#0x2554"
+    top = ":$$/sel-t.png,,yellow/blue,#0x2550"
+    top_right = ":$$/sel-tr.png,,yellow/blue,#0x2557"
+    left = ":$$/sel-l.png,,yellow/blue,#0x2551"
+    background = ":$$/sel-bg.png,,cyan,#0"
+    right = ":$$/sel-r.png,,yellow/blue,#0x2551"
+    bottom_left = ":$$/sel-bl.png,,yellow/blue,#0x255a"
+    bottom = ":$$/sel-b.png,,yellow/blue,#0x2550"
+    bottom_right = ":$$/sel-br.png,,yellow/blue,#0x255d"
+  }
+
+  bar {
+    background = ",,#323c54/light-gray/blue,#0x2591"
+    border_color = "#3c4660"
+    border_size = 1/1
+    margin_size = 12/0
+  }
+}
+
++class {
+  subitem {
+    margin_size = 14/1
+    margin_top = 10/0
+    margin_bottom = 10/0
+    background = ":,,#3a5ba0/white/blue,#0"
+  }
+
+  button {
+    margin_size = 12/1
+    margin_top = 6/0
+    margin_bottom = 6/0
+    background = ":,,#3a5ba0/white/blue,#0"
+  }
+
+  dialog {
+    attach_hcenter = 0
+    attach_vcenter = -80/-2
+    min_width = 640/40
+    space = 14/0
+    margin_size = 32/2
+    margin_top = 28/1
+    margin_bottom = 28/1
+    background = ",,#141a28/blue,#0"
+    border_color = "#3c4660"
+    border_size = 1/1
+  }
+
+  field {
+    margin_size = 12/1
+    margin_top = 8/0
+    margin_bottom = 8/0
+    background = ",,#0c1018/black,#0"
+    border_color = "#8db4ff"
+    border_size = 1/1
+  }
+
+  edit {
+    color = "#ffffff"
+    font = "Sans Regular 22"
+  }
+
+  password {
+    color = "#ffffff"
+    font = "Sans Bold 22"
+  }
+}

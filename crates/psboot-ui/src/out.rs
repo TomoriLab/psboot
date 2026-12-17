@@ -1,5 +1,6 @@
 //! Where the menu goes: a picture on the framebuffer or through KMS, else text on a terminal.
 use crate::bind::{self, Act, Shown};
+use crate::burg::text::Kept;
 use crate::input::Key;
 use crate::menu::{BarAt, Item};
 use crate::osk::Osk;
@@ -53,7 +54,7 @@ pub(crate) fn or(pad: Option<&pad::Profile>, key: &str, on: &[u16]) -> String {
 const BAR_ROWS: usize = 3;
 
 /// A bar in text, `w` columns wide at most: `[#####.....]  41% · 1.2 of 2.9 GB`, or one that moves.
-fn text_bar(b: &BarAt, w: usize) -> String {
+pub(crate) fn text_bar(b: &BarAt, w: usize) -> String {
     let n = w.saturating_sub(2).clamp(10, 40);
     let cells: String = match b.bar.part {
         Some(_) => {
@@ -128,6 +129,23 @@ fn text(
     s
 }
 
+/// The menu in text: a BURG theme's when `kept` has one that shows it, else psboot's own.
+fn text_menu(
+    kept: &mut Kept,
+    size: (usize, usize),
+    pad: Option<&pad::Profile>,
+    title: &str,
+    items: &[Item],
+    sel: usize,
+    left: Option<(u64, f32)>,
+    notes: &[String],
+    bar: Option<&BarAt>,
+    keys: u8,
+) -> String {
+    kept.frame(size, title, items, sel, left, notes, bar, keys)
+        .unwrap_or_else(|| text(size, pad, title, items, sel, left.map(|l| l.0), notes, bar, keys))
+}
+
 /// A picture's way to the screen.
 pub(crate) enum Pixels {
     Fb(fb::Fb),
@@ -198,6 +216,10 @@ pub(crate) struct Out {
     caps: bool,
     /// The pad whose buttons the hints name.
     pad: Option<pad::Profile>,
+    /// A BURG theme's menu in text.
+    cells: Kept,
+    /// [`theme::picks`] when its theme was loaded.
+    picks: u32,
 }
 
 impl Pic {
@@ -232,7 +254,11 @@ pub(crate) fn keep(out: Out) {
 }
 
 pub(crate) fn kept() -> Option<Out> {
-    KEPT.with(|k| k.borrow_mut().take())
+    let mut out = KEPT.with(|k| k.borrow_mut().take())?;
+    if out.picks != theme::picks() {
+        out.themed();
+    }
+    Some(out)
 }
 
 impl Out {
@@ -243,7 +269,14 @@ impl Out {
         // The last picture's screen, still showing it: the next is drawn over it.
         if let Some(px) = crate::logo::unpark() {
             crate::logo::stop();
-            return Out { tty, pic: Some(Pic::new(px)), pad: None, caps: false };
+            return Out {
+                tty,
+                pic: Some(Pic::new(px)),
+                pad: None,
+                caps: false,
+                cells: Default::default(),
+                picks: theme::picks(),
+            };
         }
         let ui = option("ui");
         let order: &[&str] = match ui.as_deref() {
@@ -265,7 +298,14 @@ impl Out {
                     // The log over the boot logo stops once the picture has the screen: no console between.
                     crate::logo::stop();
                     log!("menu through {how}");
-                    return Out { tty, pic: Some(Pic::new(p)), pad: None, caps: false };
+                    return Out {
+                        tty,
+                        pic: Some(Pic::new(p)),
+                        pad: None,
+                        caps: false,
+                        cells: Default::default(),
+                        picks: theme::picks(),
+                    };
                 }
                 Err(e) => log!("no {how} menu: {e}"),
             }
@@ -273,6 +313,21 @@ impl Out {
         crate::logo::stop();
         big_font(&tty);
         Out::text(tty)
+    }
+
+    /// The theme picked since it was loaded, from now on.
+    fn themed(&mut self) {
+        self.picks = theme::picks();
+        self.cells = Default::default();
+        if let Some(p) = &mut self.pic {
+            let theme = theme::Theme::load();
+            p.f = gfx::Fonts::with(theme.fonts.as_ref());
+            let (pad, caps) = (p.cache.pad.take(), p.cache.caps);
+            p.cache = Default::default();
+            (p.cache.pad, p.cache.caps) = (pad, caps);
+            p.layout = Default::default();
+            p.theme = theme;
+        }
     }
 
     /// A picture when `screen`, else text.
@@ -283,7 +338,7 @@ impl Out {
     pub(crate) fn text(mut tty: File) -> Out {
         crate::logo::stop();
         let _ = tty.write_all(b"\x1b[2J");
-        Out { tty, pic: None, pad: None, caps: false }
+        Out { tty, pic: None, pad: None, caps: false, cells: Default::default(), picks: theme::picks() }
     }
 
     /// The pad there is now; true when it is another than before, for the hints to be drawn again.
@@ -331,16 +386,29 @@ impl Out {
                 self.fresh(cur);
             }
             None => {
-                let s =
-                    text(size(&self.tty), self.pad.as_ref(), title, items, sel, left.map(|l| l.0), notes, bar, keys);
+                self.cells.load(theme::burg_named);
+                let (size, pad) = (size(&self.tty), self.pad.as_ref());
+                let s = text_menu(&mut self.cells, size, pad, title, items, sel, left, notes, bar, keys);
                 let _ = self.tty.write_all(s.as_bytes());
             }
         }
     }
 
+    /// The BURG theme that draws the menu, on the screen or in text.
+    fn burg(&self) -> Option<&crate::burg::screen::Loaded> {
+        match &self.pic {
+            Some(p) => p.theme.burg.as_deref(),
+            None => self.cells.theme(),
+        }
+    }
+
     /// The countdown's ring alone with `left` of it, between the seconds; false: no picture has one.
     pub(crate) fn ring(&mut self, left: f32, cur: &Cursor) -> bool {
-        self.part(cur, |p| p.layout.ring.as_ref().map(|ring| look::ring(&mut p.c, &p.theme, ring, left)))
+        self.part(cur, |p| match (&p.layout.ring, &p.layout.burg) {
+            (Some(ring), _) => Some(look::ring(&mut p.c, &p.theme, ring, left)),
+            (None, Some(cd)) => crate::burg::screen::tick(&mut p.c, &mut p.f, &mut p.cache, &p.theme, cd, left),
+            (None, None) => None,
+        })
     }
 
     /// The bar alone, between the seconds; false: no picture has one.
@@ -390,10 +458,54 @@ impl Out {
         self.pic.as_ref().and_then(|p| p.layout.hit(cur.x, cur.y))
     }
 
+    /// The action of a BURG theme's button under the cursor.
+    pub(crate) fn button(&self, cur: &Cursor) -> Option<crate::burg::keys::Action> {
+        let p = self.pic.as_ref()?;
+        p.layout.buttons.iter().find(|b| b.0.contains(cur.x, cur.y)).map(|b| b.1.clone())
+    }
+
     /// The hint under the cursor, by its place among the screen's.
     pub(crate) fn hint(&self, cur: &Cursor) -> Option<usize> {
         let at = |h: &&(usize, gfx::Rect)| h.1.contains(cur.x, cur.y);
         self.pic.as_ref().and_then(|p| p.cache.hints.iter().find(at).map(|h| h.0))
+    }
+
+    /// What a BURG theme binds to a key psboot leaves unbound; on the screen, Tab moves the focus as BURG's does.
+    pub(crate) fn theme_key(&self, key: crate::burg::keys::KeyName) -> Option<crate::burg::keys::Action> {
+        use crate::burg::keys::{Action, KeyName};
+        let b = self.burg()?;
+        let screen = self.pic.is_some();
+        b.key(key).cloned().or_else(|| (screen && key == KeyName::Tab).then_some(Action::NextAnchor))
+    }
+
+    /// The node of a BURG theme's screen that has the focus instead of an item, for the next picture.
+    pub(crate) fn focus(&mut self, at: Option<Vec<usize>>) {
+        if let Some(p) = &mut self.pic {
+            p.cache.burg_focus = at;
+        }
+    }
+
+    /// Where a BURG theme's anchors (with `anchors`, else its nodes one by one) take the focus from `focus`, else
+    /// from the item `sel`; `None` in text, where nothing but an item has it.
+    pub(crate) fn anchor(
+        &self,
+        focus: Option<&[usize]>,
+        sel: usize,
+        forward: bool,
+        anchors: bool,
+    ) -> Option<crate::burg::screen::Stop> {
+        self.pic.as_ref()?.layout.drawn.as_ref()?.step(focus, sel, forward, anchors)
+    }
+
+    /// The fixed action of the node with the focus.
+    pub(crate) fn focused(&self, at: &[usize]) -> Option<crate::burg::keys::Action> {
+        let p = self.pic.as_ref()?;
+        p.layout.drawn.as_ref()?.action(p.theme.burg.as_deref()?, at)
+    }
+
+    /// The next of `items` after `from` whose BURG class is `class`, or that of `from`.
+    pub(crate) fn next_class(&self, items: &[Item], from: usize, class: Option<&str>) -> Option<usize> {
+        crate::burg::screen::next_class(self.burg()?, items, from, class)
     }
 
     /// The entry above or below in the picture; the one before or after in the list.
@@ -405,12 +517,14 @@ impl Out {
         }
     }
 
-    /// `typed`: what to show of the text so far and where the caret is; None: no field, a message only.
+    /// `typed`: what to show of the text so far and where the caret is, with `secret` a passphrase as dots; None: no
+    /// field, a message only. A BURG theme's dialog shows it where the theme has one that holds it.
     pub(crate) fn prompt(
         &mut self,
         title: &str,
         label: &str,
         typed: Option<(&str, usize)>,
+        secret: bool,
         note: &str,
         osk: Option<&Osk>,
         cur: &Cursor,
@@ -418,7 +532,18 @@ impl Out {
     ) {
         match &mut self.pic {
             Some(p) => {
-                p.keys = look::prompt(&mut p.c, &mut p.f, &mut p.cache, &p.theme, title, label, typed, note, osk, keys);
+                use crate::burg::screen::{Shown as In, dialog};
+                let shown = match typed {
+                    Some((text, at)) => In::Line { text, at, secret },
+                    None => In::Message { answer: !keys.is_empty() },
+                };
+                let (c, f, cache, t) = (&mut p.c, &mut p.f, &mut p.cache, &p.theme);
+                let burg =
+                    t.burg.as_ref().and_then(|b| dialog(c, f, cache, t, b, title, label, note, shown, osk, keys));
+                p.keys = match burg {
+                    Some(k) => k,
+                    None => look::prompt(c, f, cache, t, title, label, typed, note, osk, keys),
+                };
                 self.fresh(cur);
             }
             None => {
@@ -450,7 +575,14 @@ impl Out {
             Some(p) => {
                 let (c, f, cache, t) = (&mut p.c, &mut p.f, &mut p.cache, &p.theme);
                 let keys = bind::ENTRY.screen.hints(if shell { bind::SHELL } else { 0 });
-                p.keys = look::entry(c, f, cache, t, title, head, lines, at, note, osk, &keys);
+                let shown = crate::burg::screen::Shown::Lines { lines, at };
+                let burg = t.burg.as_ref();
+                let burg = burg
+                    .and_then(|b| crate::burg::screen::dialog(c, f, cache, t, b, title, head, note, shown, osk, &keys));
+                p.keys = match burg {
+                    Some(k) => k,
+                    None => look::entry(c, f, cache, t, title, head, lines, at, note, osk, &keys),
+                };
                 self.fresh(cur);
             }
             None => {
@@ -710,5 +842,71 @@ mod tests {
         let rows: Vec<usize> = bars.iter().map(row).collect();
         assert!(rows.iter().all(|&r| r == rows[0]), "{rows:?}");
         assert_eq!(rows[0], 6);
+    }
+
+    /// Five systems, the last to be warned of, and two tools, as a text menu shows them.
+    fn sample() -> Vec<Item> {
+        let entry = |title: &str, warn| Item {
+            title: title.into(),
+            root: "SSD".into(),
+            edit: true,
+            warn,
+            ..Default::default()
+        };
+        let tool = |title: &str| Item { title: title.into(), tool: true, ..Default::default() };
+        vec![
+            entry("Fedora Linux 43", false),
+            entry("Ubuntu 24.04", false),
+            entry("Debian 13", false),
+            entry("Arch Linux", false),
+            entry("Network boot", true),
+            tool("Wi-Fi"),
+            tool("Power"),
+        ]
+    }
+
+    fn notes() -> [String; 2] {
+        ["Network: eth0: 192.168.7.20".to_string(), "Wi-Fi: off".to_string()]
+    }
+
+    fn bar() -> BarAt {
+        at("Downloading the image", Some(0.41), "1.2 of 2.9 GB", 0.4)
+    }
+
+    /// psboot's own text menu, byte for byte: the serial console's tests read it.
+    #[test]
+    fn the_text_menu_as_the_tests_read_it() {
+        let s = text((25, 80), None, "psboot", &sample(), 1, Some(5), &notes(), None, bind::COMMANDS);
+        assert_eq!(
+            s,
+            "\u{1b}[H\u{1b}[?25l\n  psboot\u{1b}[K\n\u{1b}[K\n   Fedora Linux 43                                                        SSD \u{1b}[0m\u{1b}[K\n  \u{1b}[7m Ubuntu 24.04                                                           SSD \u{1b}[0m\u{1b}[K\n   Debian 13                                                              SSD \u{1b}[0m\u{1b}[K\n   Arch Linux                                                             SSD \u{1b}[0m\u{1b}[K\n   ! Network boot                                                         SSD \u{1b}[0m\u{1b}[K\n   Wi-Fi                                                                      \u{1b}[0m\u{1b}[K\n   Power                                                                      \u{1b}[0m\u{1b}[K\n\u{1b}[K\n  Arrows: choose   Enter: boot   e: edit   c: commands\u{1b}[K\n\u{1b}[K\n  Booting the highlighted entry in 5 s.\u{1b}[K\n\u{1b}[K\n  Network: eth0: 192.168.7.20\u{1b}[K\n  Wi-Fi: off\u{1b}[K\n\u{1b}[J"
+        );
+        let s = text((24, 60), None, "Installing Fedora", &sample()[..2], 0, None, &[], Some(&bar()), bind::BACK);
+        assert_eq!(
+            s,
+            "\u{1b}[H\u{1b}[?25l\n  Installing Fedora\u{1b}[K\n\u{1b}[K\n  Downloading the image\u{1b}[K\n  [################........................]  41% · 1.2 of\u{1b}[K\n\u{1b}[K\n  \u{1b}[7m Fedora Linux 43                                    SSD \u{1b}[0m\u{1b}[K\n   Ubuntu 24.04                                       SSD \u{1b}[0m\u{1b}[K\n\u{1b}[K\n  Arrows: choose   Enter: pick   e: edit   Esc: back\u{1b}[K\n\u{1b}[K\n\u{1b}[K\n\u{1b}[K\n\u{1b}[J"
+        );
+    }
+
+    /// Without a BURG theme, or with one that leaves the menu to psboot, the text menu is psboot's own.
+    #[test]
+    fn the_text_menu_without_a_burg_theme() {
+        let mut none = Kept::default();
+        none.load(|| None);
+        let s = text_menu(&mut none, (25, 80), None, "psboot", &sample(), 1, Some((5, 0.5)), &notes(), None, 0);
+        assert_eq!(s, text((25, 80), None, "psboot", &sample(), 1, Some(5), &notes(), None, 0));
+        let s = text_menu(&mut none, (24, 60), None, "Installing", &sample(), 0, None, &[], Some(&bar()), bind::BACK);
+        assert_eq!(s, text((24, 60), None, "Installing", &sample(), 0, None, &[], Some(&bar()), bind::BACK));
+    }
+
+    /// A BURG theme draws it from its tree, in cells.
+    #[test]
+    fn the_text_menu_with_a_burg_theme() {
+        let themes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/burg/themes");
+        let mut kept = Kept::default();
+        kept.load(|| crate::burg::screen::Loaded::get(&themes, "plain"));
+        let s = text_menu(&mut kept, (25, 80), None, "psboot", &sample(), 1, Some((5, 0.5)), &notes(), None, 0);
+        assert!(s.starts_with("\x1b[H\x1b[?25l") && s.ends_with("\x1b[J"));
+        assert!(s.contains("CHOOSE A SYSTEM") && s.contains("╔") && !s.contains("Arrows: choose"));
     }
 }

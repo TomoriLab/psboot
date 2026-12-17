@@ -125,6 +125,52 @@ pub fn save() -> io::Result<(PathBuf, PathBuf)> {
     r.map(|()| (file.clone(), dev.clone()))
 }
 
+/// Writes the file with only the word of key `k` changed, as [`save`] writes it: `word` in place of the first
+/// with that key, else at the end; with no `word`, none. The file's other words are kept as they are on the disk,
+/// and words `set` changed for this boot stay unwritten. Returns the file and its device; none when it had that
+/// already.
+pub fn save_word(k: &str, word: Option<&str>) -> io::Result<Option<(PathBuf, PathBuf)>> {
+    if word.is_some_and(|w| key(w) != k || w.split_whitespace().count() != 1) {
+        return Err(io::Error::other(format!("not one {k} word")));
+    }
+    let mut c = CONFIG.lock().unwrap();
+    let Config { dev, file, words, unread } = c.as_mut().ok_or_else(|| io::Error::other(NONE))?;
+    if let Some(why) = unread {
+        return Err(io::Error::other(format!("{} was not read ({why}): not written over", file.display())));
+    }
+    fs::create_dir_all(text(AT))?;
+    mount_at(dev, text(AT), 0)?;
+    let r = change(&Path::new(text(AT)).join(&*file), k, word);
+    umount(AT);
+    let changed = r?;
+    change_in(words, k, word);
+    Ok(changed.then(|| (file.clone(), dev.clone())))
+}
+
+/// [`save_word`] on `path` itself: whether it was written.
+fn change(path: &Path, k: &str, word: Option<&str>) -> io::Result<bool> {
+    let (mut ws, unread) = read(path);
+    if let Some(why) = unread {
+        return Err(io::Error::other(format!("{} was not read ({why}): not written over", path.display())));
+    }
+    let was = ws.clone();
+    change_in(&mut ws, k, word);
+    if ws == was {
+        return Ok(false);
+    }
+    fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))?;
+    replace(path, (ws.join(" ") + "\n").as_bytes())?;
+    Ok(true)
+}
+
+fn change_in(ws: &mut Vec<String>, k: &str, word: Option<&str>) {
+    let at = ws.iter().position(|x| key(x) == k).unwrap_or(ws.len());
+    ws.retain(|x| key(x) != k);
+    if let Some(w) = word {
+        ws.insert(at.min(ws.len()), w.into());
+    }
+}
+
 /// `path` with `data` in it, all or nothing: a new file renamed over it. Not through a link.
 pub fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -211,6 +257,35 @@ mod tests {
         std::os::unix::fs::symlink(".", d.join("boot")).unwrap();
         assert_eq!(dir(&d), "psboot");
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn one_word_written() {
+        let d = std::env::temp_dir().join(format!("psboot-word-{}", std::process::id()));
+        let f = d.join("psboot/config");
+        let k = "psboot.theme";
+        let text = || fs::read_to_string(&f).unwrap();
+        // No file yet: nothing to take out, then one with the word alone.
+        assert!(!change(&f, k, None).unwrap() && !d.exists());
+        assert!(change(&f, k, Some("psboot.theme=dark")).unwrap());
+        assert_eq!(text(), "psboot.theme=dark\n");
+        // In its place among the others, a second one with its key gone; the same again writes nothing.
+        fs::write(&f, "quiet psboot.theme=old psboot.menu=3 psboot.theme=x amdgpu.dc=1\n").unwrap();
+        assert!(change(&f, k, Some("psboot.theme=burg")).unwrap());
+        assert_eq!(text(), "quiet psboot.theme=burg psboot.menu=3 amdgpu.dc=1\n");
+        assert!(!change(&f, k, Some("psboot.theme=burg")).unwrap());
+        // Added at the end; then taken out for the default look.
+        fs::write(&f, "quiet psboot.menu=3\n").unwrap();
+        assert!(change(&f, k, Some("psboot.theme=dark")).unwrap());
+        assert_eq!(text(), "quiet psboot.menu=3 psboot.theme=dark\n");
+        assert!(change(&f, k, None).unwrap());
+        assert_eq!(text(), "quiet psboot.menu=3\n");
+        // A file not read is not written over.
+        fs::write(&f, [b'a', 0xff]).unwrap();
+        assert!(change(&f, k, Some("psboot.theme=dark")).is_err());
+        assert_eq!(fs::read(&f).unwrap(), [b'a', 0xff]);
+        fs::remove_dir_all(&d).unwrap();
+        assert!(save_word(k, Some("psboot.menu=3")).is_err() && save_word(k, Some("psboot.theme=a b")).is_err());
     }
 
     #[test]

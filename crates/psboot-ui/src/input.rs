@@ -1,4 +1,5 @@
 //! Input for the menu: event devices and the serial console's keys.
+use crate::burg::keys::KeyName;
 use crate::evdev::{self, *};
 use crate::pointer::{self, Act, Cursor};
 use crate::{CONSOLE, POWER, bind, keymap, line, pad, serial};
@@ -83,6 +84,36 @@ pub(crate) fn hot(kind: u16, code: u16, value: i32, shift: bool) -> Option<bind:
         return None;
     }
     bind::hot(if code == KEY_F1 { 'h' } else { keymap::typed(code, shift, false, false)? })
+}
+
+/// A key pressed as a BURG theme names it, for one psboot leaves unbound.
+pub(crate) fn burg_key(kind: u16, code: u16, value: i32, shift: bool, ctrl: bool) -> Option<KeyName> {
+    if (kind, value) != (EV_KEY, 1) {
+        return None;
+    }
+    Some(match code {
+        KEY_F1..=KEY_F10 => KeyName::F((code - KEY_F1 + 1) as u8),
+        KEY_TAB => KeyName::Tab,
+        KEY_DELETE => KeyName::Delete,
+        KEY_BACKSPACE => KeyName::Backspace,
+        KEY_SPACE => KeyName::Space,
+        _ => match keymap::typed(code, shift && !ctrl, false, false)? {
+            c if ctrl => KeyName::Ctrl(Some(c.to_ascii_lowercase()).filter(char::is_ascii_lowercase)?),
+            c if c.is_ascii_graphic() => KeyName::Char(c),
+            _ => return None,
+        },
+    })
+}
+
+/// The same of a key typed on a terminal.
+pub(crate) fn burg_term_key(k: line::Key) -> Option<KeyName> {
+    Some(match k {
+        line::Key::Char(c) if c.is_ascii_graphic() => KeyName::Char(c),
+        line::Key::Tab => KeyName::Tab,
+        line::Key::Backspace => KeyName::Backspace,
+        line::Key::Delete => KeyName::Delete,
+        _ => return None,
+    })
 }
 
 /// The same of a key typed on a terminal.
@@ -351,6 +382,19 @@ impl Inputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn burg_keys() {
+        // F9, Tab, n (49), N, Ctrl-n, a release, an arrow.
+        assert_eq!(burg_key(1, 67, 1, false, false), Some(KeyName::F(9)));
+        assert_eq!(burg_key(1, 15, 1, false, false), Some(KeyName::Tab));
+        assert_eq!(burg_key(1, 49, 1, false, false), Some(KeyName::Char('n')));
+        assert_eq!(burg_key(1, 49, 1, true, false), Some(KeyName::Char('N')));
+        assert_eq!(burg_key(1, 49, 1, true, true), Some(KeyName::Ctrl('n')));
+        assert_eq!((burg_key(1, 49, 0, false, false), burg_key(1, 49, 2, false, false)), (None, None));
+        assert_eq!(burg_key(1, 103, 1, false, false), None);
+        assert_eq!(burg_term_key(line::Key::Char('q')), Some(KeyName::Char('q')));
+    }
 
     #[test]
     fn keys() {

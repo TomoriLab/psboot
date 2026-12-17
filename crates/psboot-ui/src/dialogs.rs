@@ -25,7 +25,7 @@ impl Busy {
     pub fn say(&mut self, title: &str, text: &str, note: &str) {
         log!("{text}");
         if let Some(out) = &mut self.out {
-            out.prompt(title, text, None, note, None, &Cursor::new(0, 0), &[]);
+            out.prompt(title, text, None, false, note, None, &Cursor::new(0, 0), &[]);
         }
     }
 }
@@ -54,7 +54,7 @@ pub fn tell(title: &str, label: &str, note: &str) {
     loop {
         inputs.scan();
         if out.pad(inputs.pad()) || !shown {
-            out.prompt(title, label, None, note, None, &cur, &bind::TELL.hints(0));
+            out.prompt(title, label, None, false, note, None, &cur, &bind::TELL.hints(0));
             shown = true;
         }
         let (events, acts) = inputs.events(Duration::from_millis(100), &mut cur);
@@ -91,7 +91,7 @@ pub fn confirm_to(title: &str, label: &str, note: &str, verb: &str) -> bool {
             let keys = format!("{}: {verb}   {}: back", or("Enter", Key::Boot), or("Esc", Key::Back));
             let text = format!("{}\n\n  {keys}", note.replace('\n', "\n  "));
             let note = if out.pic.is_some() { note } else { &text };
-            out.prompt(title, label, None, note, None, &cur, &bind::confirm(verb));
+            out.prompt(title, label, None, false, note, None, &cur, &bind::confirm(verb));
             shown = true;
         }
         // A key held since the menu repeats: only one pressed now counts.

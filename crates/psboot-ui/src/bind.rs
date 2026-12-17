@@ -189,6 +189,8 @@ pub enum Hot {
     Entry(usize),
     /// The next entry of a kind: `l` Linux, `w` Windows, `a` macOS, `s` an EFI shell.
     Next(char),
+    /// A BURG theme's key for its theme chooser: psboot's theme picker.
+    Themes,
 }
 
 /// The characters, what they do, and what the help says of it.
