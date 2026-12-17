@@ -35,6 +35,7 @@ mod so;
 #[cfg(any(feature = "install", feature = "live"))]
 mod stores;
 mod stub;
+mod themes;
 mod typed;
 #[cfg(feature = "uefi")]
 mod uefi;

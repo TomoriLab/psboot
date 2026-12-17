@@ -17,12 +17,13 @@ const THEME_NAME_MAX: u64 = 64 << 10;
 const CONNECTIONS_MAX: u64 = 1 << 20;
 const KEYS_MAX: u64 = 64 << 10;
 const THEME_FILE_MAX: u64 = 16 << 20;
+const FONT_MAX: u64 = 8 << 20;
 
 /// The archives unpacked so far, by file name.
 static DONE: Mutex<Vec<String>> = Mutex::new(vec![]);
 
 /// Unpacks the plugins in `dirs`, psboot's own, into `/`, but those with modules for another kernel; returns
-/// the ones that were new. Themes, icon packs, pad profiles, the theme's name, connection.json and
+/// the ones that were new. Themes, icon packs, PF2 fonts, pad profiles, the theme's name, connection.json and
 /// authorized_keys there are copied to where psboot looks for them, the first directory's winning.
 pub fn load(dirs: &[PathBuf]) -> Vec<String> {
     load_into(dirs, Path::new("/"), &kernel())
@@ -61,6 +62,20 @@ fn load_into(dirs: &[PathBuf], root: &Path, kver: &str) -> Vec<String> {
                 if !to.exists() && copy(&from, &to, &mut psboot_core::room()).is_ok() {
                     log!("{d}: {}", name.to_string_lossy());
                 }
+            }
+        }
+        // The PF2 fonts of a BURG themes tree, beside it as in BURG's own directory, a file each.
+        let fonts = dir.join("fonts");
+        let plain = fs::symlink_metadata(&fonts).is_ok_and(|m| m.is_dir());
+        for e in fs::read_dir(fonts).into_iter().flatten().flatten().filter(|_| plain) {
+            let (name, to) = (e.file_name(), root.join(SHARE).join("fonts").join(e.file_name()));
+            if Path::new(&name).extension().is_some_and(|x| x == "pf2")
+                && !to.exists()
+                && let Ok(b) = psboot_core::read_file(e.path(), FONT_MAX)
+                && fs::create_dir_all(root.join(SHARE).join("fonts")).is_ok()
+                && fs::write(to, b).is_ok()
+            {
+                log!("fonts: {}", name.to_string_lossy());
             }
         }
         // Game pads' profiles, a file each.
@@ -221,6 +236,13 @@ mod tests {
         fs::create_dir_all(top.join("themes/dark/icons")).unwrap();
         fs::write(top.join("themes/dark/icons/fedora.svg"), "<svg/>").unwrap();
         fs::write(top.join("theme"), "dark\n").unwrap();
+        fs::create_dir_all(top.join("fonts/dir.pf2")).unwrap();
+        fs::write(top.join("fonts/helvB27.pf2"), "PFF2").unwrap();
+        fs::write(top.join("fonts/font.lst"), "helvB27.pf2:Helvetica Bold 27\n").unwrap();
+        std::os::unix::fs::symlink("/dev/zero", top.join("fonts/zero.pf2")).unwrap();
+        fs::create_dir_all(second.join("fonts")).unwrap();
+        fs::write(second.join("fonts/helvB27.pf2"), "second").unwrap();
+        fs::write(second.join("fonts/unifont.pf2"), "unifont").unwrap();
         fs::create_dir_all(top.join("pads")).unwrap();
         fs::write(top.join("pads/mine"), "id *\nsouth A\n").unwrap();
         std::os::unix::fs::symlink("/dev/zero", top.join("pads/zero")).unwrap();
@@ -244,6 +266,13 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("etc/psboot/theme")).unwrap(), "dark\n");
         assert_eq!(fs::read_to_string(root.join(SHARE).join("pads/mine")).unwrap(), "id *\nsouth A\n");
         assert!(!root.join(SHARE).join("pads/zero").exists());
+        // Fonts: PF2 files alone, no link, the first directory's winning.
+        let fonts = root.join(SHARE).join("fonts");
+        assert_eq!(fs::read_to_string(fonts.join("helvB27.pf2")).unwrap(), "PFF2");
+        assert_eq!(fs::read_to_string(fonts.join("unifont.pf2")).unwrap(), "unifont");
+        for gone in ["font.lst", "zero.pf2", "dir.pf2"] {
+            assert!(!fonts.join(gone).exists(), "{gone}");
+        }
         assert_eq!(fs::read_to_string(root.join("etc/psboot/connection.json")).unwrap(), "{}");
         assert_eq!(fs::read_to_string(root.join("etc/psboot/authorized_keys")).unwrap(), "ssh-ed25519 AAAA me\n");
         assert!(load_into(&dirs, &root, "6.1.0").is_empty());

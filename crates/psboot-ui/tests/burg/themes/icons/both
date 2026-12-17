@@ -1,0 +1,10 @@
+# Each system grey normally and in its colour, larger, when picked.
++class {
+  -fedora { image = "$$/grey_fedora.png:$$/fedora.png" }
+  -ubuntu { image = "$$/grey_ubuntu.png:$$/ubuntu.png" }
+  -debian { image = "$$/grey_debian.png:$$/debian.png" }
+  -windows { image = "$$/grey_windows.png:$$/windows.png" }
+  -image { image = "$$/grey_unknown.png:$$/unknown.png" }
+}
+
+-include "../custom/icon_both"

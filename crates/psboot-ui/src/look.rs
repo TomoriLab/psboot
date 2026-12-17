@@ -13,7 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 /// Sizes at [`crate::gfx::LINES`]: of titles, of text, of a row of it, and how high the hints' baseline is.
-const TITLE: f32 = 34.0;
+pub(crate) const TITLE: f32 = 34.0;
 const TEXT: f32 = 24.0;
 const ROW: f32 = 34.0;
 const FOOT: f32 = 48.0;
@@ -23,7 +23,7 @@ pub(crate) const CAPS: &str = "Caps Lock";
 const READING_WIDTH: f32 = 1600.0;
 
 /// The hints' baseline.
-fn foot(c: &Canvas) -> f32 {
+pub(crate) fn foot(c: &Canvas) -> f32 {
     c.h as f32 - FOOT * c.scale()
 }
 
@@ -36,6 +36,14 @@ pub struct Layout {
     pub ring: Option<Ring>,
     /// The bar, to draw again alone ([`bar_again`]).
     pub bar: Option<BarPlace>,
+    /// The entries are a list: Up and Down pick the one before or after.
+    list: bool,
+    /// A BURG theme's countdown, to draw again alone.
+    pub(crate) burg: Option<crate::burg::screen::Countdown>,
+    /// A BURG theme's buttons, for a click.
+    pub(crate) buttons: Vec<(Rect, crate::burg::keys::Action)>,
+    /// A BURG theme's tree as drawn, for the focus to move in.
+    pub(crate) drawn: Option<crate::burg::screen::Drawn>,
 }
 
 /// A bar's place: its top, and the picture under it.
@@ -53,12 +61,25 @@ pub struct Ring {
 }
 
 impl Layout {
+    /// Entries in a list, in these boxes.
+    pub(crate) fn listed(
+        cells: Vec<Option<Rect>>,
+        bar: Option<BarPlace>,
+        burg: Option<crate::burg::screen::Countdown>,
+        buttons: Vec<(Rect, crate::burg::keys::Action)>,
+    ) -> Layout {
+        Layout { cells, icon: 0, ring: None, bar, list: true, burg, buttons, drawn: None }
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         self.cells.iter().position(|c| c.is_some_and(|c| c.contains(x, y)))
     }
 
     /// The entry above or below `sel`, by the boxes' places.
     pub fn step(&self, sel: usize, down: bool) -> usize {
+        if self.list {
+            return if down { (sel + 1).min(self.cells.len().saturating_sub(1)) } else { sel.saturating_sub(1) };
+        }
         let Some(Rect { x, y, .. }) = self.cells.get(sel).copied().flatten() else { return sel };
         let row = |c: &Option<Rect>| c.map(|c| c.y);
         let next = self.cells.iter().filter_map(row).filter(|&cy| if down { cy > y } else { cy < y });
@@ -91,6 +112,12 @@ pub struct Cache {
     pub hints: Vec<(usize, Rect)>,
     /// The mark on what is not to be trusted, and its size.
     warning: Option<(usize, Option<Sprite>)>,
+    /// A BURG theme's pictures, and its list's scroll for so many entries.
+    pub(crate) burg: crate::burg::draw::Images,
+    pub(crate) burg_scroll: (usize, i32),
+    /// A BURG theme's popup's scroll, and the node its focus is on when not on an item.
+    pub(crate) burg_popup_scroll: (usize, i32),
+    pub(crate) burg_focus: Option<Vec<usize>>,
 }
 
 /// An item's icon, and what it was made for.
@@ -102,7 +129,7 @@ struct Got {
 }
 
 impl Cache {
-    fn icon(&mut self, i: usize, it: &Item, t: &Theme, size: usize) -> Option<&Sprite> {
+    pub(crate) fn icon(&mut self, i: usize, it: &Item, t: &Theme, size: usize) -> Option<&Sprite> {
         if self.got.len() <= i {
             self.got.resize_with(i + 1, || None);
         }
@@ -121,7 +148,7 @@ impl Cache {
         self.buttons.entry((name.to_string(), size, color)).or_insert_with(made).as_ref()
     }
 
-    fn warning(&mut self, t: &Theme, size: usize) -> Option<&Sprite> {
+    pub(crate) fn warning(&mut self, t: &Theme, size: usize) -> Option<&Sprite> {
         if self.warning.as_ref().is_none_or(|w| w.0 != size) {
             self.warning = Some((size, t.icon(&["warning".into()]).and_then(|b| icons::decode(&b, size))));
         }
@@ -129,7 +156,7 @@ impl Cache {
     }
 
     /// The theme's background on `c`.
-    fn background(&mut self, c: &mut Canvas, t: &Theme) {
+    pub(crate) fn background(&mut self, c: &mut Canvas, t: &Theme) {
         if self.bg.as_ref().is_none_or(|b| (b.w, b.h) != (c.w, c.h)) {
             self.bg = Some(background(c.w, c.h, t));
         }
@@ -147,16 +174,28 @@ fn background(w: usize, h: usize, t: &Theme) -> Arc<Canvas> {
         i.hash(&mut h);
         h.finish()
     });
+    let burg = t.burg.as_ref().map(|b| {
+        let mut h = DefaultHasher::new();
+        (&b.themes_root, &b.name).hash(&mut h);
+        h.finish()
+    });
+    let image = image.or(burg);
     let of = (w, h, t.top, t.bottom, t.vignette.to_bits(), image);
     let mut last = LAST.lock().unwrap();
     if let Some((_, b)) = last.as_ref().filter(|l| l.0 == of) {
         return b.clone();
     }
-    let mut b = Canvas::new(w, h);
-    match t.image.as_deref().and_then(|i| icons::cover(i, w, h)) {
-        Some(s) => b.sprite(&s, 0, 0),
-        None => b.gradient(t.top, t.bottom, t.vignette),
-    }
+    let b = match &t.burg {
+        Some(l) => l.background(w, h),
+        None => {
+            let mut b = Canvas::new(w, h);
+            match t.image.as_deref().and_then(|i| icons::cover(i, w, h)) {
+                Some(s) => b.sprite(&s, 0, 0),
+                None => b.gradient(t.top, t.bottom, t.vignette),
+            }
+            b
+        }
+    };
     let b = Arc::new(b);
     *last = Some((of, b.clone()));
     b
@@ -240,7 +279,16 @@ fn button_glyph(
 
 /// The hints along the bottom, centred on `mid`, their baseline at `y`. Where each is, for a click on it, is kept
 /// in `cache`.
-fn hints(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, mid: f32, y: f32, s: f32, hints: &[Shown]) {
+pub(crate) fn hints(
+    c: &mut Canvas,
+    f: &mut Fonts,
+    cache: &mut Cache,
+    t: &Theme,
+    mid: f32,
+    y: f32,
+    s: f32,
+    hints: &[Shown],
+) {
     let (size, fs, gap) = (30.0 * s, 22.0 * s, 10.0 * s);
     let pad = cache.pad.as_ref();
     let line = |(i, h)| Some((i, bind::lines(std::slice::from_ref(h), pad).pop()?));
@@ -308,6 +356,11 @@ pub fn frame(
     bar: Option<&BarAt>,
     keys: u8,
 ) -> Layout {
+    if let Some(b) = &t.burg
+        && let Some(l) = crate::burg::screen::frame(c, f, cache, t, b, title, items, sel, left, notes, bar, keys)
+    {
+        return l;
+    }
     let s = c.scale();
     let (w, mid) = (c.w as f32, c.w as f32 / 2.0);
     cache.background(c, t);
@@ -368,7 +421,7 @@ pub fn frame(
         let x = w - 36.0 * s - tw * (tools.len() - k) as f32;
         cells[i] = Some(Rect { x, y: 24.0 * s, w: tw, h: th });
     }
-    let mut l = Layout { cells, icon: entries.icon, ring: None, bar };
+    let mut l = Layout { cells, icon: entries.icon, bar, ..Default::default() };
     let icon = l.icon as f32;
     for (i, (it, cell)) in items.iter().zip(&l.cells).enumerate() {
         let Some(Rect { x: cx, y: cy, w: cw, h: ch }) = *cell else { continue };
@@ -444,7 +497,7 @@ const BAR_HIGH: f32 = 98.0;
 
 /// `b` from `top` down, under `title` when the theme draws none: its step, the bar, what it says under it, the same
 /// height whatever it says.
-fn bar(c: &mut Canvas, f: &mut Fonts, t: &Theme, title: Option<&str>, b: &BarAt, top: f32) -> BarPlace {
+pub(crate) fn bar(c: &mut Canvas, f: &mut Fonts, t: &Theme, title: Option<&str>, b: &BarAt, top: f32) -> BarPlace {
     let (s, w) = (c.scale(), c.w as f32);
     let top = match title {
         Some(title) => {
@@ -552,7 +605,7 @@ fn layout(width: f32, icon: f32, n: usize, top: f32, bottom: f32, sel: usize) ->
 
 /// `text` in rows no wider than `max`, `most` of them, broken between words (inside one wider than a row); … at
 /// the end of the last when there is more.
-fn words(f: &mut Fonts, bold: bool, size: f32, text: &str, max: f32, most: usize) -> Vec<String> {
+pub(crate) fn words(f: &mut Fonts, bold: bool, size: f32, text: &str, max: f32, most: usize) -> Vec<String> {
     let mut rows = vec![];
     for l in text.lines() {
         let mut row = String::new();
@@ -585,7 +638,7 @@ fn words(f: &mut Fonts, bold: bool, size: f32, text: &str, max: f32, most: usize
 }
 
 /// [`words`] centred on `cx`, the first row's baseline at `y`, each `step` under the one before; how many rows.
-fn centred(
+pub(crate) fn centred(
     c: &mut Canvas,
     f: &mut Fonts,
     bold: bool,
@@ -703,12 +756,7 @@ fn field(
     c.outline(x, y, w, h, h / 2.0, 2.0 * s, t.selection, (t.selection_alpha * 2.5).min(1.0));
     let mut room = w - 60.0 * u;
     if caps {
-        let (fs, ph) = (20.0 * u, 36.0 * u);
-        let pw = f.width(true, fs, CAPS) + ph;
-        let px = x + w - 18.0 * u - pw;
-        c.outline(px, mid - ph / 2.0, pw, ph, ph / 2.0, (1.5 * s).max(1.5), t.dim, 0.9);
-        f.text(c, true, fs, px + ph / 2.0, mid + fs * 0.36, t.dim, CAPS);
-        room -= pw + 6.0 * u;
+        room -= caps_lock(c, f, t, x + w - 18.0 * u, mid, u) + 6.0 * u;
     }
     let lw = f.text(c, false, size, x + 32.0 * u, base, t.dim, label);
     let x = x + 32.0 * u + lw;
@@ -716,6 +764,17 @@ fn field(
     f.text(c, true, size, x, base, t.text, &shown);
     let before: String = shown.chars().take(at).collect();
     c.rounded(x + f.width(true, size, &before), mid - 22.0 * u, 3.0 * s, 44.0 * u, 0.0, t.text, 0.8);
+}
+
+/// "Caps Lock" in a pill that ends at `right`, its middle at `mid`, sized by `u`; how wide it is.
+pub(crate) fn caps_lock(c: &mut Canvas, f: &mut Fonts, t: &Theme, right: f32, mid: f32, u: f32) -> f32 {
+    let s = c.scale();
+    let (fs, ph) = (20.0 * u, 36.0 * u);
+    let pw = f.width(true, fs, CAPS) + ph;
+    let px = right - pw;
+    c.outline(px, mid - ph / 2.0, pw, ph, ph / 2.0, (1.5 * s).max(1.5), t.dim, 0.9);
+    f.text(c, true, fs, px + ph / 2.0, mid + fs * 0.36, t.dim, CAPS);
+    pw
 }
 
 /// The size of the console's text, and how wide its rows are.
@@ -863,7 +922,15 @@ pub fn prompt(
 }
 
 /// The keyboard on the screen, its top at `y0`, a key `unit` wide. Returns its keys' boxes.
-fn keyboard(c: &mut Canvas, f: &mut Fonts, cache: &mut Cache, t: &Theme, osk: &Osk, y0: f32, unit: f32) -> Vec<Rect> {
+pub(crate) fn keyboard(
+    c: &mut Canvas,
+    f: &mut Fonts,
+    cache: &mut Cache,
+    t: &Theme,
+    osk: &Osk,
+    y0: f32,
+    unit: f32,
+) -> Vec<Rect> {
     let s = c.scale();
     let (x0, kh, gap) = (c.w as f32 / 2.0 - unit * osk::WIDTH / 2.0, unit * 0.86, unit * 0.12);
     let here = osk.at();

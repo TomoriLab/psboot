@@ -130,7 +130,7 @@ fn ask_screen(mut out: OnScreen, title: &str, label: &str, note: &str, shown: bo
         if dirty {
             let typed = if shown { line.text() } else { "•".repeat(line.text().chars().count()) };
             let hints = bind::LINE.screen.hints(if text.is_empty() { 0 } else { bind::CHANGE });
-            out.prompt(title, label, Some((&typed, line.at())), note, Some(&keys.osk), &keys.cur, &hints);
+            out.prompt(title, label, Some((&typed, line.at())), !shown, note, Some(&keys.osk), &keys.cur, &hints);
         }
         let (typed, moved) = keys.read(&mut out, &bind::LINE);
         dirty = moved || !typed.is_empty();

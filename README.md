@@ -130,7 +130,7 @@ ask first, as they restart into their own boot loader; picked by those ids or th
 | `psboot.menu=` | seconds the menu waits; 0 for no menu, whatever is held |
 | `psboot.wait=` | seconds to wait for the root (30); with a menu to show, it comes once the devices settled (no device came or went and no driver loaded for a second, 3 s at most) and the root is looked for behind it: one that comes before anything is pressed there is the one to boot, as if found in time. A root without entries does once the devices settled, else after 5 s |
 | `psboot.shell` | a shell on the console; not under Secure Boot |
-| `psboot.theme=` | `themes/<name>/theme.toml` in its directory (this repository's `themes/` has two; the release has none) |
+| `psboot.theme=` | `themes/<name>/theme.toml` in its directory (this repository's `themes/` has two; the release has none), or a BURG theme, `themes/<name>/theme` (below) |
 | `psboot.ui=` | `text`, `kms` or `fb` (KMS comes first where fb0 is simpledrm's or another firmware framebuffer's) |
 | `psboot.rotate=` | `0`, `90`, `180` or `270`: the menu turned clockwise |
 | `psboot.keymap=` | keyboard layout: `us` (default); `de`, `fr`, `gb`, `es`, `it`, `dvorak` from the `keymap` plugin |
@@ -144,6 +144,22 @@ ask first, as they restart into their own boot loader; picked by those ids or th
 | `psboot.screen_top_offset=` | rows of the panel above the screen psboot is given, in decimal or `0x` hexadecimal, where the firmware left them out of it but drew its logo in the middle of the whole panel: the platform's logo and an entry's icon go where the firmware's logo was. Without it, 0. psboot-asahi's U-Boot passes it for a Mac's notch; kernel command line only |
 | `psboot.count=always` | count boots (`+3`, systemd-boot's boot counting) without EFI variables too |
 | `psboot.kexec_device_timeout=` | seconds the kexec waits at most for devices that are still coming (3), as a device half set up then (a USB-C port and the adapter behind it, a Mac's built-in keyboard) may not come up in the next kernel; 0 for no wait |
+
+A BURG `themes/` tree copied as it is into `themes/` in its directory works with no conversion: a theme directory
+with a `theme` file and no `theme.toml` is read as BURG's own format, includes and pictures (PNG, JPEG, TGA) from anywhere
+below `themes/`, and draws the boot menu, its entries and the corner's tools as the theme's items, at 1080 lines
+and scaled up beyond, and in text mode in character cells. psboot's messages, questions, typed lines, passphrases
+(as `*`) and entry editor show in its `dialog_*` boxes and a submenu in its `template_submenu` popup; Tab moves the
+focus between its anchors to its buttons. psboot's keys, hints and on-screen keyboard stay psboot's, and the help
+page, the dialogs in text mode and whatever the theme has no part for are psboot's own screens in its background and
+text colour. Its PF2 fonts are read from `fonts/` beside `themes/` in its directory (as in BURG's own directory),
+from `themes/fonts/` and from the theme's own directory; a font it names that is not there is psboot's Inter. Its commands and keys map to psboot's own actions by
+a fixed table; nothing in a theme is run.
+
+With a theme installed, the Advanced menu has Theme: Default (psboot's own look) and each theme by its directory
+name. The one picked is used at once and saved as `psboot.theme=` in `config`, the only word written, where the
+command line's `save` could write it; under Secure Boot or with `editor no` it is for this boot only. A BURG theme's
+key for its theme chooser (`select_menu`, `t` in BURG's hot keys) opens the same list.
 
 With `psboot.count=always`, an entry whose boot psboot counts gets `psboot.counted=<file system UUID>:<path>`: the
 entry file as renamed, its path from the top of the file system (a btrfs one's top level), for the system to rename
