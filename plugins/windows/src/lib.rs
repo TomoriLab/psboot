@@ -76,14 +76,9 @@ impl host::Plugin for Windows {
     fn open(&self, file: &str) -> Option<Picked> {
         let ext = file.rsplit_once('.')?.1;
         let target = TARGETS.iter().find(|(e, _)| e.eq_ignore_ascii_case(ext))?.1;
-        let e = if efi::here() {
-            start(&self.found(), file, target)
-        } else {
-            Some("needs the PC's own UEFI firmware".into())
-        };
-        if let Some(e) = e {
-            host::tell("Cannot start Windows", &e);
-        }
+        let e =
+            if efi::here() { start(&self.found(), file, target) } else { "needs the PC's own UEFI firmware".into() };
+        host::tell("Cannot start Windows", &e);
         Some(Picked::Nothing)
     }
 
@@ -156,28 +151,19 @@ const RAMDISK: bcd::Dev = bcd::Dev::Ramdisk(&bcd::Dev::Boot, "\\sources\\boot.wi
 const SDI_ON_WINDOWS: [&str; 3] =
     ["Windows/Boot/DVD/EFI/boot.sdi", "Recovery/WindowsRE/boot.sdi", "Windows/Boot/PXE/boot.sdi"];
 
-/// Starts `file` as `target` after a restart, from a read-only FAT disk psboot-stub makes, once asked whether to.
-/// Returns why it did not, None for Esc there.
-fn start(found: &[Found], file: &str, target: Target) -> Option<String> {
+/// Starts `file` as `target` after a restart, from a read-only FAT disk psboot-stub makes: returns why it did not.
+fn start(found: &[Found], file: &str, target: Target) -> String {
     let disk = match target {
         Target::Wim => wim(found, file),
         Target::Vhd => vhd(found, file),
         Target::Setup => setup(file),
     };
-    let disk = match disk {
-        Ok(d) => d,
-        Err(e) => return Some(e),
-    };
-    let name = file.rsplit('/').next().unwrap_or(file);
-    if !efi::confirm(name) {
-        return None;
-    }
-    if let Err(e) = efi::Files(&disk).set(&Vars(VARS)) {
-        return Some(e);
+    if let Err(e) = disk.and_then(|d| efi::Files(&d).set(&Vars(VARS))) {
+        return e;
     }
     let through = if target == Target::Setup { "its Windows Setup" } else { "Windows' boot manager" };
     host::log(&format!("booting {file} through {through}, after a restart"));
-    Some(host::restart())
+    host::restart()
 }
 
 /// The boot manager of the PC's Windows, and a BCD that starts `dev` as `title`.

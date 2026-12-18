@@ -151,10 +151,7 @@ pub fn boot(d: &Disk, top: &str, iso: &str) -> Option<String> {
             return match extras[n - list.len()].1 {
                 "Install Windows" if host::open(iso) => None,
                 "Install Windows" => Some("installing Windows needs psboot's windows plugin".into()),
-                "Start with the firmware" => match firmware::boot(d, iso, &mnt) {
-                    None => continue,
-                    e => e,
-                },
+                "Start with the firmware" => Some(firmware::boot(d, iso, &mnt)),
                 _ => {
                     folder(title, d, &mnt, &mnt);
                     None

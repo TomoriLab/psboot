@@ -277,20 +277,6 @@ fn sure(a: &At) -> bool {
     a.why.as_ref().is_none_or(|why| ui::confirm(title(), &format!("Boot {}?", a.title), why))
 }
 
-/// Windows' and macOS' items (systemd-boot's ids): picking one writes the firmware's variables, a Mac's NVRAM, and
-/// restarts into that system.
-fn restarts_into(id: &str) -> bool {
-    ["auto-windows", "auto-osx"].iter().any(|o| id.strip_prefix(o).is_some_and(|n| n.is_empty() || n.starts_with('-')))
-}
-
-/// Asks before one of those when it is picked in the menu; not when the countdown or a setting picks it, as then
-/// no one is there to answer.
-fn sure_restart(m: &Found) -> bool {
-    let what = "Its boot loader is set to start next in the firmware's variables (a Mac's NVRAM), then the machine \
-                restarts.";
-    ui::confirm_to(title(), &format!("Restart into {}?", m.item.title), what, "restart")
-}
-
 /// Asked each second while a menu is up: whether roots came, which it keeps in `late`, or the root looked for
 /// behind it ([`behind`]).
 fn came(late: &RefCell<Vec<Root>>) -> bool {
@@ -431,9 +417,6 @@ fn in_menu(choice: ui::Choice, roots: &[Root], at: &[At], more: &[Found], late: 
         },
         ui::Choice::Boot(i) if i < entries => picked(at.get(i)),
         ui::Choice::Waited(i) if i < entries => waited(at.get(i)),
-        ui::Choice::Boot(i) if more.get(i - entries).is_some_and(|m| restarts_into(&m.item.id) && !sure_restart(m)) => {
-            Pick::Again
-        }
         ui::Choice::Boot(i) | ui::Choice::Waited(i) => match more.get(i - entries) {
             Some(m) => Pick::Item(m.plugin, Place::Entries, m.n),
             None => {
@@ -746,12 +729,6 @@ mod plugin_hooks;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn windows_and_macos_ask_first() {
-        assert!(["auto-windows", "auto-windows-2", "auto-osx", "auto-osx-3"].into_iter().all(restarts_into));
-        assert!(!["auto-windowsx", "auto-reboot", "auto-poweroff", "", "fedora.conf"].into_iter().any(restarts_into));
-    }
 
     #[test]
     fn the_entry_wanted_and_the_preferred_one_with_tries_left() {

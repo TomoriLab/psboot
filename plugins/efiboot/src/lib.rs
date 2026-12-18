@@ -212,21 +212,6 @@ fn request(v: &Vars, b: &[u8]) -> Result<(), String> {
     v.set("BootNext", &current).inspect_err(|_| drop(v.unset(chain::NAME)))
 }
 
-/// Asks before [`Chain::set`] or [`Files::set`] and the restart into `what`, saying what they write: whether to go
-/// on. For what a person picked from a list; an entry that starts by itself has no one to answer.
-pub fn confirm(what: &str) -> bool {
-    let item = |title: &str, sub: &str, icon: &str| psboot_plugin::Item {
-        title: title.into(),
-        sub: sub.into(),
-        icon: icon.into(),
-        ..Default::default()
-    };
-    let writes = "Sets PsbootChain and BootNext in the firmware's variables first";
-    let items =
-        alloc::vec![item(&format!("Restart into {what}"), writes, "restart"), item("Back", "Nothing is written", "")];
-    psboot_plugin::choose(&format!("Restart into {what}?"), items, 0) == Some(0)
-}
-
 /// The firmware's variables, not U-Boot's, which it forgets.
 pub fn here() -> bool {
     !list(VARS).is_empty() && fs::stat(format!("{VARS}/VarToFile-b2ac5fc9-92b7-4acd-aeac-11e818c3130c")).is_err()
@@ -416,43 +401,6 @@ mod tests {
         let runs = &b[at + 18..];
         assert_eq!(runs, [&[4, 0][..], b"regf", &[0xfc, 0x0f][..], &[4, 0][..], b"hbin", &[100, 0][..]].concat());
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// What psboot was asked, and what it answers, in turn.
-    static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    static ANSWERS: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
-
-    unsafe extern "C" fn host_alloc(n: usize, align: usize) -> *mut u8 {
-        unsafe { std::alloc::alloc(std::alloc::Layout::from_size_align(n.max(1), align).unwrap()) }
-    }
-
-    unsafe extern "C" fn host_free(p: *mut u8, n: usize, align: usize) {
-        unsafe { std::alloc::dealloc(p, std::alloc::Layout::from_size_align(n.max(1), align).unwrap()) }
-    }
-
-    unsafe extern "C" fn host_call(p: *const u8, n: usize, len: *mut usize) -> *mut u8 {
-        let line = unsafe { core::slice::from_raw_parts(p, n) };
-        ASKED.lock().unwrap().push(String::from_utf8_lossy(line).into_owned());
-        let answer = ANSWERS.lock().unwrap().remove(0);
-        unsafe {
-            let out = host_alloc(answer.len(), 1);
-            out.copy_from_nonoverlapping(answer.as_ptr(), answer.len());
-            *len = answer.len();
-            out
-        }
-    }
-
-    static HOST: psboot_plugin::Host =
-        psboot_plugin::Host { version: psboot_plugin::VERSION, alloc: host_alloc, free: host_free, call: host_call };
-
-    /// Only the first line of the question goes on, and the question says what is written.
-    #[test]
-    fn asked_first() {
-        unsafe { psboot_plugin::set_host(&HOST) };
-        *ANSWERS.lock().unwrap() = vec![r#"{"chose":0}"#, r#"{"chose":1}"#, r#"{"back":true}"#];
-        assert_eq!([confirm("a.iso"), confirm("a.iso"), confirm("a.iso")], [true, false, false]);
-        let asked = ASKED.lock().unwrap();
-        assert!(asked[0].contains("Restart into a.iso") && asked[0].contains("PsbootChain and BootNext"), "{asked:?}");
     }
 
     #[test]

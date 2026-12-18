@@ -20,29 +20,22 @@ pub fn can(mnt: &str) -> bool {
     efi::here() && loader(mnt).is_some()
 }
 
-/// Starts `iso` on `d`, mounted on `mnt`, once asked whether to: returns why it did not, None for Esc there.
-pub fn boot(d: &Disk, iso: &str, mnt: &str) -> Option<String> {
+/// Starts `iso` on `d`, mounted on `mnt`: returns why it did not.
+pub fn boot(d: &Disk, iso: &str, mnt: &str) -> String {
     host::busy(&format!("Finding {} on {}", name(iso), d.dev));
     let set = || {
         let (part, _) = efi::partition(&d.dev).ok_or("not on a partition")?;
         let extents = extents(iso)?;
         let file = block(&loader(mnt).ok_or("no EFI boot loader")?)?;
         check(&d.dev, iso, &extents, file.0)?;
-        if !efi::confirm(name(iso)) {
-            return Ok(false);
-        }
-        Chain { part: &part, size: size_of(iso), file, extents: &extents }.set(&Vars(VARS)).map(|()| true)
+        Chain { part: &part, size: size_of(iso), file, extents: &extents }.set(&Vars(VARS))
     };
-    match set() {
-        Ok(false) => return None,
-        Ok(true) => {}
-        Err(e) => {
-            host::log(&format!("cannot start {} through the firmware: {e}", name(iso)));
-            return Some(e);
-        }
+    if let Err(e) = set() {
+        host::log(&format!("cannot start {} through the firmware: {e}", name(iso)));
+        return e;
     }
     host::log(&format!("booting {} through the firmware, after a restart", name(iso)));
-    Some(host::restart())
+    host::restart()
 }
 
 /// Whether the boot loader starts at `file` in `iso`, and there on `dev` through `extents`.
