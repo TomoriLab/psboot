@@ -358,7 +358,7 @@ impl Faces {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::burg::tree::tests::scratch;
+    use crate::tree::node::tests::scratch;
 
     /// One glyph to write: code point, its rows (`#` set), x and y offset, advance.
     pub(crate) struct Draft {

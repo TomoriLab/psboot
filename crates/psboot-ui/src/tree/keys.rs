@@ -1,6 +1,6 @@
 //! Theme commands and key names (menu/ext/widget.c `grub_widget_input`) mapped to psboot's fixed actions. No
 //! string from a theme is run: a command that is not in the table maps to nothing.
-use super::tree::Node;
+use super::node::Node;
 
 /// A fixed action. The menu maps each to psboot's own keys and hot keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +166,7 @@ pub fn bindings(root: &Node) -> Vec<(KeyName, Action)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::burg::tree::parse_str;
+    use crate::tree::node::parse_str;
     use std::path::Path;
 
     #[test]

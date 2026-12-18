@@ -43,6 +43,20 @@ fn mix(dst: u32, src: u32, a: f32) -> u32 {
     ch(16) | ch(8) | ch(0)
 }
 
+/// How much of the pixel at (px, py) a box from (x, y), `w`×`h`, with corners of radius `r` (at most half a side)
+/// covers, its edge smoothed over half a pixel; with `line`, how much its edge `line` px wide inside it does.
+pub fn cover(x: f32, y: f32, w: f32, h: f32, r: f32, line: Option<f32>, px: i64, py: i64) -> f32 {
+    // Distance outside the box, its corners rounded.
+    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+    let dx = (x + r - cx).max(cx - (x + w - r)).max(0.0);
+    let dy = (y + r - cy).max(cy - (y + h - r)).max(0.0);
+    let edge = (dx * dx + dy * dy).sqrt() - r;
+    let inside = (x - cx).max(cx - x - w).max(y - cy).max(cy - y - h);
+    let d = edge.max(inside);
+    let d = line.map_or(d, |l| (d + l / 2.0).abs() - l / 2.0);
+    (0.5 - d).clamp(0.0, 1.0)
+}
+
 /// The lines the menu is laid out for; it is scaled to the mode's.
 pub const LINES: f32 = 1080.0;
 
@@ -122,30 +136,7 @@ impl Canvas {
         let r = r.min(w / 2.0).min(h / 2.0);
         for py in y.floor() as i64..(y + h).ceil() as i64 {
             for px in x.floor() as i64..(x + w).ceil() as i64 {
-                // Distance outside the box, its corners rounded; 0.5 px of smoothing.
-                let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
-                let dx = (x + r - cx).max(cx - (x + w - r)).max(0.0);
-                let dy = (y + r - cy).max(cy - (y + h - r)).max(0.0);
-                let edge = (dx * dx + dy * dy).sqrt() - r;
-                let inside = (x - cx).max(cx - x - w).max(y - cy).max(cy - y - h);
-                let d = edge.max(inside);
-                let d = line.map_or(d, |l| (d + l / 2.0).abs() - l / 2.0);
-                self.blend(px, py, color, (0.5 - d).clamp(0.0, 1.0) * alpha);
-            }
-        }
-    }
-
-    /// Part of a ring round (cx, cy) of radius `r` and `line` px, from the top clockwise, `part` of the way round.
-    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, line: f32, part: f32, color: u32, alpha: f32) {
-        let o = r + line;
-        for py in (cy - o).floor() as i64..(cy + o).ceil() as i64 {
-            for px in (cx - o).floor() as i64..(cx + o).ceil() as i64 {
-                let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
-                let turn = (dx.atan2(-dy) / std::f32::consts::TAU).rem_euclid(1.0);
-                if turn <= part {
-                    let d = ((dx * dx + dy * dy).sqrt() - r).abs() - line / 2.0;
-                    self.blend(px, py, color, (0.5 - d).clamp(0.0, 1.0) * alpha);
-                }
+                self.blend(px, py, color, cover(x, y, w, h, r, line, px, py) * alpha);
             }
         }
     }
@@ -304,6 +295,22 @@ impl Fonts {
         color: u32,
         s: &str,
     ) -> f32 {
+        self.text_alpha(c, clip, bold, size, x, y, color, 1.0, s)
+    }
+
+    /// The same, `alpha` of it over what is there.
+    pub fn text_alpha(
+        &mut self,
+        c: &mut Canvas,
+        clip: Area,
+        bold: bool,
+        size: f32,
+        x: f32,
+        y: f32,
+        color: u32,
+        alpha: f32,
+        s: &str,
+    ) -> f32 {
         let (cx, cy) = (clip.x as i64, clip.y as i64);
         let (cr, cb) = (cx + clip.w as i64, cy + clip.h as i64);
         let mut pen = x;
@@ -313,7 +320,7 @@ impl Fonts {
             for (i, a) in bitmap.iter().enumerate() {
                 let (px, py) = (gx + (i % m.width) as i64, gy + (i / m.width) as i64);
                 if *a > 0 && px >= cx && py >= cy && px < cr && py < cb {
-                    c.blend(px, py, color, *a as f32 / 255.0);
+                    c.blend(px, py, color, *a as f32 / 255.0 * alpha);
                 }
             }
             pen += m.advance_width;

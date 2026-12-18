@@ -1,0 +1,197 @@
+# psboot's first look as a native tree: big icons in a row on a flat background, the picked one on a tile in the
+# selection colour, the title at the top. theme.toml's keys set its variables.
+vars {
+  bg_top = "#3a3f47"
+  bg_bottom = "#16181c"
+  bg_vignette = "0.45"
+  bg_image = ""
+  text = "#f5f6f8"
+  dim = "#a3a9b3"
+  selection = "#ffffff"
+  selection_alpha = "0.14"
+  selection_style = "tile"
+  icon_size = "150"
+  show_title = "no"
+  font = "Inter"
+}
+
+screen {
+  fill = "linear(180, ${bg_top}, ${bg_bottom})"
+  vignette = "${bg_vignette}"
+  text {
+    id = __title__ bind = menu.title when = "show_title=yes|menu.back"
+    attach_top = 57 attach_left = 20% attach_right = 20% align = center wrap = 2
+    font = "${font} 600 34" color = "${text}"
+  }
+  panel { id = __tools__ attach_top = 24 attach_right = 36 direction = left_to_right }
+  # The notes over a bar, which keeps the entries' place.
+  panel {
+    id = __notes__ when = bar attach_top = 0 attach_right = 48 margin_top = 31 halign = right direction = top_to_bottom
+    panel { when = tools width = 1 height = 72 }
+  }
+  # The entries between what is over them and the picked entry in full.
+  panel {
+    attach_left = 0 attach_right = 0 attach_top = 0 attach_bottom = 162 direction = top_to_bottom
+    # Without a bar: under the title or under the corner tools and the notes, whichever reaches lower.
+    panel {
+      when = "!bar" direction = left_to_right
+      panel { width = 1 height = 80 }
+      panel {
+        when = "show_title=yes|menu.back" width = 1 direction = top_to_bottom
+        panel { width = 1 height = 99 }
+        text { bind = menu.title width = 1152 wrap = 2 font = "${font} 600 34" color = none }
+      }
+      panel {
+        extend = 1 halign = right direction = top_to_bottom
+        panel { when = tools width = 1 height = 72 }
+        panel {
+          id = __notes__ halign = right margin_right = 48 margin_top = 31 margin_bottom = 39
+          direction = top_to_bottom
+        }
+      }
+    }
+    # With one: under the bar.
+    panel {
+      when = bar direction = top_to_bottom
+      panel { when = "!show_title=yes" width = 1 height = 80 }
+      panel {
+        when = "show_title=yes" width = 1 direction = top_to_bottom
+        panel { width = 1 height = 99 }
+        text { bind = menu.title width = 1152 wrap = 2 font = "${font} 600 34" color = none }
+      }
+      panel {
+        id = __bar__ width = 100% direction = top_to_bottom
+        panel {
+          when = "!show_title=yes" width = 100% height = 50
+          text {
+            bind = menu.title attach_top = 3 attach_left = 10% attach_right = 10% align = center
+            font = "${font} 600 28" color = "${text}"
+          }
+        }
+        panel {
+          width = 100% height = 138
+          text {
+            bind = bar.step attach_top = 7 attach_left = 10% attach_right = 10% align = center
+            font = "${font} 400 24" color = "${dim}"
+          }
+          progressbar {
+            bind = bar.part attach_top = 54 attach_left = 25% attach_right = 25% height = 14 radius = full
+            track = "alpha(${dim}, 0.3)" color = "alpha(${text}, 0.85)"
+          }
+          text {
+            bind = bar.says attach_top = 79 attach_left = 25% attach_right = 25% align = center
+            font = "${font} 400 20" color = "${dim}"
+          }
+        }
+      }
+    }
+    panel {
+      height = 1 extend = 1
+      grid {
+        id = __menu__ attach_left = 4% attach_right = 4% attach_top = 0 attach_bottom = 0
+        cell_width = "${icon_size}*1.58" cell_height = "${icon_size}*2.26" space = "${icon_size}*0.12"
+        shrink = "1 0.85 0.7 0.6 0.5" place = 0.42
+      }
+    }
+    panel { when = "detail.rows=1|detail.rows=2|detail.rows=3" width = 1 height = 34 }
+    panel { when = "detail.rows=2|detail.rows=3" width = 1 height = 34 }
+    panel { when = "detail.rows=3" width = 1 height = 34 }
+  }
+  # The picked entry in full: its name and its root, or its root in rows under its name when it is long.
+  panel {
+    id = __detail__ attach_left = 0 attach_right = 0 attach_bottom = 105 direction = top_to_bottom
+    panel {
+      halign = center direction = left_to_right
+      text { bind = picked.title font = "${font} 600 28" color = "${text}" }
+      panel {
+        when = "!picked.rows" padding_left = 20 padding_top = 4
+        text { bind = picked.root font = "${font} 400 24" color = "${dim}" }
+      }
+    }
+    panel { when = "detail.rows=1" width = 100% height = 34 text { class = rows } }
+    panel { when = "detail.rows=2" width = 100% height = 68 text { class = rows } }
+    panel { when = "detail.rows=3" width = 100% height = 102 text { class = rows } }
+  }
+  panel { id = __hints__ attach_bottom = 43 attach_hcenter = 0 direction = left_to_right space = 50 }
+}
+
+# The picked entry's root in rows under its name, in the room the longest root takes.
+class {
+  rows {
+    when = picked.rows bind = picked.root attach_top = 4 attach_left = 5% attach_right = 5% align = center
+    wrap = 3 font = "${font} 400 24" color = "${dim}"
+  }
+}
+
+template_menuitem {
+  panel {
+    parameters = "title=name.text:root=root.text"
+    panel {
+      when = "selection_style=tile" attach_left = 0 attach_top = 0 width = "${icon_size}*1.58"
+      height = "${icon_size}*1.72" radius = "${icon_size}*0.14"
+      fill = "none" fill@selected = "alpha(${selection}, ${selection_alpha})"
+    }
+    panel {
+      when = "selection_style=ring" attach_hcenter = 0 attach_top = "${icon_size}*0.02"
+      width = "${icon_size}*1.2" height = "${icon_size}*1.2" radius = "${icon_size}*0.14"
+      stroke = "none" stroke@selected = "alpha(${selection}, ${selection_alpha})" stroke_width = "${icon_size}*0.025"
+    }
+    panel {
+      when = "selection_style=underline" attach_hcenter = 0 attach_top = "${icon_size}*1.68"
+      width = "${icon_size}*0.632" height = "${icon_size}*0.03" radius = 2
+      fill = "none" fill@selected = "alpha(${selection}, ${selection_alpha})"
+    }
+    image {
+      attach_hcenter = 0 attach_top = "${icon_size}*0.12" width = "${icon_size}" height = "${icon_size}"
+      image = "@entry"
+    }
+    image {
+      id = __warn__ when = item.warn attach_left = "${icon_size}*0.93" attach_top = "${icon_size}*0.76"
+      width = "${icon_size}*0.36" height = "${icon_size}*0.36"
+    }
+    text {
+      id = name attach_left = "${icon_size}*0.05" attach_right = "${icon_size}*0.05" attach_top = "${icon_size}*1.235"
+      align = center color = "${text}" font = "${font} 400 ${icon_size}*0.17"
+      font@selected = "${font} 600 ${icon_size}*0.17"
+    }
+    text {
+      id = root attach_left = "${icon_size}*0.05" attach_right = "${icon_size}*0.05" attach_top = "${icon_size}*1.485"
+      align = center color = "${dim}" font = "${font} 400 ${icon_size}*0.14"
+    }
+    panel {
+      when = item.selected attach_hcenter = 0 attach_top = "${icon_size}*1.84"
+      width = "${icon_size}*0.32" height = "${icon_size}*0.32" radius = full
+      fill = "alpha(${selection}, ${selection_alpha}*1.6)"
+      text {
+        attach_left = 0 attach_right = 0 attach_top = "${icon_size}*0.033" text = "→" align = center
+        color = "${text}" font = "${font} 600 ${icon_size}*0.208"
+      }
+    }
+    panel {
+      id = __timeout__ attach_hcenter = 0 attach_top = "${icon_size}*1.78"
+      width = "${icon_size}*0.44" height = "${icon_size}*0.44"
+      circular_progress {
+        attach_left = 0 attach_top = 0 width = "${icon_size}*0.44" height = "${icon_size}*0.44" style = arc
+        stroke_width = 4 track = "alpha(${dim}, 0.3)" color = "alpha(${text}, 0.95)"
+      }
+    }
+  }
+}
+
+template_toolitem {
+  panel {
+    width = 51 height = 48 radius = 8.5 fill = "none" fill@selected = "alpha(${selection}, ${selection_alpha})"
+    image { attach_hcenter = 0 attach_vcenter = 0 width = 34 height = 34 image = "@entry" filter@off = grey }
+  }
+}
+
+template_note { text { height = 32 align = right font = "${font} 400 22" color = "${dim}" } }
+
+template_hint {
+  panel {
+    direction = left_to_right space = 10 parameters = "button=b.image:key=k.text:what=w.text"
+    image { id = b when = pad height = 30 tint = "${dim}" }
+    text { id = k font = "${font} 600 22" color = "${text}" }
+    text { id = w font = "${font} 400 22" color = "${dim}" }
+  }
+}

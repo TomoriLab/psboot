@@ -126,7 +126,7 @@ if [ -n "${OVMF_SB:-}" ]; then
     mcopy -i "$W/esp.img" "$W/uki-own.conf" "::/loader/entries/uki-own+3.conf"
     mcopy -i "$W/esp.img" "$W/uki-bad.conf" ::/loader/entries/
 fi
-mcopy -i "$W/esp.img" "$HERE/../themes/classic/theme.toml" ::/psboot/themes/classic/
+mcopy -i "$W/esp.img" "$HERE/../themes/classic/theme.toml" "$HERE/../themes/classic/theme.ui" ::/psboot/themes/classic/
 
 # LVM in LUKS2 on a GPT disk: a root LV of two segments with another LV between them.
 PASS="psboot test 42"

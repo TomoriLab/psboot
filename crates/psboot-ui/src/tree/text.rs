@@ -5,8 +5,8 @@ use super::cells::{BG, Cells, FG, Pair, SIDE_MAX, fill_pair, glyph, nearest, pai
 use super::keys::Action;
 use super::layout::{Env, Laid, Rect};
 use super::menu::{Entry, Menu};
+use super::node::Node;
 use super::screen::Loaded;
-use super::tree::Node;
 use super::value::{Bitmap, Kind, Mode, Sheet, int, pick};
 use crate::bind;
 use crate::menu::{BarAt, Item};
@@ -343,9 +343,9 @@ impl Kept {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::burg::cells::Cell;
-    use crate::burg::layout::layout;
-    use crate::burg::layout::tests::{env as gfx_env, setup};
+    use crate::tree::cells::Cell;
+    use crate::tree::layout::layout;
+    use crate::tree::layout::tests::{env as gfx_env, setup};
     use psboot_core::icon::Look;
     use std::path::PathBuf;
 
@@ -545,6 +545,7 @@ pub(crate) mod tests {
             text: None,
             back: 0,
             faces: Default::default(),
+            dialect: Default::default(),
         })
     }
 
@@ -573,7 +574,7 @@ pub(crate) mod tests {
         k.load(|| Loaded::get(&themes(), "plain"));
         assert!(k.frame((25, 80), "psboot", &items(), 0, None, &[], None, 0).is_some());
         let b = k.theme().unwrap();
-        assert_eq!(b.key(crate::burg::keys::KeyName::F(9)), Some(&Action::Off));
+        assert_eq!(b.key(crate::tree::keys::KeyName::F(9)), Some(&Action::Off));
     }
 
     /// Laid out in text mode on a terminal 80 by 25.
@@ -750,6 +751,7 @@ pub(crate) mod tests {
             text: None,
             back: 0,
             faces: Default::default(),
+            dialect: Default::default(),
         };
         let items: Vec<Item> = ["Alpha", "Beta", "Gamma"]
             .iter()
@@ -798,6 +800,7 @@ pub(crate) mod tests {
             text: None,
             back: 0,
             faces: Default::default(),
+            dialect: Default::default(),
         };
         let mut its = items();
         its.truncate(n);

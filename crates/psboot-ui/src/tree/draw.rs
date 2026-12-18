@@ -1,13 +1,17 @@
 //! A laid-out tree drawn on psboot's canvas: rectangles in theme pixels times the scale, pictures scaled with
 //! psboot's filters, text in psboot's fonts at its size times the scale.
 use super::layout::{Laid, Rect};
+use super::node::Node;
+use super::paint::{self, Kept};
 use super::pf2::{self, Face, Faces};
-use super::tree::Node;
 use super::value::CELL_H;
-use super::value::{Bitmap, Kind, Scale, Sheet, bitmap_of, color, color_of, font_of, int, pick};
+use super::value::{
+    Axis, Bitmap, Dialect, Kind, NativeFont, Rgba, Scale, Sheet, bitmap_of, color_of, font_of, int, native_font,
+};
+use super::value::{native_size, number, pick};
 use crate::gfx::{self, Area, Canvas, Fonts};
 use crate::icons::{self, Sprite};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -70,38 +74,78 @@ fn tga(p: &Path) -> bool {
 /// (x, y, w, h), and its size.
 type Made = (PathBuf, (usize, usize), [usize; 4], (usize, usize));
 
+/// Pictures' sizes, by file and whether SVG and ICNS files are read.
+type Sizes = HashMap<(PathBuf, bool), Option<(u32, u32)>>;
+
 /// The theme's pictures: their sizes, and the scaled ones drawn, kept between frames.
 #[derive(Default)]
 pub struct Images {
-    sizes: RefCell<HashMap<PathBuf, Option<(u32, u32)>>>,
+    sizes: RefCell<Sizes>,
     scaled: HashMap<Made, Option<Sprite>>,
     kept: usize,
     /// The last picture decoded at its own size.
-    last: Option<(PathBuf, Option<Rc<Sprite>>)>,
+    last: Option<(PathBuf, bool, Option<Rc<Sprite>>)>,
     /// Glyph fills' tiles by code point, colour and scale.
     glyphs: HashMap<(u32, u32, u32), Option<Rc<Sprite>>>,
+    /// SVG and ICNS files are pictures too: the theme is a native one.
+    pub(crate) vector: Cell<bool>,
+    /// A native theme's gradients and shadows, and the pictures its sources name.
+    pub(crate) paint: Kept,
+    pub(crate) pictures: Kept,
+    /// The pictures of the sources in the tree drawn now, by where their nodes are ([`super::source::resolve`]).
+    pub(crate) own: Vec<(Vec<usize>, Rc<Sprite>)>,
+    /// What is under a subtree drawn see-through, kept for the next, and how many are being drawn.
+    pool: Vec<Vec<u32>>,
+    fading: usize,
+}
+
+/// A picture's own size from its bytes; an SVG's or ICNS's with `vector`.
+fn size_of(p: &Path, b: &[u8], vector: bool) -> Option<(u32, u32)> {
+    if tga(p) {
+        return super::tga::size(b);
+    }
+    icons::picture_size(b).or_else(|| if vector { icons::vector_size(b) } else { None })
 }
 
 impl Images {
     /// A picture's own size; `None` when it does not load.
     pub fn size(&self, p: &Path) -> Option<(u32, u32)> {
-        if let Some(s) = self.sizes.borrow().get(p) {
+        let key = (p.to_path_buf(), self.vector.get());
+        if let Some(s) = self.sizes.borrow().get(&key) {
             return *s;
         }
-        let s = read(p).and_then(|b| if tga(p) { super::tga::size(&b) } else { icons::picture_size(&b) });
-        self.sizes.borrow_mut().insert(p.to_path_buf(), s);
+        let s = read(p).and_then(|b| size_of(p, &b, key.1));
+        self.sizes.borrow_mut().insert(key, s);
         s
     }
 
     fn whole(&mut self, p: &Path) -> Option<Rc<Sprite>> {
-        if let Some((q, s)) = &self.last
+        let vector = self.vector.get();
+        if let Some((q, v, s)) = &self.last
             && q == p
+            && *v == vector
         {
             return s.clone();
         }
-        let s = read(p).and_then(|b| if tga(p) { super::tga::decode(&b) } else { icons::picture(&b) }).map(Rc::new);
-        self.last = Some((p.to_path_buf(), s.clone()));
+        let decode = |b: Vec<u8>| {
+            if tga(p) {
+                return super::tga::decode(&b);
+            }
+            let vec = || icons::vector_size(&b).and_then(|(w, h)| icons::decode(&b, w.max(h) as usize));
+            icons::picture(&b).or_else(|| if vector { vec() } else { None })
+        };
+        let s = read(p).and_then(decode).map(Rc::new);
+        self.last = Some((p.to_path_buf(), vector, s.clone()));
         s
+    }
+
+    /// An SVG at `p`, drawn `w`×`h` from its own lines rather than scaled from a picture; `None` for any other.
+    fn drawn_svg(&self, p: &Path, w: usize, h: usize) -> Option<Sprite> {
+        if !self.vector.get() || tga(p) {
+            return None;
+        }
+        let b = read(p).filter(|b| icons::picture_size(b).is_none() && !b.starts_with(b"icns"))?;
+        icons::decode(&b, w.max(h)).map(|s| icons::resize(&s, w, h))
     }
 
     /// The picture at `p`, repeated `rep` times, its part `part`, scaled to `size`.
@@ -112,13 +156,19 @@ impl Images {
                 self.scaled.clear();
                 self.kept = 0;
             }
-            let s = self.whole(&made.0).map(|s| {
-                let (rx, ry) = made.1;
-                let rep = if (rx, ry) == (1, 1) { None } else { Some(repeat(&s, rx, ry)) };
-                let s = rep.as_ref().unwrap_or(&s);
-                let [x, y, pw, ph] = made.2;
-                let part = if (x, y, pw, ph) == (0, 0, s.w, s.h) { None } else { Some(icons::crop(s, x, y, pw, ph)) };
-                icons::resize(part.as_ref().unwrap_or(s), w, h)
+            let whole =
+                made.1 == (1, 1) && self.size(&made.0).is_some_and(|n| made.2 == [0, 0, n.0 as usize, n.1 as usize]);
+            let drawn = if whole { self.drawn_svg(&made.0, w, h) } else { None };
+            let s = drawn.or_else(|| {
+                self.whole(&made.0).map(|s| {
+                    let (rx, ry) = made.1;
+                    let rep = if (rx, ry) == (1, 1) { None } else { Some(repeat(&s, rx, ry)) };
+                    let s = rep.as_ref().unwrap_or(&s);
+                    let [x, y, pw, ph] = made.2;
+                    let part =
+                        if (x, y, pw, ph) == (0, 0, s.w, s.h) { None } else { Some(icons::crop(s, x, y, pw, ph)) };
+                    icons::resize(part.as_ref().unwrap_or(s), w, h)
+                })
             });
             self.kept = self.kept.saturating_add(w.saturating_mul(h));
             self.scaled.insert(made.clone(), s);
@@ -283,7 +333,7 @@ pub fn pf2_text(c: &mut Canvas, f: &mut Fonts, face: &Face, k: i64, area: Area, 
 }
 
 /// A premultiplied picture with its top left at (x, y), inside `clip`.
-fn blit(c: &mut Canvas, s: &Sprite, x: i64, y: i64, clip: Px) {
+pub(crate) fn blit(c: &mut Canvas, s: &Sprite, x: i64, y: i64, clip: Px) {
     let b = Px::new(x, y, s.w as i64, s.h as i64).and(clip).and(Px::new(0, 0, c.w as i64, c.h as i64));
     if b.empty() {
         return;
@@ -319,11 +369,15 @@ impl Pics<'_> {
         Px::new(0, 0, self.c.w as i64, self.c.h as i64)
     }
 
-    /// `b` filled with `color`, inside `clip`.
+    /// `b` filled with `color`, inside `clip`; a native colour may have 255 less its alpha in its top byte.
     pub fn fill(&mut self, b: Px, clip: Px, color: u32) {
         let b = b.and(clip).and(self.canvas());
         if b.empty() {
             return;
+        }
+        if color >> 24 != 0 {
+            let c = Rgba { rgb: color & 0xff_ffff, a: 255 - (color >> 24) as u8 };
+            return paint::rounded(self.c, b, [b.x0 as f32, b.y0 as f32, b.w() as f32, b.h() as f32], 0.0, None, c);
         }
         let w = self.c.w;
         for y in b.y0 as usize..b.y1 as usize {
@@ -461,22 +515,112 @@ impl Draw<'_> {
         if !n.laid.visible || skip.iter().any(|p| p == path) {
             return;
         }
+        let fade = self.opacity(n);
+        if fade.is_some_and(|k| k <= 0.0) {
+            return;
+        }
+        // A see-through subtree is drawn over what is under it, then mixed with that.
+        let under = match fade {
+            Some(k) if self.p.images.fading < FADES_MAX => {
+                let a = self.area(n).area(self.p.c.w, self.p.c.h);
+                let mut buf = self.p.images.pool.pop().unwrap_or_default();
+                buf.clear();
+                for y in a.y..a.y + a.h {
+                    buf.extend_from_slice(&self.p.c.px[y * self.p.c.w + a.x..][..a.w]);
+                }
+                self.p.images.fading += 1;
+                Some((k, a, buf))
+            }
+            _ => None,
+        };
         if !(bare && n.laid.kind == Some(Kind::Screen)) {
             self.node(n);
+            self.own(n, path);
         }
         for (i, c) in n.children.iter().enumerate() {
             path.push(i);
             self.tree(c, path, skip, bare);
             path.pop();
         }
+        if let Some((k, a, buf)) = under {
+            paint::fade(self.p.c, a, &buf, k);
+            self.p.images.fading -= 1;
+            if self.p.images.pool.len() < FADES_MAX {
+                self.p.images.pool.push(buf);
+            }
+        }
     }
 
-    /// Where the tree from `n` draws: its shown nodes' boxes, inside their ancestors' areas.
+    /// A native node's `opacity` below 1.
+    fn opacity(&self, n: &Node) -> Option<f32> {
+        if self.sheet.dialect != Dialect::Native {
+            return None;
+        }
+        let k = self.sheet.get_state(n, "opacity").and_then(number)?;
+        Some(k.clamp(0.0, 1.0)).filter(|&k| k < 1.0)
+    }
+
+    /// The picture of the source the node at `path` names, in the middle of its box ([`super::source`]).
+    fn own(&mut self, n: &Node, path: &[usize]) {
+        if self.sheet.dialect != Dialect::Native || n.laid.kind != Some(Kind::Image) {
+            return;
+        }
+        let Some(sp) = self.p.images.own.iter().find(|o| o.0 == path).map(|o| o.1.clone()) else { return };
+        let o = px(n.laid.outer, self.p.s);
+        let clip = px(n.laid.clip, self.p.s).and(o);
+        blit(self.p.c, &sp, o.x0 + (o.w() - sp.w as i64) / 2, o.y0 + (o.h() - sp.h as i64) / 2, clip);
+    }
+
+    /// A native colour property of the node for its selection state; `None` when it is not set or draws nothing.
+    fn rgba(&self, n: &Node, key: &str) -> Option<Rgba> {
+        self.sheet.get_state(n, key).and_then(|v| self.sheet.rgba(v)).filter(|c| c.a > 0)
+    }
+
+    /// Screen pixels a theme pixel of the node's own sizes (line, corner, shadow, font) is: smaller in a grid that
+    /// shrinks its cells.
+    fn ink(&self, n: &Node) -> f32 {
+        self.p.s * if n.laid.shrink > 0.0 { n.laid.shrink } else { 1.0 }
+    }
+
+    /// A native node's `radius` in screen pixels for its box `b`: a size, or `full`.
+    fn radius(&self, n: &Node, b: Px) -> f32 {
+        let Some(v) = self.sheet.get_state(n, "radius") else { return 0.0 };
+        if v.trim() == "full" {
+            return b.w().min(b.h()) as f32 / 2.0;
+        }
+        native_size(v, 0, Axis::H).max(0) as f32 * self.ink(n)
+    }
+
+    /// A native panel's shadow in screen pixels, and the box it may fall in: past its parents' areas, as long as some
+    /// of the panel shows.
+    fn shadow_of(&self, n: &Node) -> Option<(paint::Shadow, Px)> {
+        if self.sheet.dialect != Dialect::Native || n.laid.kind != Some(Kind::Panel) {
+            return None;
+        }
+        let sh = self.sheet.get_state(n, "shadow").and_then(paint::shadow)?;
+        let (s, k) = (self.p.s, self.ink(n));
+        let sh = paint::Shadow { x: sh.x * k, y: sh.y * k, blur: sh.blur * k, spread: sh.spread * k, ..sh };
+        let b = px(n.laid.border_rect(), s);
+        let g = sh.spread.max(0.0) + sh.blur.ceil() + 1.0;
+        let e = |v: f32| v.round() as i64;
+        let reach =
+            Px { x0: b.x0 + e(sh.x - g), y0: b.y0 + e(sh.y - g), x1: b.x1 + e(sh.x + g), y1: b.y1 + e(sh.y + g) };
+        if b.and(px(n.laid.clip, s)).empty() {
+            return None;
+        }
+        Some((sh, reach.and(self.p.canvas())))
+    }
+
+    /// Where the tree from `n` draws: its shown nodes' boxes and shadows, inside their ancestors' areas.
     pub fn area(&self, n: &Node) -> Px {
         if !n.laid.visible {
             return Px::default();
         }
         let own = px(n.laid.outer, self.p.s).and(px(n.laid.clip, self.p.s)).and(self.p.canvas());
+        let own = match self.shadow_of(n) {
+            Some((_, reach)) => own.or(reach.and(self.p.canvas())),
+            None => own,
+        };
         n.children.iter().fold(own, |a, c| a.or(self.area(c)))
     }
 
@@ -484,23 +628,49 @@ impl Draw<'_> {
     pub fn node(&mut self, n: &Node) {
         let l = &n.laid;
         let (outer, clip) = (px(l.outer, self.p.s), px(l.clip, self.p.s).and(px(l.outer, self.p.s)));
+        let native = self.sheet.dialect == Dialect::Native;
+        self.p.images.vector.set(native);
+        if native && let Some((sh, reach)) = self.shadow_of(n) {
+            let (b, r) = (px(l.border_rect(), self.p.s), self.radius(n, px(l.border_rect(), self.p.s)));
+            paint::shadow_box(self.p.c, &mut self.p.images.paint, reach, b, r, &sh);
+        }
         if clip.empty() && l.kind != Some(Kind::Screen) {
             return;
         }
         match l.kind {
             Some(Kind::Screen) => {
-                if let Some(b) = bitmap_of(&self.sheet, n, "background", Some(0), self.themes_root) {
+                let filled = fill_of(&mut self.p, &self.sheet, n, outer, outer, 0.0);
+                let fill = if filled { None } else { Some(0) };
+                if let Some(b) = bitmap_of(&self.sheet, n, "background", fill, self.themes_root) {
                     self.p.bitmap(&b, outer, outer);
+                }
+            }
+            Some(Kind::Panel) if native => {
+                let b = px(l.border_rect(), self.p.s);
+                let r = self.radius(n, b);
+                fill_of(&mut self.p, &self.sheet, n, b, clip, r);
+                self.panel(n, l, clip);
+                let line = self.sheet.get_state(n, "stroke_width").map(|v| native_size(v, 0, Axis::H));
+                let line = line.unwrap_or(0).clamp(0, STROKE_MAX) as f32 * self.ink(n);
+                if let Some(c) = self.rgba(n, "stroke").filter(|_| line > 0.0) {
+                    let f = [b.x0 as f32, b.y0 as f32, b.w() as f32, b.h() as f32];
+                    paint::rounded(self.p.c, clip, f, r, Some(line), c);
                 }
             }
             Some(Kind::Panel) => self.panel(n, l, clip),
             Some(Kind::Image) => {
-                if let Some(b) = bitmap_of(&self.sheet, n, "image", None, self.themes_root) {
+                if let Some(b) = bitmap_of(&self.sheet, n, "image", None, self.themes_root)
+                    && super::source::of(&self.sheet, n).is_none()
+                {
                     self.p.bitmap(&b, outer, clip);
                 }
             }
             Some(Kind::Text) => self.text(n, outer, clip),
+            Some(Kind::Progressbar) if native && self.sheet.get(n, "image").is_none() => self.bar(n, outer, clip),
             Some(Kind::Progressbar) => self.progressbar(n, outer, clip),
+            Some(Kind::CircularProgress) if native && self.sheet.get(n, "style") == Some("arc") => {
+                self.arc(n, outer, clip)
+            }
             Some(Kind::CircularProgress) => self.circle(n, outer, clip),
             Some(Kind::Edit | Kind::Password | Kind::Term) | None => {}
         }
@@ -509,7 +679,11 @@ impl Draw<'_> {
     fn panel(&mut self, n: &Node, l: &Laid, clip: Px) {
         let s = self.p.s;
         let (border, frame) = (px(l.border_rect(), s), px(l.frame_rect(), s));
-        if let Some(c) = color_of(&self.sheet, n, "border_color")
+        let color = match self.sheet.dialect {
+            Dialect::Burg => color_of(&self.sheet, n, "border_color"),
+            Dialect::Native => self.rgba(n, "border_color").map(|c| u32::from(255 - c.a) << 24 | c.rgb),
+        };
+        if let Some(c) = color
             && border != frame
         {
             let (b, f) = (border, frame);
@@ -544,7 +718,43 @@ impl Draw<'_> {
     fn text(&mut self, n: &Node, outer: Px, clip: Px) {
         let sheet = self.sheet;
         let t = sheet.get(n, "gfx_text").or_else(|| sheet.get(n, "text")).unwrap_or("");
+        if sheet.dialect == Dialect::Native {
+            return self.native_text(n, outer, clip, shown(t));
+        }
         self.text_at(n, outer.x0, outer.y0, clip, shown(t));
+    }
+
+    /// A native text: its font (PF2 by name, else Inter's weight and size), its colour with alpha, in rows wrapped
+    /// to its box or cut with `…`, each aligned in the box.
+    fn native_text(&mut self, n: &Node, outer: Px, clip: Px, t: &str) {
+        // A box is laid out at the theme's size and drawn scaled: its text may come out a pixel or two wider.
+        const SLACK: f32 = 2.0;
+        let Some(color) = self.rgba(n, "color") else { return };
+        let st = TextStyle::of(&self.sheet, n);
+        let t = st.shown(t);
+        let faces = self.faces;
+        let name = self.sheet.get_state(n, "font").unwrap_or(pf2::DEFAULT);
+        let run = Run::new(faces.find(name), native_font(name), st.tracking, self.ink(n));
+        // Set in the part of its box that shows: a name wider than its cell is cut there.
+        let shows = Px { y0: outer.y0, y1: outer.y1, ..clip };
+        let max = shows.w() as f32;
+        let rows = {
+            let f = RefCell::new(&mut *self.f);
+            let width = |r: &str| run.width(&mut f.borrow_mut(), r);
+            if st.wrap > 1 {
+                super::dialog::wrap(&t, max.max(1.0) as u32, st.wrap, &|r| width(r).ceil() as u32)
+            } else if st.ellipsis && width(&t) > max + SLACK {
+                vec![fit(&t, max, &width)]
+            } else {
+                vec![t.into_owned()]
+            }
+        };
+        let (ascent, line) = run.line(self.f);
+        for (i, r) in rows.iter().enumerate() {
+            let w = run.width(self.f, r);
+            let x = shows.x0 as f32 + [0.0, (max - w) / 2.0, max - w][st.align as usize];
+            run.draw(self.p.c, self.f, x, outer.y0 as f32 + ascent + line * i as f32, color, clip, r);
+        }
     }
 
     /// `t` in the node's font and colour, its line's top left at (x, y), inside `clip`.
@@ -627,19 +837,65 @@ impl Draw<'_> {
     }
 
     fn progressbar(&mut self, n: &Node, outer: Px, clip: Px) {
-        let full = Px { x1: outer.x0 + (outer.w() as f32 * self.done.clamp(0.0, 1.0)).round() as i64, ..outer };
+        let full = Px {
+            x1: outer.x0 + (outer.w() as f32 * n.run.part.unwrap_or(self.done).clamp(0.0, 1.0)).round() as i64,
+            ..outer
+        };
         if let Some(v) = self.sheet.get(n, "image") {
-            let [fg, bg] = [false, true].map(|bg| Bitmap::parse(pick(v, bg), None, self.themes_root));
+            let [fg, bg] = [false, true].map(|bg| self.sheet.bitmap(pick(v, bg), None, self.themes_root));
             self.p.bitmap(&bg, outer, clip);
             self.p.bitmap(&fg, outer, clip.and(full));
         } else if let Some(v) = self.sheet.get(n, "color") {
-            let (fg, bg) = (color(pick(v, false)), color(pick(v, true)));
+            let (fg, bg) = (self.sheet.color(pick(v, false)), self.sheet.color(pick(v, true)));
             if let Some(c) = bg {
                 self.p.fill(outer, clip, c);
             }
             if let Some(c) = fg {
                 self.p.fill(full, clip, c);
             }
+        }
+    }
+
+    /// A native bar: its `track` (else the selected half of its `color`), then the part done in its colour, both
+    /// with corners of its `radius`; for an installer bar that moves (bound to `bar.part`), or with `moving = yes`, a
+    /// quarter of it going across and back by the bar's clock.
+    fn bar(&mut self, n: &Node, outer: Px, clip: Px) {
+        let v = self.sheet.get_held(n, "color");
+        let fg = v.and_then(|v| self.sheet.rgba(pick(v, false))).filter(|c| c.a > 0);
+        let bg = self.rgba(n, "track");
+        let bg = bg.or_else(|| v.filter(|v| v.contains(':')).and_then(|v| self.sheet.rgba(pick(v, true))));
+        let r = self.radius(n, outer);
+        let f = [outer.x0 as f32, outer.y0 as f32, outer.w() as f32, outer.h() as f32];
+        if let Some(bg) = bg {
+            paint::rounded(self.p.c, clip, f, r, None, bg);
+        }
+        let moving = n.run.clock.is_some() || self.sheet.get_state(n, "moving") == Some("yes");
+        let (from, to) = if moving {
+            crate::look::moving(n.run.clock.unwrap_or(0.0))
+        } else {
+            (0.0, n.run.part.unwrap_or(self.done).clamp(0.0, 1.0))
+        };
+        if let Some(fg) = fg.filter(|_| to > from) {
+            let w = ((to - from) * f[2]).max(2.0 * r).min(f[2]);
+            paint::rounded(self.p.c, clip, [f[0] + from * f[2], f[1], w, f[3]], r, None, fg);
+        }
+    }
+
+    /// A native countdown ring (`style = arc`): its `track` all round, and what is left of it in its `color`, from
+    /// the top clockwise, `stroke_width` wide.
+    fn arc(&mut self, n: &Node, outer: Px, clip: Px) {
+        let line = self.sheet.get_state(n, "stroke_width").map_or(4, |v| native_size(v, 0, Axis::H));
+        let line = line.clamp(0, STROKE_MAX) as f32 * self.ink(n);
+        let r = (outer.w().min(outer.h()) as f32 - line) / 2.0;
+        if r <= 0.0 || line <= 0.0 {
+            return;
+        }
+        let (cx, cy) = (outer.x0 as f32 + outer.w() as f32 / 2.0, outer.y0 as f32 + outer.h() as f32 / 2.0);
+        if let Some(c) = self.rgba(n, "track") {
+            paint::arc(self.p.c, clip, cx, cy, r, line, 1.0, c);
+        }
+        if let Some(c) = self.rgba(n, "color") {
+            paint::arc(self.p.c, clip, cx, cy, r, line, 1.0 - n.run.part.unwrap_or(self.done).clamp(0.0, 1.0), c);
         }
     }
 
@@ -662,7 +918,7 @@ impl Draw<'_> {
         let start = sheet.get(n, "start_angle").map_or(0, int).clamp(-3600, 3600) as f64;
         let dir = if sheet.get(n, "clockwise").is_some() { -1.0 } else { 1.0 };
         let r = ((outer.w() - ts.0) / 2).min((outer.h() - ts.1) / 2).max(0) as f64;
-        let shown = (f64::from(self.done.clamp(0.0, 1.0)) * count as f64).floor() as i64;
+        let shown = (f64::from(n.run.part.unwrap_or(self.done).clamp(0.0, 1.0)) * count as f64).floor() as i64;
         for i in 0..shown {
             let a = (start + dir * i as f64 * 360.0 / count as f64).to_radians();
             let (x, y) = (cx as f64 + r * a.cos(), cy as f64 - r * a.sin());
@@ -684,20 +940,154 @@ pub fn background(
 ) -> Canvas {
     let mut c = Canvas::new(w, h);
     let mut images = Images::default();
-    let mut p = Pics { c: &mut c, images: &mut images, s: scale(h), faces };
-    if let Some(b) = bitmap_of(&sheet, screen, "background", Some(0), themes_root) {
-        let all = Px::new(0, 0, w as i64, h as i64);
+    images.vector.set(sheet.dialect == Dialect::Native);
+    let mut p = Pics { c: &mut c, images: &mut images, s: sheet.scale(h), faces };
+    let all = Px::new(0, 0, w as i64, h as i64);
+    let fill = if fill_of(&mut p, &sheet, screen, all, all, 0.0) { None } else { Some(0) };
+    if let Some(b) = bitmap_of(&sheet, screen, "background", fill, themes_root) {
         p.bitmap(&b, all, all);
     }
     c
 }
 
+/// A native node's `fill` (darker at the corners by its `vignette`) in the box `b` with corners of radius `r`,
+/// inside `clip`; whether it has one. A screen's is drawn at once, a panel's gradient kept for its size.
+fn fill_of(p: &mut Pics, sheet: &Sheet, n: &Node, b: Px, clip: Px, r: f32) -> bool {
+    if sheet.dialect != Dialect::Native {
+        return false;
+    }
+    let Some(f) = sheet.get_state(n, "fill").and_then(paint::fill) else { return false };
+    let v = sheet.get_state(n, "vignette").and_then(number).map_or(0.0, |v| v.clamp(0.0, 1.0));
+    match n.laid.kind {
+        Some(Kind::Screen) => paint::fill_direct(p.c, clip, b, r, &f, v),
+        _ => paint::fill_box(p.c, &mut p.images.paint, clip, b, r, &f, v),
+    }
+    true
+}
+
+/// The most rows a native text wraps into, the most space it puts between its letters and the widest line a
+/// native stroke or ring has, in theme pixels; the largest font size drawn, in screen pixels.
+pub const WRAP_MAX: usize = 8;
+pub const TRACKING_MAX: f32 = 100.0;
+const STROKE_MAX: i32 = 128;
+const FONT_DRAWN_MAX: f32 = 1024.0;
+/// See-through subtrees inside each other at most; deeper ones are drawn opaque.
+const FADES_MAX: usize = 2;
+
+/// How a native text is set: `align` (left, center, right), `wrap` (rows at most), `ellipsis` (`end`, or `none`),
+/// `tracking` (theme pixels between letters), `transform` (`upper`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    pub align: u8,
+    pub wrap: usize,
+    pub ellipsis: bool,
+    pub tracking: f32,
+    pub upper: bool,
+}
+
+impl TextStyle {
+    pub fn of(sheet: &Sheet, n: &Node) -> TextStyle {
+        let get = |k: &str| sheet.get_state(n, k);
+        TextStyle {
+            align: match get("align") {
+                Some("center") => 1,
+                Some("right") => 2,
+                _ => 0,
+            },
+            wrap: get("wrap").map_or(1, |v| int(v).clamp(1, WRAP_MAX as i64) as usize),
+            ellipsis: get("ellipsis") != Some("none"),
+            tracking: get("tracking").and_then(number).map_or(0.0, |t| t.clamp(-TRACKING_MAX, TRACKING_MAX)),
+            upper: get("transform") == Some("upper"),
+        }
+    }
+
+    /// `t` as it is drawn.
+    pub fn shown<'t>(&self, t: &'t str) -> std::borrow::Cow<'t, str> {
+        match self.upper {
+            true => std::borrow::Cow::Owned(shown(&t.to_uppercase()).to_string()),
+            false => std::borrow::Cow::Borrowed(t),
+        }
+    }
+}
+
+/// `t` cut with `…` to fit `max`.
+fn fit(t: &str, max: f32, width: &dyn Fn(&str) -> f32) -> String {
+    let mut out = t.to_string();
+    while !out.is_empty() && width(&format!("{}…", out.trim_end())) > max {
+        out.pop();
+    }
+    format!("{}…", out.trim_end())
+}
+
+/// A line of native text in a PF2 face or psboot's Inter, its letters `tracking` theme pixels apart, at scale `s`.
+struct Run<'f> {
+    face: Option<&'f Face>,
+    font: NativeFont,
+    track: f32,
+    s: f32,
+}
+
+impl<'f> Run<'f> {
+    fn new(face: Option<&'f Face>, font: NativeFont, tracking: f32, s: f32) -> Run<'f> {
+        Run { face, font, track: tracking * s, s }
+    }
+
+    fn size(&self) -> f32 {
+        (self.font.px * self.s).min(FONT_DRAWN_MAX)
+    }
+
+    fn width(&self, f: &mut Fonts, t: &str) -> f32 {
+        let gaps = self.track * t.chars().count() as f32;
+        match self.face {
+            Some(face) => pf2_size(face, f, t).0 as f32 * pf2_factor(self.s) as f32 + gaps,
+            None => f.width(self.font.bold, self.size(), t) + gaps,
+        }
+    }
+
+    /// How far a line rises above its baseline, and how high it is.
+    fn line(&self, f: &Fonts) -> (f32, f32) {
+        match self.face {
+            Some(face) => {
+                let k = pf2_factor(self.s) as f32;
+                (face.ascent.max(0) as f32 * k, face.height().max(0) as f32 * k)
+            }
+            None => f.line(self.font.bold, self.size()),
+        }
+    }
+
+    /// `t` from `x` on the baseline `y`, inside `clip`; a PF2 face's opaque.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, c: &mut Canvas, f: &mut Fonts, x: f32, y: f32, color: Rgba, clip: Px, t: &str) {
+        let area = clip.area(c.w, c.h);
+        let mut pen = x;
+        let pieces: Box<dyn Iterator<Item = &str>> = if self.track == 0.0 {
+            Box::new(std::iter::once(t))
+        } else {
+            Box::new(t.char_indices().map(|(i, ch)| &t[i..i + ch.len_utf8()]))
+        };
+        for piece in pieces {
+            match self.face {
+                Some(face) => {
+                    let k = pf2_factor(self.s);
+                    pf2_text(c, f, face, k, area, pen.round() as i64, y.round() as i64, color.rgb, piece);
+                    pen += pf2_size(face, f, piece).0 as f32 * k as f32;
+                }
+                None => {
+                    let a = f32::from(color.a) / 255.0;
+                    pen += f.text_alpha(c, area, self.font.bold, self.size(), pen, y, color.rgb, a, piece);
+                }
+            }
+            pen += self.track;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::burg::layout::{Env, layout};
-    use crate::burg::tree::tests::{put, scratch};
-    use crate::burg::value::File;
+    use crate::tree::layout::{Env, layout};
+    use crate::tree::node::tests::{put, scratch};
+    use crate::tree::value::File;
 
     /// An opaque `w`×`h` PNG, each pixel `px(x, y)`.
     fn png(w: u32, h: u32, px: impl Fn(u32, u32) -> u32) -> Vec<u8> {
@@ -800,7 +1190,7 @@ mod tests {
 
     #[test]
     fn glyph_fills_tile_the_graphics_fonts_glyph() {
-        use crate::burg::pf2::tests::{draft, write};
+        use crate::tree::pf2::tests::{draft, write};
         // A 2×2 dot in a cell of 4 across (its advance) and 4 down (ascent 3 + descent 1), one in from the left
         // and its bottom on the baseline.
         let font = write("Unifont Regular 16", "Unifont", false, 4, 3, 1, &[draft(0x2591, &["##", "##"], 1, 0, 4)]);
@@ -868,7 +1258,7 @@ mod tests {
     #[test]
     fn tga_pictures_by_their_name() {
         let dir = scratch("tga");
-        let b = crate::burg::tga::tests::rgba_2x2(0x20);
+        let b = crate::tree::tga::tests::rgba_2x2(0x20);
         let (tga, upper) = (file(&dir, "a.tga", &b), file(&dir, "a.TGA", &b));
         let images = Images::default();
         assert_eq!((images.size(&tga), images.size(&upper)), (Some((2, 2)), None));
@@ -911,7 +1301,7 @@ mod tests {
                 }
             }"##,
         );
-        let (mut root, warnings) = super::super::tree::load(&dir, &super::super::theme_files(&dir, "t"));
+        let (mut root, warnings) = super::super::node::load(&dir, &super::super::theme_files(&dir, "t"));
         assert!(warnings.is_empty(), "{warnings:?}");
         let images = Images::default();
         let sizes = |p: &Path| images.size(p);

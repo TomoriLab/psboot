@@ -1,0 +1,111 @@
+# Today's boot menu as psboot's own look draws it (look.rs), at its sizes, from a native tree alone: the
+# background, the corner tools, the notes, a submenu's title, the entries in rows with their root, warning mark,
+# the picked one's tile, start button and countdown ring, the picked entry in full, the hints and the installer bar.
+screen {
+  fill = "linear(180, ${bg_top}, ${bg_bottom})"
+  vignette = "${bg_vignette}"
+  text {
+    id = __title__ bind = menu.title when = "show_title=yes|menu.back"
+    attach_top = 57 attach_left = 20% attach_right = 20% align = center wrap = 2
+    font = "Inter 600 34" color = "${text}"
+  }
+  panel { id = __tools__ attach_top = 24 attach_right = 36 direction = left_to_right }
+  # The entries' place: under the tools and the notes, or under the bar; above the picked entry in full.
+  panel {
+    attach_left = 0 attach_right = 0 attach_top = 0 attach_bottom = 162 direction = top_to_bottom
+    panel { width = 1 height = 72 }
+    panel { id = __notes__ halign = right margin_right = 48 margin_top = 31 direction = top_to_bottom }
+    panel { width = 1 height = 39 }
+    panel { width = 1 height = 126 when = bar }
+    panel {
+      height = 1 extend = 1
+      grid {
+        id = __menu__ attach_left = 4% attach_right = 4% attach_top = 0 attach_bottom = 0
+        cell_width = "${icon_size}*1.58" cell_height = "${icon_size}*2.26" space = "${icon_size}*0.12"
+        shrink = "1 0.85 0.7 0.6 0.5" place = 0.42
+      }
+    }
+  }
+  panel {
+    id = __detail__ when = "!picked.rows" attach_bottom = 105 attach_hcenter = 0 direction = left_to_right
+    text { bind = picked.title font = "Inter 600 28" color = "${text}" }
+    panel { padding_left = 20 padding_top = 4 text { bind = picked.root font = "Inter 24" color = "${dim}" } }
+  }
+  panel {
+    when = picked.rows attach_bottom = 3 attach_left = 5% attach_right = 5% height = 140 direction = top_to_bottom
+    text { bind = picked.title align = center font = "Inter 600 28" color = "${text}" }
+    text { bind = picked.root align = center wrap = 3 font = "Inter 24" color = "${dim}" }
+  }
+  panel { id = __hints__ attach_bottom = 43 attach_hcenter = 0 direction = left_to_right space = 50 }
+}
+
+template_menuitem {
+  panel {
+    parameters = "title=name.text:root=root.text"
+    panel {
+      when = "selection_style=tile" attach_left = 0 attach_top = 0 width = "${icon_size}*1.58"
+      height = "${icon_size}*1.72" radius = "${icon_size}*0.14"
+      fill = "none" fill@selected = "alpha(${selection}, ${selection_alpha})"
+    }
+    panel {
+      when = "selection_style=ring" attach_hcenter = 0 attach_top = "${icon_size}*0.02"
+      width = "${icon_size}*1.2" height = "${icon_size}*1.2" radius = "${icon_size}*0.14"
+      stroke = "none" stroke@selected = "alpha(${selection}, ${selection_alpha})" stroke_width = 4
+    }
+    panel {
+      when = "selection_style=underline" attach_hcenter = 0 attach_top = "${icon_size}*1.68"
+      width = "${icon_size}*0.632" height = "${icon_size}*0.03" radius = 2
+      fill = "none" fill@selected = "alpha(${selection}, ${selection_alpha})"
+    }
+    image {
+      attach_hcenter = 0 attach_top = "${icon_size}*0.12" width = "${icon_size}" height = "${icon_size}"
+      image = "@entry"
+    }
+    image {
+      id = __warn__ when = item.warn attach_left = "${icon_size}*0.93" attach_top = "${icon_size}*0.76"
+      width = "${icon_size}*0.36" height = "${icon_size}*0.36"
+    }
+    text {
+      id = name attach_left = "${icon_size}*0.05" attach_right = "${icon_size}*0.05" attach_top = "${icon_size}*1.235"
+      align = center color = "${text}" font = "Inter 400 25.5" font@selected = "Inter 600 25.5"
+    }
+    text {
+      id = root attach_left = "${icon_size}*0.05" attach_right = "${icon_size}*0.05" attach_top = "${icon_size}*1.485"
+      align = center color = "${dim}" font = "Inter 400 21"
+    }
+    panel {
+      when = item.selected attach_hcenter = 0 attach_top = "${icon_size}*1.84"
+      width = "${icon_size}*0.32" height = "${icon_size}*0.32" radius = full fill = "alpha(${selection}, 0.224)"
+      text {
+        attach_left = 0 attach_right = 0 attach_top = "${icon_size}*0.033" text = "→" align = center
+        color = "${text}" font = "Inter 600 31.2"
+      }
+    }
+    panel {
+      id = __timeout__ attach_hcenter = 0 attach_top = "${icon_size}*1.78"
+      width = "${icon_size}*0.44" height = "${icon_size}*0.44"
+      circular_progress {
+        attach_left = 0 attach_top = 0 width = "${icon_size}*0.44" height = "${icon_size}*0.44" style = arc
+        stroke_width = 4 track = "alpha(${dim}, 0.3)" color = "alpha(${text}, 0.95)"
+      }
+    }
+  }
+}
+
+template_toolitem {
+  panel {
+    width = 51 height = 48 radius = 8.5 fill = "none" fill@selected = "alpha(${selection}, ${selection_alpha})"
+    image { attach_hcenter = 0 attach_vcenter = 0 width = 34 height = 34 image = "@entry" filter@off = grey }
+  }
+}
+
+template_note { text { height = 32 align = right font = "Inter 22" color = "${dim}" } }
+
+template_hint {
+  panel {
+    direction = left_to_right space = 10 parameters = "button=b.image:key=k.text:what=w.text"
+    image { id = b when = pad height = 30 tint = "${dim}" }
+    text { id = k font = "Inter 600 22" color = "${text}" }
+    text { id = w font = "Inter 22" color = "${dim}" }
+  }
+}

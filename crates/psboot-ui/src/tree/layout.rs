@@ -1,10 +1,11 @@
 //! BURG's layout (menu/ext/widget.c `grub_widget_init`): natural sizes children first, then placement parents
 //! first, then `grub_widget_scroll`. Everything is in theme pixels (cells in text mode) and saturating.
-use super::draw::TEXT_MAX;
+use super::draw::{TEXT_MAX, TextStyle, shown};
 use super::keys;
+use super::node::{Node, TREE_DEPTH};
 use super::pf2;
-use super::tree::{Node, TREE_DEPTH};
-use super::value::{Axis, Bitmap, Kind, Mode, Sheet, int, pick};
+use super::source::{self, Source};
+use super::value::{Axis, Bitmap, Dialect, Kind, Mode, Sheet, int, pick};
 use std::path::Path;
 
 /// Nodes below this depth are not laid out. A menu puts a template's subtree inside the screen's, so a laid
@@ -101,6 +102,8 @@ pub struct Laid {
     /// A `command` that maps to a fixed action, and a size above 0.
     pub focusable: bool,
     pub anchor: bool,
+    /// How much smaller than its theme sizes a grid draws the node: 0 or 1, as they are.
+    pub shrink: f32,
     w: i32,
     h: i32,
     fixed_w: bool,
@@ -168,8 +171,16 @@ fn wh(s: (u32, u32)) -> (i32, i32) {
     (s.0.min(1 << 30) as i32, s.1.min(1 << 30) as i32)
 }
 
+/// A property read for its sizes: in a native tree for the node's states ([`Sheet::get_state`]).
+fn prop<'a>(s: &'a Sheet, node: &'a Node, key: &str) -> Option<&'a str> {
+    match s.dialect {
+        Dialect::Native => s.get_state(node, key),
+        Dialect::Burg => s.get(node, key),
+    }
+}
+
 fn get_size(env: &Env, node: &Node, key: &str, parent: i32, axis: Axis) -> Option<i32> {
-    env.sheet.get(node, key).map(|v| env.sheet.size(v, parent, axis))
+    prop(&env.sheet, node, key).map(|v| env.sheet.size(v, parent, axis))
 }
 
 /// `<prefix>_size` for all four sides, each overridden by `<prefix>_left` and so on. All are horizontal sizes.
@@ -187,9 +198,67 @@ fn piece(env: &Env, node: &Node, key: &str) -> Option<(i32, i32)> {
     loaded.map(wh).or_else(|| halves.iter().any(|b| b.fill.is_some()).then_some(env.sheet.cell()))
 }
 
+/// A native text's size `width` wide (`None`: as wide as it is): its rows wrapped as it is drawn, its letters as
+/// far apart as its `tracking` says.
+fn native_text(env: &Env, node: &Node, width: Option<i32>) -> (i32, i32) {
+    let s = &env.sheet;
+    let st = TextStyle::of(s, node);
+    let t = st.shown(shown(s.text(node)));
+    let font = s.get_state(node, "font").unwrap_or(pf2::DEFAULT);
+    let w = |r: &str| {
+        let gaps = st.tracking * r.chars().count() as f32;
+        ((env.text_size)(r, font).0 as f32 + gaps).ceil().max(0.0) as u32
+    };
+    let line = wh((env.text_size)("", font)).1;
+    match width.filter(|&w| w > 0 && st.wrap > 1) {
+        Some(most) => {
+            let rows = super::dialog::wrap(&t, most as u32, st.wrap, &w).len().max(1) as i32;
+            (most, line.saturating_mul(rows))
+        }
+        None => (wh((w(&t), 0)).0, line),
+    }
+}
+
+/// The natural size of a native picture source: a square of its `height` or `width` when it has one, else of
+/// 64 pixels; a pad's button that is no shape is its name on a pill that high.
+fn source_size(env: &Env, node: &Node, src: Source) -> (i32, i32) {
+    let side = ["height", "width"].iter().find_map(|k| get_size(env, node, k, 0, Axis::H).filter(|&v| v > 0));
+    let side = side.unwrap_or(64);
+    match src {
+        Source::Pad(name) if crate::look::shape(name).is_none() => {
+            let text = (env.text_size)(name, &format!("Inter 600 {}", side as f32 * 0.5)).0 as f32;
+            ((text + side as f32 * 0.6).ceil() as i32, side)
+        }
+        _ => (side, side),
+    }
+}
+
+/// A native text's height when it wraps in `width`; `None` for any other node.
+fn wrapped_height(env: &Env, node: &Node, width: i32) -> Option<i32> {
+    let native_text = env.sheet.dialect == Dialect::Native && env.sheet.mode == Mode::Graphics;
+    if !native_text || Kind::of(&node.name) != Some(Kind::Text) || TextStyle::of(&env.sheet, node).wrap < 2 {
+        return None;
+    }
+    Some(self::native_text(env, node, Some(width)).1)
+}
+
 /// The natural size of the widget itself, without children.
 fn own_size(env: &Env, node: &Node, kind: Kind) -> (i32, i32) {
     let s = &env.sheet;
+    if s.mode == Mode::Graphics && s.dialect == Dialect::Native {
+        match kind {
+            Kind::Text => {
+                let width = prop(s, node, "width").map(|v| s.size(v, 0, Axis::H));
+                return native_text(env, node, width);
+            }
+            Kind::Image => {
+                if let Some(src) = source::of(s, node) {
+                    return source_size(env, node, src);
+                }
+            }
+            _ => {}
+        }
+    }
     let text = |t: &str| {
         if s.mode == Mode::Text {
             return (t.chars().filter(|&c| c != '\n').take(TEXT_MAX).count() as i32, 1);
@@ -203,7 +272,7 @@ fn own_size(env: &Env, node: &Node, kind: Kind) -> (i32, i32) {
         b.path().and_then(|p| env.image(p)).map(wh).or_else(|| b.fill.is_some().then_some(s.cell()))
     };
     match kind {
-        Kind::Image => s.get(node, "image").and_then(|v| bitmap(pick(v, node.selected))).unwrap_or((0, 0)),
+        Kind::Image => s.get_state(node, "image").and_then(bitmap).unwrap_or((0, 0)),
         Kind::Text => text(s.text(node)),
         Kind::Password => {
             let (w, h) = text("*");
@@ -242,7 +311,9 @@ fn min_max(env: &Env, node: &Node, v: i32, key: &str, screen: i32, axis: Axis) -
 
 /// `init_widget`: natural sizes, children first.
 fn natural(node: &mut Node, env: &Env, screen: (i32, i32), depth: usize) {
-    node.laid = Laid { kind: Kind::of(&node.name), ..Laid::default() };
+    let kind = Kind::of(&node.name)
+        .or_else(|| (env.sheet.dialect == Dialect::Native && node.name == "grid").then_some(Kind::Panel));
+    node.laid = Laid { kind: kind.filter(|_| !node.run.dropped), ..Laid::default() };
     if depth > DEPTH_MAX {
         node.laid.kind = None;
         return;
@@ -298,14 +369,14 @@ fn natural(node: &mut Node, env: &Env, screen: (i32, i32), depth: usize) {
         node.laid = l;
         return;
     }
-    match s.get(node, "width") {
+    match prop(s, node, "width") {
         Some(v) => (l.w, l.fixed_w) = (s.size(v, 0, Axis::H), true),
         None => {
             let w = min_max(env, node, cw.max(ow), "width", screen.0, Axis::H);
             l.w = w.saturating_add(deco.w());
         }
     }
-    match s.get(node, "height") {
+    match prop(s, node, "height") {
         Some(v) => (l.h, l.fixed_h) = (s.size(v, 0, Axis::V), true),
         None => {
             let h = min_max(env, node, ch.max(oh), "height", screen.1, Axis::V);
@@ -369,6 +440,9 @@ fn place_children(node: &mut Node, env: &Env, depth: usize) {
         }
         return;
     }
+    if is_grid(&env.sheet, node) {
+        return place_grid(node, env, depth);
+    }
     let s = &env.sheet;
     let inner = node.laid.inner;
     let clip = node.laid.clip.intersect(inner);
@@ -387,10 +461,10 @@ fn place_children(node: &mut Node, env: &Env, depth: usize) {
             at.push(Default::default());
             continue;
         }
-        if let Some(v) = s.get(c, "width") {
+        if let Some(v) = prop(s, c, "width") {
             (c.laid.w, c.laid.fixed_w) = (s.size(v, iw, Axis::H), true);
         }
-        if let Some(v) = s.get(c, "height") {
+        if let Some(v) = prop(s, c, "height") {
             (c.laid.h, c.laid.fixed_h) = (s.size(v, ih, Axis::V), true);
         }
         let ax = Attach::read(env, c, ["attach_left", "attach_right", "attach_hcenter"], iw, Axis::H);
@@ -400,6 +474,13 @@ fn place_children(node: &mut Node, env: &Env, depth: usize) {
         }
         if let (Some(a), Some(b)) = (ay.start, ay.end) {
             (c.laid.h, c.laid.fixed_h) = (ih.saturating_sub(a).saturating_sub(b).max(0), true);
+        }
+        // A native text that wraps is as high as its rows are in the width it now has.
+        if c.laid.fixed_w
+            && !c.laid.fixed_h
+            && let Some(h) = wrapped_height(env, c, c.laid.w)
+        {
+            c.laid.h = h;
         }
         at.push((ax, ay));
     }
@@ -428,6 +509,20 @@ fn place_children(node: &mut Node, env: &Env, depth: usize) {
         (true, true) => inner_main,
         (true, false) => content,
     };
+    // A native container places the whole flow in its spare room by its own `justify`, else its `halign` along
+    // a row or `valign` along a column.
+    if s.dialect == Dialect::Native && count == 0 && extra > 0 {
+        let words = if horiz { ["left", "center", "right"] } else { ["top", "center", "bottom"] };
+        let own = if horiz { "halign" } else { "valign" };
+        let word = s.get(node, "justify").or_else(|| s.get(node, own));
+        let word = match word {
+            Some("start") => Some(words[0]),
+            Some("end") => Some(words[2]),
+            w => w,
+        };
+        let mut len = content;
+        Align::read(word, words).apply(&mut cursor, &mut len, inner_main);
+    }
     // As BURG: every extending child gets the same share of the spare space, whatever its `extend` value.
     extra = extra.max(0);
     if count > 1 {
@@ -476,6 +571,145 @@ fn place_children(node: &mut Node, env: &Env, depth: usize) {
             }
         }
         place(c, env, inner.x.saturating_add(x), inner.y.saturating_add(y), shown, clip, depth + 1);
+    }
+}
+
+/// Cells a grid places at most, shrink steps it tries at most, rows it shows at most.
+pub const GRID_CELLS: usize = 512;
+pub const SHRINK_STEPS: usize = 8;
+pub const GRID_ROWS: usize = 64;
+
+/// A native `grid`: its children in rows of cells, as psboot's own look places its entries.
+pub fn is_grid(s: &Sheet, node: &Node) -> bool {
+    s.dialect == Dialect::Native && s.mode == Mode::Graphics && node.name == "grid"
+}
+
+/// How a grid places its cells.
+struct Grid {
+    /// A cell's size, and the room between two cells of a row, at full size.
+    cell: (i32, i32),
+    space: i32,
+    /// The sizes it tries, largest first, until all its rows fit.
+    shrink: Vec<f32>,
+    /// Where the rows go in the spare room, from the top (0) to the bottom (1); where each row goes across.
+    place: f32,
+    across: f32,
+    max_rows: usize,
+}
+
+impl Grid {
+    fn read(env: &Env, node: &Node, first: Option<&Node>) -> Grid {
+        let s = &env.sheet;
+        let inner = node.laid.inner;
+        let size = |k: &str, parent: i32, axis: Axis, own: i32| {
+            get_size(env, node, k, parent, axis).unwrap_or(own).clamp(1, 1 << 20)
+        };
+        let num = |k: &str| s.get_state(node, k).and_then(super::value::number).filter(|n| n.is_finite());
+        let mut shrink: Vec<f32> = (s.get_state(node, "shrink").unwrap_or("1").split_whitespace())
+            .filter_map(super::value::number)
+            .filter(|k| k.is_finite())
+            .map(|k| k.clamp(0.1, 1.0))
+            .take(SHRINK_STEPS)
+            .collect();
+        if shrink.is_empty() {
+            shrink.push(1.0);
+        }
+        Grid {
+            cell: (
+                size("cell_width", inner.w, Axis::H, first.map_or(1, |c| c.laid.w)),
+                size("cell_height", inner.h, Axis::V, first.map_or(1, |c| c.laid.h)),
+            ),
+            space: get_size(env, node, "space", inner.w, Axis::H).unwrap_or(0).clamp(0, 1 << 20),
+            shrink,
+            place: num("place").map_or(0.5, |p| p.clamp(0.0, 1.0)),
+            across: match s.get_state(node, "rows_align") {
+                Some("left") => 0.0,
+                Some("right") => 1.0,
+                _ => 0.5,
+            },
+            max_rows: s.get_state(node, "max_rows").map_or(GRID_ROWS as i64, int).clamp(1, GRID_ROWS as i64) as usize,
+        }
+    }
+}
+
+/// A grid's children in rows of cells of [`Grid`]: as many across as fit, at the first shrink step at which all
+/// rows fit (else the last), the rows around the selected child shown and the others hidden.
+fn place_grid(node: &mut Node, env: &Env, depth: usize) {
+    let inner = node.laid.inner;
+    let clip = node.laid.clip.intersect(inner);
+    let shown = node.laid.visible;
+    let cells: Vec<usize> =
+        (0..node.children.len()).filter(|&i| node.children[i].laid.kind.is_some()).take(GRID_CELLS).collect();
+    let g = Grid::read(env, node, cells.first().map(|&i| &node.children[i]));
+    let n = cells.len();
+    let (rw, rh) = (inner.w.max(0) as f32, inner.h.max(1) as f32);
+    let mut fit = (1.0, 1, 0, 0);
+    for &k in &g.shrink {
+        let (pitch, ch) = ((g.cell.0 + g.space) as f32 * k, g.cell.1 as f32 * k);
+        let cols = ((rw / pitch.max(1.0)) as usize).clamp(1, n.max(1));
+        let rows = n.div_ceil(cols);
+        let fits = ((rh / ch.max(1.0)) as usize).clamp(1, g.max_rows);
+        fit = (k, cols, rows, fits.min(rows));
+        if fit.3 == rows {
+            break;
+        }
+    }
+    let (k, cols, rows, many) = fit;
+    let picked = cells.iter().position(|&i| node.children[i].selected);
+    let first = match picked {
+        Some(p) => (p / cols).saturating_sub(many.saturating_sub(1)),
+        None => node.scroll.max(0) as usize,
+    }
+    .min(rows - many);
+    node.scroll = first as i32;
+    let (pitch, cw, ch) = ((g.cell.0 + g.space) as f32 * k, g.cell.0 as f32 * k, g.cell.1 as f32 * k);
+    let y0 = inner.y as f32 + (rh - many as f32 * ch) * g.place;
+    let far = Rect { x: -(1 << 28), y: -(1 << 28), w: 1 << 29, h: 1 << 29 };
+    let mut at = 0;
+    for i in 0..node.children.len() {
+        let c = &mut node.children[i];
+        let cell = (at < n && cells[at] == i).then(|| {
+            at += 1;
+            at - 1
+        });
+        let Some(j) = cell.filter(|&j| j / cols >= first && j / cols < first + many) else {
+            place(c, env, inner.x, inner.y, false, clip, depth + 1);
+            continue;
+        };
+        let (r, col) = (j / cols, j % cols);
+        let in_row = (n - r * cols).min(cols);
+        let x0 = inner.x as f32 + (rw - in_row as f32 * pitch) * g.across;
+        let x = (x0 + col as f32 * pitch + (pitch - cw) / 2.0).round() as i32;
+        let y = (y0 + (r - first) as f32 * ch).round() as i32;
+        (c.laid.w, c.laid.h, c.laid.fixed_w, c.laid.fixed_h) = (g.cell.0, g.cell.1, true, true);
+        place(c, env, x, y, shown, far, depth + 1);
+        if k < 1.0 {
+            scaled(c, x, y, k);
+        }
+        clipped(c, clip);
+    }
+}
+
+/// The laid subtree of `n` made `k` times as large about (x, y).
+fn scaled(n: &mut Node, x: i32, y: i32, k: f32) {
+    let p = |v: i32, o: i32| (o as f32 + (v as f32 - o as f32) * k).round() as i32;
+    let len = |v: i32| (v as f32 * k).round() as i32;
+    let r = |r: Rect| Rect { x: p(r.x, x), y: p(r.y, y), w: len(r.w), h: len(r.h) };
+    let sides = |s: Sides| Sides { l: len(s.l), r: len(s.r), t: len(s.t), b: len(s.b) };
+    let l = &mut n.laid;
+    (l.outer, l.inner, l.clip) = (r(l.outer), r(l.inner), r(l.clip));
+    (l.padding, l.border, l.frame, l.margin) = (sides(l.padding), sides(l.border), sides(l.frame), sides(l.margin));
+    l.shrink = k;
+    for c in &mut n.children {
+        scaled(c, x, y, k);
+    }
+}
+
+/// The laid subtree of `n` drawn inside `clip` only.
+fn clipped(n: &mut Node, clip: Rect) {
+    n.laid.clip = n.laid.clip.intersect(clip);
+    for c in &mut n.children {
+        clipped(c, clip);
     }
 }
 
@@ -537,10 +771,10 @@ pub fn layout_over(screen: &Node, node: &mut Node, env: &Env) {
     }
     let s = &env.sheet;
     let (iw, ih) = (inner.w, inner.h);
-    if let Some(v) = s.get(node, "width") {
+    if let Some(v) = prop(s, node, "width") {
         (node.laid.w, node.laid.fixed_w) = (s.size(v, iw, Axis::H), true);
     }
-    if let Some(v) = s.get(node, "height") {
+    if let Some(v) = prop(s, node, "height") {
         (node.laid.h, node.laid.fixed_h) = (s.size(v, ih, Axis::V), true);
     }
     let ax = Attach::read(env, node, ["attach_left", "attach_right", "attach_hcenter"], iw, Axis::H);
@@ -561,7 +795,7 @@ pub fn layout_over(screen: &Node, node: &mut Node, env: &Env) {
 /// shift in the parent's `scroll`. Returns whether anything moved.
 pub fn scroll_to(screen: &mut Node, env: &Env, path: &[usize]) -> bool {
     let Some((&last, up)) = path.split_last() else { return false };
-    let Some(parent) = screen.at_mut(up) else { return false };
+    let Some(parent) = screen.at_mut(up).filter(|p| !is_grid(&env.sheet, p)) else { return false };
     let Some(c) = parent.children.get(last) else { return false };
     let horiz = Direction::of(&env.sheet, parent).horizontal();
     let (o, mut i) = (c.laid.outer, parent.laid.inner);
@@ -589,7 +823,7 @@ pub fn scroll_to(screen: &mut Node, env: &Env, path: &[usize]) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::burg::tree::parse_str;
+    use crate::tree::node::parse_str;
     use std::path::PathBuf;
 
     /// Images are 10 x 20 unless their file name starts with `wxh-`, as in `$$/24x8-left.png`; text is 8 px per
@@ -607,16 +841,16 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn fake_text(t: &str, font: &str) -> (u32, u32) {
-        let f = crate::burg::value::font(font);
+        let f = crate::tree::value::font(font);
         (t.chars().count() as u32 * if f.bold { 9 } else { 8 }, f.px)
     }
 
     /// `text` parsed in a new themes root that holds an empty file for each `$$/name` it names.
     pub(crate) fn setup(text: &str) -> (PathBuf, Node) {
-        let dir = crate::burg::tree::tests::scratch("layout");
+        let dir = crate::tree::node::tests::scratch("layout");
         for part in text.split("$$/").skip(1) {
             let name: String = part.chars().take_while(|c| !matches!(c, '"' | ':' | ',')).collect();
-            crate::burg::tree::tests::put(&dir, &name, "");
+            crate::tree::node::tests::put(&dir, &name, "");
         }
         let root = parse_str(&dir, text).0;
         (dir, root)
@@ -634,8 +868,43 @@ pub(crate) mod tests {
         (root, screen)
     }
 
+    /// Lays out the `screen` of `text`, read as a native tree, at `w` x `h`.
+    fn native(text: &str, w: i32, h: i32) -> Node {
+        let dir = crate::tree::node::tests::scratch("native-layout");
+        let root = parse_str(&dir, text).0;
+        let mut screen = root.child("screen").cloned().unwrap_or_default();
+        let env = Env { sheet: Sheet::of(&root, Dialect::Native), ..env(&root, &dir) };
+        layout(&mut screen, &env, w, h);
+        screen
+    }
+
     fn r(x: i32, y: i32, w: i32, h: i32) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn a_native_container_places_its_flow_along_the_main_axis() {
+        let kids = "panel { width = 10 height = 10 } panel { width = 20 height = 10 }";
+        let row = |own: &str| {
+            format!("screen {{ panel {{ width = 100 height = 40 direction = left_to_right {own} {kids} }} }}")
+        };
+        let xs = |s: &Node| (at(s, &[0, 0]).outer.x, at(s, &[0, 1]).outer.x);
+        assert_eq!(xs(&native(&row(""), 100, 100)), (0, 10));
+        assert_eq!(xs(&native(&row("halign = center"), 100, 100)), (35, 45));
+        assert_eq!(xs(&native(&row("halign = right"), 100, 100)), (70, 80));
+        assert_eq!(xs(&native(&row("justify = end halign = left"), 100, 100)), (70, 80));
+        assert_eq!(xs(&native(&row("justify = center"), 100, 100)), (35, 45));
+        // A column by its `valign`; a reverse flow keeps its order in the moved block.
+        let col = |own: &str| format!("screen {{ panel {{ width = 100 height = 100 {own} {kids} }} }}");
+        let ys = |s: &Node| (at(s, &[0, 0]).outer.y, at(s, &[0, 1]).outer.y);
+        assert_eq!(ys(&native(&col("valign = center"), 100, 100)), (40, 50));
+        assert_eq!(ys(&native(&col("valign = bottom direction = bottom_to_top"), 100, 100)), (90, 80));
+        // An extending child takes the room instead; BURG ignores the container's own alignment.
+        let ext = "screen { panel { width = 100 height = 40 direction = left_to_right halign = center
+                     panel { width = 10 height = 10 extend = 1 } panel { width = 20 height = 10 } } }";
+        assert_eq!(xs(&native(ext, 100, 100)), (0, 80));
+        let (_, s) = laid(&row("halign = center"), 200, 200);
+        assert_eq!(xs(&s), (0, 80));
     }
 
     fn at<'a>(n: &'a Node, path: &[usize]) -> &'a Laid {
@@ -1044,5 +1313,126 @@ pub(crate) mod tests {
         let deep = format!("screen {{ {} }}", "panel { ".repeat(200));
         let (_, s) = laid(&deep, 100, 100);
         assert!(s.depth() <= TREE_DEPTH + 1);
+    }
+
+    /// A grid that says what psboot's own rows do at icon size 150 on a 1920 wide screen, its cells between 80 and
+    /// `bottom`, `n` of them, `sel` selected.
+    fn grid(n: usize, bottom: i32, sel: usize) -> Node {
+        let cells = "panel { width = 10 height = 10 text { text = x attach_top = 100 attach_left = 0 width = 50 height = 20 } } ";
+        let text = format!(
+            "screen {{ grid {{ attach_left = 4% attach_right = 4% attach_top = 80 height = {}
+               cell_width = 237 cell_height = 339 space = 18 shrink = \"1 0.85 0.7 0.6 0.5\" place = 0.42 {} }} }}",
+            bottom - 80,
+            cells.repeat(n)
+        );
+        let dir = crate::tree::node::tests::scratch("grid");
+        let root = parse_str(&dir, &text).0;
+        let mut screen = root.child("screen").cloned().unwrap();
+        crate::tree::menu::select_path(&mut screen, &[0, sel]);
+        let env = Env { sheet: Sheet::of(&root, Dialect::Native), ..env(&root, &dir) };
+        layout(&mut screen, &env, 1920, 1080);
+        assert!(!scroll_to(&mut screen, &env, &[0, sel]), "a grid scrolls itself");
+        screen
+    }
+
+    fn cells(g: &Node) -> Vec<Option<crate::gfx::Rect>> {
+        let r = |l: &Laid| crate::gfx::Rect {
+            x: l.outer.x as f32,
+            y: l.outer.y as f32,
+            w: l.outer.w as f32,
+            h: l.outer.h as f32,
+        };
+        g.children[0].children.iter().map(|c| c.laid.visible.then(|| r(&c.laid))).collect()
+    }
+
+    /// psboot's first look's rows, which a grid copies: cells 1.7 by 2.26 icons centred between `top` and
+    /// `bottom`, smaller when many; when even the smallest do not fit, the rows around `sel`.
+    fn own_rows(width: f32, icon: f32, n: usize, top: f32, bottom: f32, sel: usize) -> crate::look::Layout {
+        const CELL: (f32, f32) = (1.7, 2.26);
+        let room = (width * 0.92, (bottom - top).max(1.0));
+        let mut fit = (1.0, 1, 1, 1);
+        for k in [1.0, 0.85, 0.7, 0.6, 0.5] {
+            let (cw, ch) = (CELL.0 * icon * k, CELL.1 * icon * k);
+            let cols = ((room.0 / cw) as usize).clamp(1, n.max(1));
+            let rows = n.div_ceil(cols);
+            let shown = ((room.1 / ch) as usize).max(1).min(rows);
+            fit = (k, cols, rows, shown);
+            if shown == rows {
+                break;
+            }
+        }
+        let (k, cols, rows, shown) = fit;
+        let (cw, ch) = (CELL.0 * icon * k, CELL.1 * icon * k);
+        let first = (sel / cols).saturating_sub(shown.saturating_sub(1)).min(rows - shown);
+        let y0 = top + (room.1 - shown as f32 * ch) * 0.42;
+        let cells = (0..n)
+            .map(|i| {
+                let (r, col) = (i / cols, i % cols);
+                if r < first || r >= first + shown {
+                    return None;
+                }
+                let in_row = (n - r * cols).min(cols);
+                let x0 = (width - in_row as f32 * cw) / 2.0;
+                let gap = 0.06 * icon * k;
+                Some(crate::gfx::Rect {
+                    x: x0 + col as f32 * cw + gap,
+                    y: y0 + (r - first) as f32 * ch,
+                    w: cw - 2.0 * gap,
+                    h: ch,
+                })
+            })
+            .collect();
+        let mut l = crate::look::Layout::listed(cells, None, None, vec![]);
+        l.by_place();
+        l
+    }
+
+    #[test]
+    fn a_grid_places_its_cells_as_psboots_own_rows_and_steps_alike() {
+        for bottom in [900, 700, 520, 300] {
+            for n in (0..31).chain([80]) {
+                for sel in 0..n.max(1) {
+                    let own = own_rows(1920.0, 150.0, n, 80.0, bottom as f32, sel);
+                    let g = cells(&grid(n, bottom, sel));
+                    assert_eq!(g.len(), own.cells.len());
+                    for (a, b) in g.iter().zip(&own.cells) {
+                        match (a, b) {
+                            (Some(a), Some(b)) => assert!(
+                                [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h].iter().all(|d| d.abs() <= 1.0),
+                                "{n} {sel} {bottom}: {a:?} {b:?}"
+                            ),
+                            (a, b) => assert_eq!(a.is_some(), b.is_some(), "{n} {sel} {bottom}"),
+                        }
+                    }
+                    let mut placed = crate::look::Layout::listed(g, None, None, vec![]);
+                    placed.by_place();
+                    for down in [false, true] {
+                        assert_eq!(placed.step(sel, down), own.step(sel, down), "{n} {sel} {bottom} {down}");
+                    }
+                }
+            }
+        }
+        // As psboot's own: twelve in rows, Down from the first goes to the row under it; of eighty, the rows
+        // round the last are shown.
+        let g = cells(&grid(12, 900, 11));
+        let ys: Vec<f32> = g.iter().flatten().map(|c| c.y).collect();
+        assert!(ys.len() == 12 && ys.windows(2).all(|w| w[0] <= w[1]));
+        let many = cells(&grid(80, 900, 79));
+        assert!(many[79].is_some() && many[0].is_none());
+    }
+
+    #[test]
+    fn a_grid_shrinks_its_cells_and_what_is_in_them() {
+        let g = grid(30, 900, 0);
+        let first = &g.children[0].children[0];
+        let k = first.laid.shrink;
+        assert!(k > 0.0 && k < 1.0, "{k}");
+        let text = &first.children[0].laid;
+        assert_eq!(text.shrink, k);
+        assert_eq!(text.outer.y - first.laid.outer.y, (100.0 * k).round() as i32);
+        assert_eq!((text.outer.w, text.outer.h), ((50.0 * k).round() as i32, (20.0 * k).round() as i32));
+        // Not in a BURG tree: there a grid is no widget.
+        let (_, s) = laid("screen { grid { panel { width = 10 height = 10 } } }", 100, 100);
+        assert!(s.children[0].laid.kind.is_none() && !s.children[0].children[0].laid.visible);
     }
 }

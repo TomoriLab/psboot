@@ -1,0 +1,11 @@
+# psboot's test theme for its own places in the native format: corner tools, notes, title, detail, hints, a
+# warning mark, the countdown in the picked item, states and a condition.
+[colors]
+text = "#f5f6f8"
+dim = "#8b93a0"
+
+[layout]
+icon = 100
+
+[vars]
+back = "#1b1f26"

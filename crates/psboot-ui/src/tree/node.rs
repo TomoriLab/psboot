@@ -1,6 +1,7 @@
 //! BURG's theme tree (lib/uitree.c): the tokenizer, the statements, the node methods and `include`, with the
 //! files confined below the themes root.
 use super::layout::Laid;
+use super::state::Run;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -35,6 +36,8 @@ pub struct Node {
     /// How far the flowing children are shifted along the main axis, in theme pixels (`grub_widget_scroll`).
     pub scroll: i32,
     pub laid: Laid,
+    /// psboot's states, `when` and bound part on a native tree's node.
+    pub run: Run,
 }
 
 impl Node {
@@ -214,6 +217,37 @@ struct Loader {
     bytes: u64,
     /// A cap for the whole load was reached: nothing more is read.
     full: bool,
+    /// Native: `@default/` names the built-in files, and the root's `vars` always merges.
+    native: bool,
+}
+
+/// The virtual directory of the built-in files in a native tree.
+pub const BUILTIN: &str = "@default";
+
+/// Whether `rel` lies in the built-in files' virtual directory.
+fn builtin_rel(rel: &Path) -> bool {
+    rel.components().next() == Some(Component::Normal(BUILTIN.as_ref()))
+}
+
+/// `name` from `base` inside the built-in files: `@default/x` from anywhere, else relative to a built-in `base`;
+/// lexically, never leaving `@default/`.
+fn builtin_below(base: &Path, name: &str) -> Result<PathBuf, String> {
+    let start = if name.starts_with("@default/") { PathBuf::new() } else { base.to_path_buf() };
+    let mut out = start;
+    for c in Path::new(name).components() {
+        match c {
+            Component::Normal(n) => out.push(n),
+            Component::CurDir => {}
+            Component::ParentDir if out.components().count() > 1 => {
+                out.pop();
+            }
+            _ => return Err(format!("{name}: outside {BUILTIN}/")),
+        }
+    }
+    if !builtin_rel(&out) || out.components().count() < 2 {
+        return Err(format!("{name}: outside {BUILTIN}/"));
+    }
+    Ok(out)
 }
 
 /// `name` from `base` (both relative to `root`), lexically, without leaving `root`. An absolute `name` must lie
@@ -271,7 +305,7 @@ pub fn confine(root: &Path, base: &Path, name: &str) -> Result<PathBuf, String> 
 impl Loader {
     fn new(root: &Path) -> Loader {
         let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
-        Loader { root, warnings: vec![], nodes: 0, files: 0, bytes: 0, full: false }
+        Loader { root, warnings: vec![], nodes: 0, files: 0, bytes: 0, full: false, native: false }
     }
 
     fn warn(&mut self, w: String) {
@@ -302,7 +336,11 @@ impl Loader {
             }
             Err(Some(e)) => return self.warn(e),
         };
-        let dir = rel.parent().map(|d| self.root.join(d)).unwrap_or_else(|| self.root.clone());
+        let dir = match rel.parent() {
+            Some(d) if self.native && builtin_rel(rel) => d.to_path_buf(),
+            Some(d) => self.root.join(d),
+            None => self.root.clone(),
+        };
         let dir = dir.to_string_lossy().into_owned();
         let mut lx = Lexer { it: text.chars().peekable(), dir: &dir };
         let base = rel.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -311,6 +349,13 @@ impl Loader {
 
     /// The text of `rel`; `Err(None)` when it is not there.
     fn read(&mut self, rel: &Path) -> Result<String, Option<String>> {
+        if self.native && builtin_rel(rel) {
+            let name = rel.strip_prefix(BUILTIN).unwrap_or(rel);
+            let text = super::native::builtin(&name.to_string_lossy()).ok_or(None)?;
+            self.files += 1;
+            self.bytes += text.len() as u64;
+            return Ok(text.to_string());
+        }
         let path = match no_links(&self.root, rel) {
             Ok(p) => p,
             Err(_) if fs::symlink_metadata(self.root.join(rel)).is_err() => return Err(None),
@@ -380,13 +425,21 @@ impl Loader {
                         end => return end,
                     }
                 }
-                Some(Tok::Str(f)) if name == "include" || name == "-include" => match below(&self.root, base, &f) {
+                Some(Tok::Str(f)) if name == "include" || name == "-include" => match self.resolve(base, &f) {
                     Ok(rel) => self.file(node, &rel, at_root, includes + 1, depth, name == "-include"),
                     Err(e) => self.warn(e),
                 },
                 _ => return End::Stop,
             }
         }
+    }
+
+    /// The file an `include` of `name` in a file in `base` reads.
+    fn resolve(&self, base: &Path, name: &str) -> Result<PathBuf, String> {
+        if self.native && (name.starts_with("@default/") || builtin_rel(base)) {
+            return builtin_below(base, name);
+        }
+        below(&self.root, base, name)
     }
 
     /// The index of the child that `name {` opens in `node`, by the node methods.
@@ -400,6 +453,8 @@ impl Loader {
             (How::Merge, b)
         } else if let Some(b) = name.strip_prefix('-') {
             (How::Replace, b)
+        } else if at_root && self.native && name == "vars" {
+            (How::Merge, name)
         } else if at_root {
             (How::Replace, name)
         } else {
@@ -432,7 +487,14 @@ impl Loader {
 /// `load_config`: a missing file is skipped, and a later top-level `name {` replaces an earlier one. Returns the
 /// root and what was refused or cut.
 pub fn load(themes_root: &Path, files: &[PathBuf]) -> (Node, Vec<String>) {
+    load_in(themes_root, files, false)
+}
+
+/// [`load`], in the native dialect when `native`: `@default/...` names a built-in file, and the root's `vars`
+/// nodes merge.
+pub fn load_in(themes_root: &Path, files: &[PathBuf], native: bool) -> (Node, Vec<String>) {
     let mut l = Loader::new(themes_root);
+    l.native = native;
     let mut root = Node::default();
     for f in files {
         let rel = match below(&l.root, Path::new(""), &f.to_string_lossy()) {
@@ -451,7 +513,14 @@ pub fn load(themes_root: &Path, files: &[PathBuf]) -> (Node, Vec<String>) {
 /// relative to `themes_root`.
 #[cfg(test)]
 pub fn parse_str(themes_root: &Path, text: &str) -> (Node, Vec<String>) {
+    parse_str_in(themes_root, text, false)
+}
+
+/// [`parse_str`] in the native dialect when `native`.
+#[cfg(test)]
+pub fn parse_str_in(themes_root: &Path, text: &str, native: bool) -> (Node, Vec<String>) {
     let mut l = Loader::new(themes_root);
+    l.native = native;
     let mut root = Node::default();
     let dir = l.root.to_string_lossy().into_owned();
     let mut lx = Lexer { it: text.chars().peekable(), dir: &dir };
@@ -468,7 +537,7 @@ pub(crate) mod tests {
     pub(crate) fn scratch(name: &str) -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
-        let d = std::env::temp_dir().join(format!("psboot-burg-{}-{name}-{n}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("psboot-tree-{}-{name}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -742,6 +811,17 @@ pub(crate) mod tests {
         let (t, w) = parse_str(Path::new("/t"), &format!("r {{ {many} }}"));
         assert_eq!(t.children[0].props.len(), PROPS_MAX);
         assert_eq!(w.len(), 1);
+    }
+
+    #[test]
+    fn in_a_burg_theme_at_default_is_a_directory_and_vars_a_node() {
+        let r = scratch("burgdefault");
+        put(&r, "t/theme", "include \"@default/theme.ui\"\nvars { a = 1 } vars { b = 2 }");
+        put(&r, "t/@default/theme.ui", "mine { }");
+        let (t, w) = load(&r, &["t/theme".into()]);
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(t.children[0].name, "mine");
+        assert_eq!(t.child("vars").unwrap().props, [("b".into(), "2".into())]);
     }
 
     #[test]

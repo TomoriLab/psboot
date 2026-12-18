@@ -1,11 +1,11 @@
 //! The boot menu.
 use crate::bind::{self, Hot};
-use crate::burg::keys::Action;
-use crate::burg::screen::Stop;
 use crate::evdev::{EV_KEY, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTCTRL, KEY_RIGHTSHIFT};
 use crate::input::{Inputs, Key, Term, burg_key, burg_term_key, hot, key, term_hot, term_key};
 use crate::out::{Out, menu_tty};
 use crate::pointer::Act;
+use crate::tree::keys::Action;
+use crate::tree::screen::Stop;
 use crate::{beep, serial, settle};
 use psboot_core::debug;
 use psboot_core::icon::Look;
@@ -238,6 +238,11 @@ pub fn choose(menu: Menu) -> Choice {
             match out.hit(&cur) {
                 Some(i) if click => picked = Some(pick(i)),
                 Some(i) if i != sel || focus.is_some() => (sel, focus) = (i, None),
+                // Onto or off a native theme's part that has a look for the pointer: drawn again.
+                _ if out.hover_moved(&cur) => {
+                    button = out.button(&cur).filter(|_| click);
+                    (shown, drawn) = (None, None);
+                }
                 _ => {
                     button = out.button(&cur).filter(|_| click);
                     let t = Instant::now();

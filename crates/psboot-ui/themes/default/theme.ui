@@ -1,0 +1,474 @@
+# psboot's built-in tree in the native format, read before a theme's own theme.ui: one calm row of icons on a soft
+# radial background; the picked entry sits on a glass tile with its name in SemiBold and a round start button ringed
+# by the countdown under it. theme.toml's keys set the first variables; the others follow from them. A theme whose
+# screen lacks one of psboot's places gets the one in `places` here.
+vars {
+  bg_top = "#2c313a"
+  bg_bottom = "#0c0e11"
+  bg_vignette = "0.35"
+  bg_image = ""
+  text = "#f3f5f8"
+  dim = "#9aa3af"
+  selection = "#ffffff"
+  selection_alpha = "0.13"
+  selection_style = "tile"
+  icon_size = "156"
+  show_title = "no"
+  font = "Inter"
+  accent = "#5aa0ff"
+  tile_top = "alpha(${selection}, ${selection_alpha})"
+  tile_bottom = "alpha(${selection}, ${selection_alpha}*0.3)"
+  tile_stroke = "alpha(${selection}, ${selection_alpha}*1.08)"
+  tile_shadow = "0 18 40 0 #00000066"
+  hover = "alpha(${text}, 0.05)"
+  button = "alpha(${text}, 0.15)"
+  ring = "${accent}"
+  ring_track = "alpha(${text}, 0.15)"
+  tool_pick = "alpha(${selection}, ${selection_alpha}*1.08)"
+}
+
+screen {
+  fill = "radial(${bg_top}, ${bg_bottom})"
+  vignette = "${bg_vignette}"
+  text {
+    id = __title__ bind = menu.title when = "show_title=yes|menu.back"
+    attach_top = 64 attach_left = 20% attach_right = 20% align = center wrap = 2
+    font = "${font} 600 30" color = "${text}" tracking = 0.2
+  }
+  panel { id = __tools__ attach_top = 28 attach_right = 40 direction = left_to_right space = 6 }
+  # The notes beside the installer bar, which keeps the entries' place.
+  panel {
+    id = __notes__ when = bar attach_top = 0 attach_right = 48 halign = right direction = top_to_bottom
+    panel { when = tools width = 1 height = 86 }
+    panel { when = "!tools" width = 1 height = 32 }
+  }
+  # The entries between what is over them and the picked entry in full.
+  panel {
+    attach_left = 0 attach_right = 0 attach_top = 0 attach_bottom = 150 direction = top_to_bottom
+    # Without a bar: under the title or under the corner tools and the notes, whichever reaches lower.
+    panel {
+      when = "!bar" direction = left_to_right
+      panel { width = 1 height = 116 }
+      panel {
+        when = "show_title=yes|menu.back" width = 1 direction = top_to_bottom
+        panel { width = 1 height = 94 }
+        text { bind = menu.title width = 1152 wrap = 2 font = "${font} 600 30" tracking = 0.2 color = none }
+      }
+      panel {
+        extend = 1 halign = right direction = top_to_bottom
+        panel { when = tools width = 1 height = 86 }
+        panel { when = "!tools" width = 1 height = 32 }
+        panel { id = __notes__ halign = right margin_right = 48 margin_bottom = 30 direction = top_to_bottom }
+      }
+    }
+    # With one: a glass card under the title, the entries under it.
+    panel {
+      when = bar width = 100% direction = top_to_bottom halign = center
+      panel { when = "!show_title=yes" width = 1 height = 36 }
+      panel {
+        when = "show_title=yes" width = 1 direction = top_to_bottom
+        panel { width = 1 height = 88 }
+        text { bind = menu.title width = 1152 wrap = 2 font = "${font} 600 30" tracking = 0.2 color = none }
+      }
+      panel {
+        id = __bar__ width = 760 halign = center direction = top_to_bottom radius = 24
+        fill = "linear(180, ${tile_top}, ${tile_bottom})" stroke = "${tile_stroke}" stroke_width = 1.5
+        shadow = "${tile_shadow}"
+        panel {
+          when = "!show_title=yes" width = 760 height = 58
+          text {
+            bind = menu.title attach_top = 22 attach_left = 40 attach_right = 40 align = center
+            font = "${font} 600 24" color = "${text}"
+          }
+        }
+        panel { when = "show_title=yes" width = 760 height = 24 }
+        panel {
+          width = 760 height = 92
+          text {
+            bind = bar.step attach_top = 0 attach_left = 40 attach_right = 40 align = center
+            font = "${font} 400 20" color = "${dim}"
+          }
+          progressbar {
+            bind = bar.part attach_top = 34 attach_left = 56 attach_right = 56 height = 8 radius = full
+            track = "${ring_track}" color = "${ring}"
+          }
+          text {
+            bind = bar.says attach_top = 52 attach_left = 40 attach_right = 40 align = center
+            font = "${font} 400 18" color = "${dim}"
+          }
+        }
+      }
+      panel { width = 1 height = 40 }
+    }
+    panel {
+      height = 1 extend = 1
+      grid {
+        id = __menu__ attach_left = 3% attach_right = 3% attach_top = 0 attach_bottom = 0
+        cell_width = "${icon_size}*1.59" cell_height = "${icon_size}*2.244" space = "${icon_size}*0.05"
+        shrink = "1 0.85 0.72 0.6 0.5" place = 0.45
+      }
+    }
+    panel { when = "detail.rows=1|detail.rows=2|detail.rows=3" width = 1 height = 30 }
+    panel { when = "detail.rows=2|detail.rows=3" width = 1 height = 30 }
+    panel { when = "detail.rows=3" width = 1 height = 30 }
+  }
+  # The picked entry in full: its name and its root, or its root in rows under its name when it is long.
+  panel {
+    id = __detail__ attach_left = 0 attach_right = 0 attach_bottom = 104 direction = top_to_bottom
+    panel {
+      halign = center direction = left_to_right
+      text { bind = picked.title font = "${font} 600 26" color = "${text}" }
+      panel {
+        when = "!picked.rows" padding_left = 16 padding_top = 3
+        text { bind = picked.root font = "${font} 400 22" color = "${dim}" }
+      }
+    }
+    panel { when = "detail.rows=1" width = 100% height = 30 text { class = rows } }
+    panel { when = "detail.rows=2" width = 100% height = 60 text { class = rows } }
+    panel { when = "detail.rows=3" width = 100% height = 90 text { class = rows } }
+  }
+  panel { id = __hints__ attach_bottom = 36 attach_hcenter = 0 direction = left_to_right space = 44 }
+}
+
+# The picked entry's root in rows under its name, in the room the longest root takes.
+class {
+  rows {
+    when = picked.rows bind = picked.root attach_top = 4 attach_left = 6% attach_right = 6% align = center
+    wrap = 3 font = "${font} 400 22" color = "${dim}"
+  }
+}
+
+template_menuitem {
+  panel {
+    parameters = "title=name.text:root=root.text"
+    panel {
+      when = "selection_style=tile" attach_left = 0 attach_top = 0 width = "${icon_size}*1.59"
+      height = "${icon_size}*2.244" radius = "${icon_size}*0.18"
+      fill = "none" fill@hover = "${hover}" fill@selected = "linear(180, ${tile_top}, ${tile_bottom})"
+      stroke = "none" stroke@selected = "${tile_stroke}" stroke_width = 1.5
+      shadow = "none" shadow@selected = "${tile_shadow}"
+    }
+    panel {
+      when = "selection_style=ring|selection_style=underline" attach_left = 0 attach_top = 0
+      width = "${icon_size}*1.59" height = "${icon_size}*2.244" radius = "${icon_size}*0.18"
+      fill = "none" fill@hover = "${hover}"
+    }
+    panel {
+      when = "selection_style=ring" attach_hcenter = 0 attach_top = "${icon_size}*0.11"
+      width = "${icon_size}*1.23" height = "${icon_size}*1.23" radius = "${icon_size}*0.24"
+      stroke = "none" stroke@selected = "alpha(${selection}, ${selection_alpha})" stroke_width = "${icon_size}*0.025"
+    }
+    image {
+      attach_hcenter = 0 attach_top = "${icon_size}*0.205" attach_top@selected = "${icon_size}*0.167"
+      width = "${icon_size}" height = "${icon_size}" width@selected = "${icon_size}*1.077"
+      height@selected = "${icon_size}*1.077" image = "@entry"
+    }
+    image {
+      id = __warn__ when = item.warn attach_left = "${icon_size}*1.051" attach_top = "${icon_size}*0.923"
+      attach_left@selected = "${icon_size}*1.077" attach_top@selected = "${icon_size}*0.949"
+      width = "${icon_size}*0.333" height = "${icon_size}*0.333"
+    }
+    panel {
+      attach_left = "${icon_size}*0.04" attach_top = "${icon_size}*1.308" width = "${icon_size}*1.51"
+      direction = top_to_bottom space = 2
+      text {
+        id = name width = "${icon_size}*1.51" align = center wrap = 2 color = "${text}"
+        font = "${font} 400 ${icon_size}*0.141" font@selected = "${font} 600 ${icon_size}*0.141"
+      }
+      text {
+        id = root width = "${icon_size}*1.51" align = center color = "${dim}" font = "${font} 400 ${icon_size}*0.115"
+      }
+      panel {
+        when = "selection_style=underline" halign = center margin_top = "${icon_size}*0.04"
+        width = "${icon_size}*0.632" height = "${icon_size}*0.03" radius = full
+        fill = "none" fill@selected = "alpha(${selection}, ${selection_alpha})"
+      }
+    }
+    panel {
+      when = item.selected attach_hcenter = 0 attach_top = "${icon_size}*1.872" width = "${icon_size}*0.282"
+      height = "${icon_size}*0.282" radius = full fill = "${button}"
+      text {
+        attach_left = 0 attach_right = 0 attach_top = "${icon_size}*0.038" text = "→" align = center
+        color = "${text}" font = "${font} 600 ${icon_size}*0.154"
+      }
+    }
+    panel {
+      id = __timeout__ attach_hcenter = 0 attach_top = "${icon_size}*1.84" width = "${icon_size}*0.346"
+      height = "${icon_size}*0.346"
+      circular_progress {
+        attach_left = 0 attach_top = 0 width = "${icon_size}*0.346" height = "${icon_size}*0.346" style = arc
+        stroke_width = 3 track = "${ring_track}" color = "${ring}"
+      }
+    }
+  }
+}
+
+template_toolitem {
+  panel {
+    width = 52 height = 48 radius = 14 fill = "none" fill@hover = "${hover}" fill@selected = "${tool_pick}"
+    image { attach_hcenter = 0 attach_vcenter = 0 width = 32 height = 32 image = "@entry" filter@off = grey }
+  }
+}
+
+template_note { text { height = 30 align = right font = "${font} 400 20" color = "${dim}" } }
+
+template_hint {
+  panel {
+    direction = left_to_right space = 9 parameters = "button=b.image:key=k.text:what=w.text"
+    image { id = b when = pad valign = center height = 28 tint = "${text}" }
+    text { id = k valign = center font = "${font} 600 19" color = "${text}" }
+    text { id = w valign = center font = "${font} 400 19" color = "${dim}" }
+  }
+}
+
+# What a theme's screen without one of psboot's places gets, each attached to the screen's edges.
+places {
+  text {
+    id = __title__
+    bind = menu.title
+    when = "show_title=yes|menu.back"
+    attach_top = 60
+    attach_hcenter = 0
+    font = "Inter Bold 34"
+    color = "${text}"
+  }
+  panel { id = __notes__ attach_top = 96 attach_right = 48 direction = top_to_bottom space = 8 }
+  panel {
+    id = __timeout__
+    attach_bottom = 104
+    attach_hcenter = 0
+    text { bind = countdown.text font = "Inter 22" color = "${dim}" }
+  }
+  panel { id = __hints__ attach_bottom = 30 attach_hcenter = 0 direction = left_to_right space = 40 }
+  panel {
+    id = __bar__
+    when = bar
+    attach_top = 80
+    attach_left = 0
+    attach_right = 0
+    height = 160
+    text {
+      bind = menu.title
+      attach_top = 3
+      attach_left = 10%
+      attach_right = 10%
+      align = center
+      font = "Inter 600 28"
+      color = "${text}"
+    }
+    text {
+      bind = bar.step
+      attach_top = 57
+      attach_left = 10%
+      attach_right = 10%
+      align = center
+      font = "Inter 24"
+      color = "${dim}"
+    }
+    progressbar {
+      bind = bar.part
+      attach_top = 104
+      attach_left = 25%
+      attach_right = 25%
+      height = 14
+      radius = full
+      track = "alpha(${dim}, 0.3)"
+      color = "alpha(${text}, 0.85)"
+    }
+    text {
+      bind = bar.says
+      attach_top = 129
+      attach_left = 25%
+      attach_right = 25%
+      align = center
+      font = "Inter 20"
+      color = "${dim}"
+    }
+  }
+  image {
+    id = __warn__
+    when = item.warn
+    image = "@warning"
+    attach_top = 0
+    attach_right = 0
+    width = "${icon_size}*0.36"
+    height = "${icon_size}*0.36"
+  }
+}
+
+# psboot's questions and messages: a card in the middle of the screen's background with the warning mark when the
+# question warns, the question and the text under it, and its answers as buttons, the default one last and picked.
+vars {
+  ask_card = "alpha(${bg_bottom}, 0.6)"
+  ask_stroke = "alpha(${text}, 0.14)"
+  ask_choice = "alpha(${text}, 0.1)"
+  ask_choice_hover = "alpha(${text}, 0.2)"
+  ask_pick = "#2f6fed"
+  ask_pick_text = "#ffffff"
+}
+
+ask {
+  panel {
+    attach_hcenter = 0 attach_vcenter = -30 width = 820 direction = top_to_bottom radius = 24 fill = "${ask_card}"
+    stroke = "${ask_stroke}" stroke_width = 1.5 shadow = "${tile_shadow}"
+    panel {
+      width = 100% margin_left = 44 margin_right = 36 margin_top = 44 margin_bottom = 36 direction = top_to_bottom
+      panel {
+        direction = left_to_right
+        panel {
+          when = ask.warn width = 80 height = 56
+          image { attach_left = 0 attach_top = 0 width = 56 height = 56 image = "@warning" }
+        }
+        panel {
+          direction = top_to_bottom
+          panel { width = 1 height = 6 }
+          text { bind = ask.title width = 720 width@warn = 640 wrap = 3 font = "${font} 600 28" color = "${text}" }
+          panel { when = ask.text width = 1 height = 14 }
+          text { bind = ask.text width = 720 width@warn = 640 wrap = 8 font = "${font} 400 22" color = "${dim}" }
+        }
+      }
+      panel {
+        id = __choices__ when = answer halign = right direction = top_to_bottom space = 14 margin_top = 40
+        panel { halign = right direction = left_to_right space = 14 }
+      }
+    }
+  }
+  panel { id = __hints__ attach_bottom = 36 attach_hcenter = 0 direction = left_to_right space = 44 }
+}
+
+
+# An answer: the pad's button for it, else its key, then what it does.
+template_choice {
+  panel {
+    parameters = "button=b.image:key=k.text:what=w.text"
+    height = 56 radius = full direction = left_to_right
+    fill = "${ask_choice}" fill@hover = "${ask_choice_hover}" fill@selected = "${ask_pick}"
+    panel {
+      margin_left = 20 margin_right = 26 valign = center direction = left_to_right space = 10
+      image { id = b when = pad valign = center height = 28 tint = "${text}" tint@selected = "${ask_pick_text}" }
+      text {
+        id = k when = "!pad" valign = center font = "${font} 600 18" color = "${dim}"
+        color@selected = "alpha(${ask_pick_text}, 0.75)"
+      }
+      text { id = w valign = center font = "${font} 600 20" color = "${text}" color@selected = "${ask_pick_text}" }
+    }
+  }
+}
+
+# A typed line or passphrase: a card with what is asked and the field, the keyboard on the screen in a card under
+# it, the hints along the bottom. psboot puts a passphrase in the field only as dots, and the keys in `__osk__`.
+vars {
+  prompt_card = "alpha(${bg_bottom}, 0.6)"
+  prompt_stroke = "alpha(${text}, 0.12)"
+  prompt_shadow = "${tile_shadow}"
+  prompt_field = "alpha(${bg_bottom}, 0.8)"
+  prompt_caret = "${accent}"
+  prompt_caps = "alpha(${text}, 0.12)"
+  key = "alpha(${text}, 0.08)"
+  key_held = "alpha(${text}, 0.12)"
+  key_focus = "#2f6fed"
+  key_focus_text = "#ffffff"
+}
+
+dialog_line {
+  panel {
+    attach_left = 0 attach_right = 0 attach_top = 0 attach_bottom = 0
+    text {
+      bind = prompt.title attach_top = 60 attach_left = 20% attach_right = 20% align = center
+      font = "${font} 600 22" color = "${dim}" tracking = 0.2
+    }
+    panel {
+      attach_top = 120 attach_hcenter = 0 width = 820 direction = top_to_bottom space = 32
+      panel { when = "!osk" width = 1 height = 210 }
+      panel {
+        width = 820 direction = top_to_bottom radius = 24 fill = "${prompt_card}" stroke = "${prompt_stroke}"
+        stroke_width = 1.5 shadow = "${prompt_shadow}"
+        panel { width = 1 height = 34 }
+        panel {
+          when = secret width = 820 height = 90
+          image { attach_hcenter = 0 attach_top = 0 width = 72 height = 72 image = "@icon/locked" }
+        }
+        text {
+          bind = prompt.label halign = center width = 740 align = center wrap = 2 font = "${font} 600 24"
+          color = "${text}"
+        }
+        panel { width = 1 height = 6 }
+        text {
+          bind = prompt.note halign = center width = 740 align = center wrap = 3 font = "${font} 400 19"
+          color = "${dim}"
+        }
+        panel { width = 1 height = 26 }
+        panel {
+          width = 820 height = 56
+          panel {
+            id = __field__ attach_left = 60 attach_right = 60 attach_top = 0 height = 56 radius = full
+            fill = "${prompt_field}" stroke = "${prompt_stroke}" stroke_width = 1.5
+            panel {
+              attach_left = 28 attach_top = 0 attach_bottom = 0 direction = left_to_right
+              text { when = "!secret" bind = field.before valign = center font = "${font} 600 22" color = "${text}" }
+              text {
+                when = secret bind = field.before valign = center font = "${font} 600 22" tracking = 5
+                color = "${text}"
+              }
+              panel { valign = center width = 2 height = 28 margin_left = 2 margin_right = 2 fill = "${prompt_caret}" }
+              text { when = "!secret" bind = field.after valign = center font = "${font} 600 22" color = "${text}" }
+              text {
+                when = secret bind = field.after valign = center font = "${font} 600 22" tracking = 5
+                color = "${text}"
+              }
+            }
+            panel {
+              id = __caps__ when = caps attach_right = 10 attach_top = 10 height = 36 radius = full
+              fill = "${prompt_caps}" direction = left_to_right margin_left = 16 margin_right = 16
+              text { valign = center text = "Caps Lock" font = "${font} 600 18" color = "${text}" }
+            }
+          }
+        }
+        panel { width = 1 height = 32 }
+      }
+      panel {
+        when = osk width = 820 direction = top_to_bottom radius = 24 fill = "${prompt_card}"
+        stroke = "${prompt_stroke}" stroke_width = 1.5 shadow = "${prompt_shadow}"
+        panel { width = 1 height = 28 }
+        panel { width = 820 height = 312 panel { id = __osk__ attach_hcenter = 0 attach_top = 0 cell = 64 space = 8 } }
+        panel { width = 1 height = 28 }
+      }
+    }
+    panel { id = __hints__ attach_bottom = 30 attach_hcenter = 0 direction = left_to_right space = 40 }
+  }
+}
+
+template_key {
+  panel {
+    radius = 12 fill = "${key}" fill@focus = "${key_focus}" parameters = "label=l.text:button=b.image"
+    panel { attach_left = 0 attach_right = 0 attach_top = 0 attach_bottom = 0 radius = 12 fill@pressed = "${key_held}" }
+    panel {
+      attach_hcenter = 0 attach_vcenter = 0 direction = left_to_right space = 6
+      text { id = l valign = center font = "${font} 400 22" color = "${text}" color@focus = "${key_focus_text}" }
+      image { id = b valign = center height = 22 tint = "${dim}" tint@focus = "${key_focus_text}" }
+    }
+  }
+}
+
+# psboot's command line, text pages and entry editor: one calm glass sheet on the background, its rows in the
+# theme's text, the line being typed in a field with the caret in the accent.
+vars {
+  sheet_fill = "linear(180, alpha(${text}, 0.07), alpha(${text}, 0.035))"
+  sheet_stroke = "alpha(${text}, 0.12)"
+  sheet_stroke_width = "1.5"
+  sheet_shadow = "${tile_shadow}"
+  sheet_radius = "24"
+  sheet_padding = "40"
+  sheet_title_font = "${font} 600 30"
+  sheet_head_font = "${font} 400 22"
+  sheet_text_font = "${font} 400 24"
+  sheet_line = "34"
+  sheet_field_font = "${font} 400 26"
+  sheet_field = "alpha(${text}, 0.06)"
+  sheet_field_stroke = "alpha(${text}, 0.14)"
+  sheet_focus = "alpha(${accent}, 0.8)"
+  sheet_caret = "${accent}"
+  sheet_rule = "alpha(${text}, 0.1)"
+  sheet_track = "alpha(${text}, 0.06)"
+  sheet_mark = "alpha(${text}, 0.3)"
+}

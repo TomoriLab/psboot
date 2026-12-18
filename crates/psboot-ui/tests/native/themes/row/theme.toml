@@ -1,0 +1,10 @@
+# psboot's test theme in the native format: theme.toml's keys and [vars] are variables of theme.ui.
+[colors]
+text = "#f5f6f8"
+dim = "#8b93a0"
+
+[layout]
+icon = 100
+
+[vars]
+back = "#1b1f26"
