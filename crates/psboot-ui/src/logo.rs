@@ -478,8 +478,9 @@ fn begin(parked: bool) {
     *drawing = Some(thread::spawn(move || run(tty, parked)));
 }
 
-/// The entry picked to boot: its icon, when it has one (a letter is none), white where it is psboot's own, in
-/// the logo's place as big as the platform's, on black, from now to the kexec, the log over it as over the logo.
+/// The entry picked to boot, or a system to restart into: its icon, when it has one (a letter is none), white where
+/// it is psboot's own, in the logo's place as big as the platform's, on black, from now to the kexec or restart, the
+/// log over it as over the logo.
 /// Nothing where the log does not have the screen: psboot.logo_log=0, a menu in text, the console after a shell.
 pub fn entry(look: &Look) {
     if DRAWING.lock().unwrap_or_else(|e| e.into_inner()).is_none() {

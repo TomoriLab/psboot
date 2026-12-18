@@ -53,7 +53,7 @@ pub(crate) struct Chosen {
     pub list: Vec<(PathBuf, bls::Entry)>,
     pub at: usize,
     pub edited: Option<Files>,
-    /// How it looked in the menu it was picked in: its icon is the picture to the kexec.
+    /// How it looks in the menu, with one or not: its icon is the picture to the kexec.
     pub look: Option<ui::Look>,
 }
 
@@ -109,6 +109,7 @@ pub(crate) fn pick_item(roots: &[Root], dev: &Path, wants: &[Want]) {
     if let Some(Spot::Item(place, k)) = spot(entries, wants) {
         let f = items(place).swap_remove(k);
         log!("{}, as asked for ({})", f.item.title, f.item.id);
+        restart_look(&f);
         f.plugin.picked(place, f.n);
         crate::fail(format!("{} did not start", f.item.title));
     }
@@ -275,6 +276,28 @@ fn sure(a: &At) -> bool {
         return false;
     }
     a.why.as_ref().is_none_or(|why| ui::confirm(title(), &format!("Boot {}?", a.title), why))
+}
+
+/// Windows' and macOS' items (systemd-boot's ids): picking one writes the firmware's variables, a Mac's NVRAM, and
+/// restarts into that system.
+fn restarts_into(id: &str) -> bool {
+    ["auto-windows", "auto-osx"].iter().any(|o| id.strip_prefix(o).is_some_and(|n| n.is_empty() || n.starts_with('-')))
+}
+
+/// One of those picked: its icon to the restart, as an entry's to the kexec.
+fn restart_look(f: &Found) {
+    if restarts_into(&f.item.id) {
+        ui::logo_entry(&f.item.look);
+    }
+}
+
+/// How entry `at` of `list`, on root `dev`, looked in `roots`: for an entry booted with no menu.
+pub(crate) fn look_of(roots: &[Root], dev: &Path, list: &[(PathBuf, bls::Entry)], at: usize) -> Option<ui::Look> {
+    let (p, e) = list.get(at)?;
+    let (name, id) = (bls::loader_id(p, e), bls::mounted().entry_id(p, e));
+    let entries = &roots.iter().find(|r| r.dev == dev)?.entries;
+    let named = entries.iter().filter(|x| x.name == name);
+    named.clone().find(|x| x.id == id).or_else(|| named.clone().next()).map(|x| x.look.clone())
 }
 
 /// Asked each second while a menu is up: whether roots came, which it keeps in `late`, or the root looked for
@@ -501,6 +524,11 @@ pub(crate) fn choose(
                 }
             }
             Pick::Item(p, place, n) => {
+                if place == Place::Entries
+                    && let Some(f) = items(place).iter().find(|f| f.plugin.name() == p.name() && f.n == n)
+                {
+                    restart_look(f);
+                }
                 // Back in a plugin's own menu after an item of it.
                 resume.menu = if let Place::Menu(id) = place { Some(id) } else { None };
                 item_picked(roots, p.picked(place, n));
@@ -729,6 +757,12 @@ mod plugin_hooks;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_and_macos_restart_into_them() {
+        assert!(["auto-windows", "auto-windows-2", "auto-osx", "auto-osx-3"].into_iter().all(restarts_into));
+        assert!(!["auto-windowsx", "auto-reboot", "auto-poweroff", "", "fedora.conf"].into_iter().any(restarts_into));
+    }
 
     #[test]
     fn the_entry_wanted_and_the_preferred_one_with_tries_left() {
