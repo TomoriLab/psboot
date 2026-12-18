@@ -8,7 +8,6 @@ use std::sync::Mutex;
 pub mod bios;
 
 use psboot_blk::gpt;
-use psboot_blk::root::{Disks, Sysfs};
 use psboot_core::cpio::{self, Entry};
 use psboot_core::disk::Kind;
 use psboot_core::efivar::{self, LOADER, NV_BS_RT};
@@ -40,13 +39,13 @@ pub fn wrap(
     // Where a root keeps ubootefi.var, init and maybe its own uboot-shim.
     let rel = psboot_core::config::dir(root);
     let dir = root.join(&rel);
-    let Some(via) = via(&dir, dev) else { return Ok(None) };
+    let Some(via) = via(&dir) else { return Ok(None) };
     let (cmdline, more) = with_saver(root, dev, &rel, initrd, cmdline);
     fs::create_dir_all(tmp)?;
     let boot = match via {
         Via::UBoot => Boot { kernel: kernel.into(), initrd: initrd_and(initrd, &more, tmp)?, cmdline, shim: false },
         Via::Shim(shim) => {
-            Boot { kernel: shim, initrd: esp_with(&dir, dev, kernel, initrd, more, tmp)?, cmdline, shim: true }
+            Boot { kernel: shim, initrd: esp_with(&dir, kernel, initrd, more, tmp)?, cmdline, shim: true }
         }
     };
     Ok(Some(boot))
@@ -59,12 +58,11 @@ enum Via {
 }
 
 /// [`Via`] for the root's `dir`: under U-Boot, its variables put back first. None: no UEFI to give.
-fn via(dir: &Path, dev: &Path) -> Option<Via> {
+fn via(dir: &Path) -> Option<Via> {
     let own = dir.join("uboot-shim");
     match pick(&firmware(), own.is_file(), Path::new(BUILTIN).is_file())? {
         Pick::UBoot => {
             restore(&dir.join("ubootefi.var"), &taken());
-            set_loader_part(dev);
             Some(Via::UBoot)
         }
         Pick::Own => Some(Via::Shim(own)),
@@ -121,13 +119,14 @@ fn initrd_and(initrd: &Path, more: &[u8], tmp: &Path) -> io::Result<PathBuf> {
 }
 
 /// The ESP image for a shim, in `tmp`: the entry, `more` after its initrd, and the variables of the root's `dir`
-/// with LoaderDevicePartUUID for `dev`.
-fn esp_with(dir: &Path, dev: &Path, kernel: &Path, initrd: &Path, more: Vec<u8>, tmp: &Path) -> io::Result<PathBuf> {
+/// with LoaderDevicePartUUID for the partition psboot was started from ([`loader_part`]).
+fn esp_with(dir: &Path, kernel: &Path, initrd: &Path, more: Vec<u8>, tmp: &Path) -> io::Result<PathBuf> {
     let mut files = vec![("vmlinuz", kernel.to_path_buf(), vec![]), ("initrd.img", initrd.to_path_buf(), more)];
     // The U-Boot that the shim starts reads its variables from this ESP.
     let saved = psboot_core::read_file(dir.join("ubootefi.var"), VAR_FILE_MAX).unwrap_or_default();
     let vars = tmp.join("ubootefi.var");
-    fs::write(&vars, with_var(&saved, LOADER_PART, LOADER, NV_BS_RT, loader_part(dev).as_deref()))?;
+    let part = loader_part(psboot_core::home::started_on().as_deref());
+    fs::write(&vars, with_var(&saved, LOADER_PART, LOADER, NV_BS_RT, part.as_deref()))?;
     files.push(("ubootefi.var", vars, vec![]));
     let out = tmp.join("esp.img");
     esp(&files, &out)?;
@@ -312,41 +311,17 @@ fn restore(file: &Path, skip: &[String]) -> Vec<String> {
     back
 }
 
-/// LoaderDevicePartUUID names the ESP the system boots from, for systemd's
-/// gpt-auto and bootctl: the one on `dev`'s disk (`dev` when it is one), not
-/// the memory psboot came from. U-Boot's runtime only sets non-volatile
-/// variables, so it is saved with the others and set again every boot; a disk
-/// without an ESP has none. Its text, as the variable holds it.
-fn loader_part(dev: &Path) -> Option<Vec<u8>> {
-    Some(efivar::utf16([esp_of(&Sysfs, dev)?.as_str()]))
+/// LoaderDevicePartUUID as systemd means it: the partition the boot loader, psboot, was started from, `started`
+/// ([`psboot_core::home::started_on`]) when it is a GPT one. Under U-Boot's UEFI psboot-stub set it already; a
+/// shim's U-Boot gets it in its file, non-volatile, as U-Boot takes no other from a file. Its text, as the variable
+/// holds it.
+fn loader_part(started: Option<&str>) -> Option<Vec<u8>> {
+    let part = started?.strip_prefix("PARTUUID=")?;
+    gpt::parse_guid(part)?;
+    Some(efivar::utf16([part]))
 }
 
 const LOADER_PART: &str = "LoaderDevicePartUUID";
-
-/// [`loader_part`] in the running U-Boot's variables.
-fn set_loader_part(dev: &Path) {
-    let Some(text) = loader_part(dev) else {
-        let path = efivar::path(&efivar::loader(LOADER_PART));
-        if path.exists() && efivar::unset(&path).is_err() {
-            psboot_core::log!("cannot unset {LOADER_PART}");
-        }
-        return;
-    };
-    if let Err(e) = efivar::set_loader(LOADER_PART, &text) {
-        psboot_core::log!("cannot set {LOADER_PART}: {e}");
-    }
-}
-
-/// The PARTUUID of `dev` if it is an ESP, else of the first ESP on its disk.
-fn esp_of(disks: &dyn Disks, dev: &Path) -> Option<String> {
-    disks.disks().into_iter().find_map(|(disk, sector)| {
-        let parts: Vec<_> =
-            gpt::table(&disk, sector).into_iter().filter_map(|e| Some((disks.partition(&disk, e.n)?, e))).collect();
-        let on = parts.iter().find(|(d, _)| d == dev)?;
-        let esp = |(_, e): &&(PathBuf, gpt::Entry)| e.kind == gpt::ESP;
-        Some([on].into_iter().find(esp).or_else(|| parts.iter().find(esp)).map(|(_, e)| e.uuid.clone()))
-    })?
-}
 
 const MAGIC: u64 = 0x0161566966456255;
 
@@ -426,7 +401,8 @@ fn with_var(b: &[u8], name: &str, guid: &str, attr: u32, data: Option<&[u8]>) ->
 }
 
 /// Each variable in U-Boot's file `b` that the runtime can set, as its
-/// efivarfs name and file (attributes, then data).
+/// efivarfs name and file (attributes, then data). Not LoaderDevicePartUUID:
+/// a saved one names the partition an earlier loader was started from.
 fn saved_vars(b: &[u8]) -> Vec<(String, Vec<u8>)> {
     const NV: u32 = 1;
     const RT: u32 = 4;
@@ -440,6 +416,7 @@ fn saved_vars(b: &[u8]) -> Vec<(String, Vec<u8>)> {
             && v.attr & AUTH == 0
             && !name.contains(['/', '\0'])
             && !secure_boot_state(&name, &guid)
+            && !(name == LOADER_PART && guid.eq_ignore_ascii_case(LOADER))
         {
             let mut value = v.attr.to_le_bytes().to_vec();
             value.extend(v.data);
@@ -561,44 +538,17 @@ impl Seek for Part {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
-
-    struct Image(PathBuf);
-
-    impl Disks for Image {
-        fn disks(&self) -> Vec<(PathBuf, u64)> {
-            vec![(self.0.clone(), 512)]
-        }
-        fn partition(&self, _: &Path, n: u32) -> Option<PathBuf> {
-            Some(PathBuf::from(format!("/fake/p{n}")))
-        }
-        fn devices(&self) -> Vec<PathBuf> {
-            vec![]
-        }
-    }
 
     #[test]
-    fn the_esp_on_the_disk() {
-        let img = std::env::temp_dir().join(format!("psboot-efi-esp-{}", std::process::id()));
-        let uuid = |n| format!("01234567-89ab-cdef-0123-45678900000{n}");
-        let disk = |kinds: &[&str]| {
-            File::create(&img).unwrap().set_len(64 << 20).unwrap();
-            let mut c = Command::new("sfdisk").arg("--quiet").arg(&img).stdin(Stdio::piped()).spawn().unwrap();
-            let mut table = "label: gpt\n".to_string();
-            for (n, k) in kinds.iter().enumerate() {
-                table += &format!("size=8MiB, type={k}, uuid={}\n", uuid(n + 1));
-            }
-            c.stdin.take().unwrap().write_all(table.as_bytes()).unwrap();
-            assert!(c.wait().unwrap().success());
-            Image(img.clone())
-        };
-        let p = |n: u32| PathBuf::from(format!("/fake/p{n}"));
-        let d = disk(&[gpt::ROOT, gpt::ESP, gpt::ESP]);
-        assert_eq!(esp_of(&d, &p(1)), Some(uuid(2)));
-        assert_eq!(esp_of(&d, &p(3)), Some(uuid(3)));
-        assert_eq!(esp_of(&d, Path::new("/fake/other")), None);
-        assert_eq!(esp_of(&disk(&[gpt::ROOT]), &p(1)), None);
-        fs::remove_file(img).unwrap();
+    fn the_loader_part_is_where_psboot_was_started_from() {
+        let gpt = "6b6f6f74-0000-4000-8000-000000000002";
+        assert_eq!(loader_part(Some(&format!("PARTUUID={gpt}"))), Some(efivar::utf16([gpt])));
+        // An MBR partition, as psboot-stub's StubDevicePartMBR names it, has none: systemd takes a GUID only.
+        assert_eq!(loader_part(Some("PARTUUID=5e6f7a8b-02")), None);
+        assert_eq!(loader_part(None), None);
+        // A saved one is not put back over the stub's.
+        let b = with_var(&[], LOADER_PART, LOADER, NV_BS_RT, Some(&efivar::utf16([gpt])));
+        assert!(saved_vars(&b).is_empty());
     }
 
     #[test]

@@ -170,10 +170,9 @@ if have uboot-bootc UBOOT_SHIM; then
     esp=$(esp_field start)
     mdir -i "$W/bootc.img@@$((esp * 512))" ::/psboot/ubootefi.var ||
         { echo "uboot-bootc: no ubootefi.var on the ESP"; grep -a "psboot-efivars\|efivars" "$OUT/uboot-bootc.log"; exit 1; }
-    # psboot named that ESP in LoaderDevicePartUUID, which was saved with the rest.
-    uuid=$(esp_field uuid)
+    # LoaderDevicePartUUID names the partition psboot was started from: QEMU's -kernel started it from none.
     mcopy -i "$W/bootc.img@@$((esp * 512))" ::/psboot/ubootefi.var "$W/vars"
-    tr -d '\0' < "$W/vars" | grep -aqi "LoaderDevicePartUUID$uuid" ||
-        { echo "uboot-bootc: LoaderDevicePartUUID is not $uuid"; grep -a LoaderDevicePartUUID "$OUT/uboot-bootc.log"; exit 1; }
+    ! tr -d '\0' < "$W/vars" | grep -aq LoaderDevicePartUUID ||
+        { echo "uboot-bootc: a LoaderDevicePartUUID, though psboot was started from no partition"; exit 1; }
     rm -f "$W/bootc.img" "$W/vars"
 fi
