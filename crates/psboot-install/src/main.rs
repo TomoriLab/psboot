@@ -2,11 +2,12 @@
 //! as psboot's "Install Linux…" runs it: a new partition in a drive's free space, nothing on another partition
 //! changed but, on a Mac's disk, the number of those after it; `remove` deletes one again; `update` puts
 //! psboot's new boot files on its ESP.
-use psboot_images::installer::CONF;
+use psboot_images::installer::{CONF, KERNEL};
+use psboot_images::settings;
 use psboot_install::generic::{self, GENERIC};
 use psboot_install::platform::{self, Platform};
 use psboot_install::runtime::PLATFORM;
-use psboot_install::{Res, auto, config, free, log, me, method, net, registry_hooks, store, update};
+use psboot_install::{Res, auto, config, free, kernel, log, me, method, net, registry_hooks, store, update};
 use std::path::Path;
 use std::process::exit;
 
@@ -32,6 +33,10 @@ Usage:
                                  psboot's boot files on PARTITION, the ESP psboot was started from, as the
                                  directory the config's update= names has them (its SHA256SUMS): the files that
                                  differ downloaded and checked first, then each replaced; nothing else written
+  psboot-install kernel [ROOT]   the kernel bundle in the /var of ROOT (a root mounted there), else of this
+                                 system, from the artifact PSBOOT_KERNEL_BUNDLE, the bundle's own or the
+                                 config's kernel= names, when it changed; the OS's timer runs it (psboot's README,
+                                 \"Another kernel\")
   psboot-install method ARGS...  the image list's own commands, in its runtime (see the list's README)
 
 Options:
@@ -46,7 +51,8 @@ Options:
                        (composefs's) and the kernels under EFI/Linux that only they name are deleted too
   --check              update: say what would change, and write nothing
   --config FILE        the platform's config (default /etc/psboot/install.conf): list=, its catalog list;
-                       update=, the https:// URL of psboot's boot files for update
+                       update=, the https:// URL of psboot's boot files for update; kernel=, the kernel
+                       bundle an image whose kernel the machine does not run gets
   -h, --help           show this";
 
 /// sysexits.h's EX_USAGE. Not 2, which `auto` exits with when there is no network.
@@ -129,6 +135,17 @@ fn main() {
         exit(0);
     }
     let conf = a.config.clone().or_else(|| config::hook("PLATFORM")).unwrap_or_else(|| format!("/{CONF}"));
+    // In the OS too, which has no config: the bundle names its artifact.
+    if let ["kernel", ref root @ ..] = a.words.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        && root.len() < 2
+    {
+        let default = std::fs::read_to_string(&conf).ok().and_then(|c| settings::get(&c, KERNEL).map(String::from));
+        if let Err(e) = kernel::command(root.first().copied(), default.as_deref()) {
+            log(&e);
+            exit(1);
+        }
+        return;
+    }
     if let Err(e) = generic::load(Path::new(&conf)) {
         eprintln!("psboot-install: {e}");
         exit(1);

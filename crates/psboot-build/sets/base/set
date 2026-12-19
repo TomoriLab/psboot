@@ -14,6 +14,9 @@ dir drivers/usb/storage
 dir drivers/virtio
 dir fs/btrfs
 dir fs/efivarfs
+# bootc-layout reads a composefs entry's tree: its EROFS image under an overlay.
+dir fs/erofs
+dir fs/overlayfs
 dir fs/ext4
 dir fs/fat
 dir fs/nls

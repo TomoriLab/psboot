@@ -1,0 +1,12 @@
+# In the OS: the bundle's modules on /usr/lib/modules, before udev or anything loads one.
+[Unit]
+Description=Kernel bundle modules
+DefaultDependencies=no
+ConditionPathExists=!/etc/initrd-release
+ConditionPathIsDirectory=/run/psboot-kernel/modules
+Before=sysinit.target systemd-udevd.service systemd-udev-trigger.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /run/psboot-kernel/os.sh

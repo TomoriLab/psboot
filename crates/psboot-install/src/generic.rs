@@ -5,7 +5,7 @@ use crate::Res;
 use crate::free::Free;
 use crate::platform::{Drive, Names, Platform};
 use crate::target::Target;
-use psboot_images::installer::{COMMAND, FREE, LIST, UPDATE};
+use psboot_images::installer::{COMMAND, FREE, KERNEL, LIST, UPDATE};
 use psboot_images::settings::{self, get};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -17,6 +17,8 @@ pub static GENERIC: Generic = Generic;
 static NAMES: OnceLock<Names> = OnceLock::new();
 /// The config's update source ([`psboot_images::installer::update`]), or why it has none.
 static SOURCE: OnceLock<Res<String>> = OnceLock::new();
+/// The config's kernel bundle ([`KERNEL`]).
+static BUNDLE: OnceLock<Option<String>> = OnceLock::new();
 
 fn leak(s: &str) -> &'static str {
     Box::leak(s.into())
@@ -48,6 +50,7 @@ pub fn load(path: &Path) -> Res {
     let names = names_from(&conf).map_err(|e| format!("{}: {e}", path.display()))?;
     let _ = NAMES.set(names);
     let _ = SOURCE.set(update_from(&conf).map_err(|e| format!("{}: {e}", path.display())));
+    let _ = BUNDLE.set(get(&conf, KERNEL).map(String::from));
     Ok(())
 }
 
@@ -113,6 +116,10 @@ impl Platform for Generic {
     /// psboot's Install Linux…, or psboot-install auto, runs it.
     fn retry(&self) -> &'static str {
         "install again to retry"
+    }
+
+    fn kernel_bundle(&self) -> Option<String> {
+        BUNDLE.get().cloned().flatten()
     }
 }
 

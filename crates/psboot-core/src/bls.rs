@@ -407,6 +407,10 @@ pub trait Layout: Sync {
     fn read_tree(&self, _top: &Path, _args: &[&str], _read: &mut dyn FnMut(&Path)) -> Option<io::Result<()>> {
         None
     }
+    /// The entry's /var, relative to the root, when it is not the root's own.
+    fn var(&self, _args: &[&str]) -> Option<String> {
+        None
+    }
 }
 
 static LAYOUTS: Mutex<Vec<&'static dyn Layout>> = Mutex::new(Vec::new());
@@ -434,6 +438,12 @@ pub fn tree_of(args: &[String]) -> Option<String> {
 pub fn image_of(args: &[String]) -> Option<(String, String)> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     layout(|l| l.image(&args))
+}
+
+/// The entry's /var relative to its root, as a [`Layout`] knows it.
+pub fn var_of(args: &[String]) -> Option<String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    layout(|l| l.var(&args))
 }
 
 /// [`Layout::read_tree`] of the first layout that mounts the entry's tree.

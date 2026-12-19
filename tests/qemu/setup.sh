@@ -65,8 +65,9 @@ mods() { # <dir> <module>...: them and what they need, in load order, as <dir>/N
         esac
     done
 }
-# vfat and its iocharset are modules on most distribution kernels; dm-crypt finds its ciphers loaded, not by modprobe.
-mods "$W/mods" virtio-gpu virtio_input vfat nls_iso8859-1 dm-crypt xts aesni-intel loop isofs
+# vfat and its iocharset are modules on most distribution kernels; dm-crypt finds its ciphers loaded, not by modprobe;
+# erofs and overlay for a composefs entry's tree.
+mods "$W/mods" virtio-gpu virtio_input vfat nls_iso8859-1 dm-crypt xts aesni-intel loop isofs erofs overlay
 
 # Wi-Fi: mac80211_hwsim's wlan1 an access point with DHCP and HTTP; psboot joins it on wlan0 by /psboot/connection.json.
 WIFI=()

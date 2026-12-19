@@ -10,6 +10,7 @@ pub mod config;
 pub mod esp;
 pub mod free;
 pub mod generic;
+pub mod kernel;
 pub mod kmod;
 pub mod live;
 pub mod method;

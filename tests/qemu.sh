@@ -11,6 +11,8 @@
 #   SYSLINUX=<dir with mbr/mbr.bin>       SeaBIOS starts it through SYSLINUX from an MBR disk
 #   CRYPT=1                               a root on LVM in LUKS2 (made with sudo), the passphrase typed in the menu
 #   BOOTC_DISK=<disk image>               tests/bootc-install.sh's composefs disk, booted to its root
+#   BUNDLE_MODULES=<modules>              with BOOTC_DISK and OVMF, another kernel's (<version>/vmlinuz and its
+#                                         modules): a kernel bundle of it in the install's /var, which psboot boots
 #   PSBOOT_OUT=<psboot-build's out>       its files on a PC (OVMF), a board (no UEFI), network, bootc, live runs; with
 #                                         psbootctl-<arch>, psboot installed from Linux by the UKI as a script
 #   HOSTAP=<build/hostap.sh's out>        network boot over Wi-Fi (mac80211_hwsim, hostapd, WPA3)
