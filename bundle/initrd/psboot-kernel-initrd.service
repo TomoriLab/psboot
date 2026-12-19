@@ -1,0 +1,11 @@
+# In the entry's own initramfs, before udev: the bundle's modules, firmware and the files the OS takes, in /run.
+[Unit]
+Description=Kernel bundle files in /run
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+Before=sysinit.target systemd-udevd.service systemd-udev-trigger.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /usr/lib/psboot-kernel/initrd.sh

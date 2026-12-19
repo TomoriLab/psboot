@@ -170,10 +170,77 @@ if have uboot-bootc UBOOT_SHIM; then
     esp=$(esp_field start)
     mdir -i "$W/bootc.img@@$((esp * 512))" ::/psboot/ubootefi.var ||
         { echo "uboot-bootc: no ubootefi.var on the ESP"; grep -a "psboot-efivars\|efivars" "$OUT/uboot-bootc.log"; exit 1; }
-    # psboot named that ESP in LoaderDevicePartUUID, which was saved with the rest.
-    uuid=$(esp_field uuid)
+    # LoaderDevicePartUUID names the partition psboot was started from: QEMU's -kernel started it from none.
     mcopy -i "$W/bootc.img@@$((esp * 512))" ::/psboot/ubootefi.var "$W/vars"
-    tr -d '\0' < "$W/vars" | grep -aqi "LoaderDevicePartUUID$uuid" ||
-        { echo "uboot-bootc: LoaderDevicePartUUID is not $uuid"; grep -a LoaderDevicePartUUID "$OUT/uboot-bootc.log"; exit 1; }
+    ! tr -d '\0' < "$W/vars" | grep -aq LoaderDevicePartUUID ||
+        { echo "uboot-bootc: a LoaderDevicePartUUID, though psboot was started from no partition"; exit 1; }
     rm -f "$W/bootc.img" "$W/vars"
+fi
+# Another kernel: the install's /var has a bundle (build/kernel-bundle.sh) of BUNDLE_MODULES' kernel, whose symbol
+# the image's own kernel does not set. psboot boots it with the image's initramfs, the bundle's archive and a file of
+# the ESP it was started from (as a Mac's vendorfw); the OS comes up on it with the bundle's modules on
+# /usr/lib/modules, its firmware, its run files and its update timer, SELinux enforcing without denials.
+if have bundle BUNDLE_MODULES OVMF; then
+    b="$W/bundle"
+    rm -rf "$b" && mkdir -p "$b/run/systemd/system/multi-user.target.wants" "$b/esp/vendorfw"
+    cat > "$b/run/psboot-test.sh" <<'CHECKS'
+exec >/dev/ttyS0 2>&1
+k="$(uname -r)"
+echo "PSBOOT-TEST uname $k"
+echo "PSBOOT-TEST modules $(findmnt -n -o SOURCE /usr/lib/modules)"
+for m in dummy tun veth; do
+    [ -n "$(find "/usr/lib/modules/$k" -name "$m.ko*")" ] || continue
+    modprobe "$m" && grep -q "^$m " /proc/modules && echo "PSBOOT-TEST modprobe $m"
+    break
+done
+echo "PSBOOT-TEST selinux $(getenforce 2>/dev/null)"
+echo "PSBOOT-TEST label $(stat -c %C "/usr/lib/modules/$k/modules.dep" 2>/dev/null)"
+[ -s /run/psboot-kernel/firmware/psboot-test.fw ] && echo "PSBOOT-TEST esp file"
+systemctl list-timers --all --no-legend | grep -q psboot-kernel-update && echo "PSBOOT-TEST timer"
+# Without network-online.target: QEMU's NetworkManager starts hostnamed, whose socket Fedora's policy denies.
+systemctl start --job-mode=ignore-dependencies psboot-kernel-update.service
+echo "PSBOOT-TEST update $(cat /var/lib/psboot-test-update 2>/dev/null)"
+# Denials that stood: Fedora's permissive domains (bootupd_t) only log theirs.
+journalctl -b -o cat | grep 'avc:  denied' | grep -v 'permissive=1' | sed 's/^/PSBOOT-TEST avc /'
+systemctl list-units --failed --no-legend --plain | sed 's/^/PSBOOT-TEST failed /'
+echo "PSBOOT-TEST done"
+systemctl --no-block poweroff
+CHECKS
+    printf '%s\n' '[Unit]' After=multi-user.target '[Service]' Type=oneshot 'ExecStart=/bin/bash /run/psboot-test.sh' \
+        > "$b/run/systemd/system/psboot-test.service"
+    ln -s ../psboot-test.service "$b/run/systemd/system/multi-user.target.wants/"
+    printf '#!/bin/sh\necho "$*" > /var/lib/psboot-test-update\n' > "$b/update"
+    echo firmware > "$b/esp/vendorfw/psboot-test.fw"
+    (cd "$b/esp" && find vendorfw | cpio -o -H newc -R 0:0 --quiet) > "$W/psboot-test.cpio"
+    NATIVE=CONFIG_PSBOOT_TEST_NATIVE RUN="$b/run" UPDATER="$b/update" ESP=psboot-test.cpio \
+        bash "$HERE/../build/kernel-bundle.sh" "$BUNDLE_MODULES" "$b/out"
+    cp --sparse=always "$BOOTC_DISK" "$W/bundle.img"
+    loop="$(sudo losetup -P --show -f "$W/bundle.img")"
+    mkdir -p "$b/m"
+    for p in "$loop"p*; do
+        sudo mount "$p" "$b/m" 2>/dev/null || continue
+        if [ -d "$b/m/composefs" ]; then
+            sudo mkdir -p "$b/m/state/os/default/var/lib/psboot/kernel"
+            sudo cp "$b/out"/* "$b/m/state/os/default/var/lib/psboot/kernel/"
+        fi
+        sudo umount "$b/m"
+    done
+    sudo losetup -d "$loop"
+    want="$(cat "$b/out/release")"
+    BOOTC_DISK="$W/bundle.img" ESP_FILE="$W/psboot-test.cpio" FW=uefi run bundle "PSBOOT-TEST done" "psboot.root=LABEL=EFI-SYSTEM"
+    log="$(said bundle)"
+    grep -a "PSBOOT-TEST\|psboot: .*kernel" <<<"$log"
+    check() { grep -aq "$1" <<<"$log" || { echo "bundle: $2"; exit 1; }; }
+    check "psboot: .*: booting the kernel in its /var/lib/psboot/kernel" "psboot did not boot the bundle"
+    check "PSBOOT-TEST uname $want" "not booted on $want"
+    check "PSBOOT-TEST modules .*psboot-kernel/modules" "/usr/lib/modules is not the bundle's"
+    check "PSBOOT-TEST modprobe " "no module loaded from the bundle"
+    check "PSBOOT-TEST esp file" "the ESP's file is not in the bundle's firmware"
+    check "PSBOOT-TEST timer" "the update timer is not loaded"
+    check "PSBOOT-TEST update kernel" "the update service did not run the updater"
+    if grep -aq "PSBOOT-TEST selinux Enforcing" <<<"$log"; then
+        check "PSBOOT-TEST label .*modules_object_t" "the modules are not labeled as modules"
+        ! grep -aq "PSBOOT-TEST avc " <<<"$log" || { echo "bundle: SELinux denials"; exit 1; }
+    fi
+    rm -rf "$W/bundle.img" "$b"
 fi

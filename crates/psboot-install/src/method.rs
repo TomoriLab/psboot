@@ -43,8 +43,12 @@ pub fn run(args: &[&str]) -> Res {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         code = inside_code(root, METHOD, &args, true, &[("METHOD_COMMAND", &again)])?;
         let tree = root.join(TREE.trim_start_matches('/'));
-        if let (0, Some(then), Ok(tree)) = (code, d.as_mut().and_then(|d| d.then.take()), fs::read_to_string(&tree)) {
-            then(&root.join(tree.trim().trim_start_matches('/')))?;
+        if let (0, Ok(tree)) = (code, fs::read_to_string(&tree)) {
+            let tree = root.join(tree.trim().trim_start_matches('/'));
+            if let Some(then) = d.as_mut().and_then(|d| d.then.take()) {
+                then(&tree)?;
+            }
+            crate::kernel::for_install(&tree)?;
         }
         Ok(())
     })?;

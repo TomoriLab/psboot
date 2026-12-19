@@ -14,6 +14,9 @@ pub const CANCEL: &str = "/run/psboot-install.cancel";
 /// The config's update source, which it may have: the https:// URL of a directory with `SHA256SUMS` (sha256sum's
 /// lines, paths from the top of psboot's ESP) and those files under it (psboot-install update).
 pub const UPDATE: &str = "update";
+/// The kernel bundle it may name, an artifact's reference: an image whose kernel is not one the machine runs gets it
+/// in its /var, for psboot to boot (psboot-install's kernel module).
+pub const KERNEL: &str = "kernel";
 
 /// What a line of an installer's log says to a screen that shows how far it is rather than its lines (psboot's
 /// menu). After the program's name and `: `, `step: TEXT` is what it does now, and `progress: N% DETAIL` how much of

@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the kernel bundle daily
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target

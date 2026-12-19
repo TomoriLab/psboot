@@ -25,7 +25,10 @@ impl Busy {
     pub fn say(&mut self, title: &str, text: &str, note: &str) {
         log!("{text}");
         if let Some(out) = &mut self.out {
-            out.prompt(title, text, None, false, note, None, &Cursor::new(0, 0), &[]);
+            let cur = Cursor::new(0, 0);
+            if !out.ask(text, note, false, &[], None, &cur) {
+                out.prompt(title, text, None, false, note, None, &cur, &[]);
+            }
         }
     }
 }
@@ -50,11 +53,15 @@ pub fn tell(title: &str, label: &str, note: &str) {
     let mut inputs = Inputs::every();
     let mut cur = out.cursor();
     let ok = |&(kind, code, v): &(u16, u16, i32)| kind == EV_KEY && v == 1 && bind::TELL.event(kind, code, v).is_some();
-    let mut shown = false;
+    let (mut shown, mut card) = (false, false);
     loop {
         inputs.scan();
-        if out.pad(inputs.pad()) || !shown {
-            out.prompt(title, label, None, false, note, None, &cur, &bind::TELL.hints(0));
+        if out.pad(inputs.pad()) || !shown || (card && out.hover_moved(&cur)) {
+            let keys = bind::TELL.hints(0);
+            card = out.ask(label, note, false, &keys, Some(0), &cur);
+            if !card {
+                out.prompt(title, label, None, false, note, None, &cur, &keys);
+            }
             shown = true;
         }
         let (events, acts) = inputs.events(Duration::from_millis(100), &mut cur);
@@ -74,6 +81,8 @@ pub fn confirm(title: &str, label: &str, note: &str) -> bool {
 /// [`confirm`] for a question that is not about booting: `verb` is what the hints say Enter does ("stop", "enroll").
 pub fn confirm_to(title: &str, label: &str, note: &str, verb: &str) -> bool {
     log!("{label}");
+    // Booting what is not to be trusted, and enrolling keys, come with a warning.
+    let warn = matches!(verb, "boot" | "enroll");
     let mut screen = OnScreen::open();
     let mut console = match screen {
         Some(_) => None,
@@ -82,16 +91,20 @@ pub fn confirm_to(title: &str, label: &str, note: &str, verb: &str) -> bool {
     let Some(out) = screen.as_deref_mut().or(console.as_mut()) else { return false };
     let mut inputs = Inputs::every();
     let mut cur = out.cursor();
-    let mut shown = false;
+    let (mut shown, mut card) = (false, false);
     let yes = loop {
         inputs.scan();
-        if out.pad(inputs.pad()) || !shown {
+        if out.pad(inputs.pad()) || !shown || (card && out.hover_moved(&cur)) {
             // Text has no hints: the keys go under the note.
             let or = |key, act| or(inputs.pad(), key, bind::CONFIRM.on(act));
             let keys = format!("{}: {verb}   {}: back", or("Enter", Key::Boot), or("Esc", Key::Back));
             let text = format!("{}\n\n  {keys}", note.replace('\n', "\n  "));
             let note = if out.pic.is_some() { note } else { &text };
-            out.prompt(title, label, None, false, note, None, &cur, &bind::confirm(verb));
+            let keys = bind::confirm(verb);
+            card = out.ask(label, note, warn, &keys, Some(0), &cur);
+            if !card {
+                out.prompt(title, label, None, false, note, None, &cur, &keys);
+            }
             shown = true;
         }
         // A key held since the menu repeats: only one pressed now counts.

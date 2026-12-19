@@ -2,7 +2,7 @@
 //! per entry in `__menu__`, the selection, the countdown subtree and the items' rectangles.
 use super::keys::{Action, action};
 use super::layout::{Env, Rect, layout, layout_over, scroll_to};
-use super::tree::Node;
+use super::node::Node;
 use super::value::set_parm;
 
 /// BURG class names (burg.cfg's `--class`) for systems that psboot calls otherwise, from psboot#161.
@@ -315,7 +315,7 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::burg::layout::tests::{env, setup};
+    use crate::tree::layout::tests::{env, setup};
 
     const THEME: &str = "
         class { image { image = \"$$/8x8-unknown.png:$$/16x16-unknown.png\" }

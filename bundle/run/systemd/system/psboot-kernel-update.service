@@ -1,0 +1,10 @@
+# The bundle's next version into /var/lib/psboot/kernel, which psboot boots from the next start.
+[Unit]
+Description=Update the kernel bundle
+ConditionFileIsExecutable=/run/psboot-kernel/update
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/run/psboot-kernel/update kernel

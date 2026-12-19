@@ -1,5 +1,5 @@
-//! The menu as a picture in the theme's colours: big icons in rows, the picked one on a tile with a button that
-//! counts down.
+//! psboot's screens as pictures in the theme's colours: the boot menu through the theme's tree, and psboot's own
+//! prompts, pages, console, entry editor and on-screen keyboard where the theme draws none.
 use crate::Item;
 use crate::bind::{self, Shown};
 use crate::gfx::{Area, Canvas, Fonts, Rect};
@@ -7,7 +7,7 @@ use crate::icons::{self, Sprite};
 use crate::menu::BarAt;
 use crate::osk::{self, Osk};
 use crate::pad::Profile;
-use crate::theme::{Selection, Theme};
+use crate::theme::Theme;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -31,19 +31,21 @@ pub(crate) fn foot(c: &Canvas) -> f32 {
 #[derive(Default)]
 pub struct Layout {
     pub cells: Vec<Option<Rect>>,
-    icon: usize,
-    /// The countdown, to draw again alone ([`ring`]).
-    pub ring: Option<Ring>,
     /// The bar, to draw again alone ([`bar_again`]).
     pub bar: Option<BarPlace>,
     /// The entries are a list: Up and Down pick the one before or after.
     list: bool,
-    /// A BURG theme's countdown, to draw again alone.
-    pub(crate) burg: Option<crate::burg::screen::Countdown>,
+    /// A theme tree's countdown, to draw again alone.
+    pub(crate) countdown: Option<crate::tree::screen::Countdown>,
     /// A BURG theme's buttons, for a click.
-    pub(crate) buttons: Vec<(Rect, crate::burg::keys::Action)>,
+    pub(crate) buttons: Vec<(Rect, crate::tree::keys::Action)>,
     /// A BURG theme's tree as drawn, for the focus to move in.
-    pub(crate) drawn: Option<crate::burg::screen::Drawn>,
+    pub(crate) drawn: Option<crate::tree::screen::Drawn>,
+    /// A native tree's boxes the pointer can be over, and the one it was over when drawn.
+    pub(crate) hover: Vec<Rect>,
+    pub(crate) hovered: Option<usize>,
+    /// A native tree's installer bar, to draw again alone.
+    pub(crate) tree_bar: Option<crate::tree::screen::BarDrawn>,
 }
 
 /// A bar's place: its top, and the picture under it.
@@ -53,22 +55,20 @@ pub struct BarPlace {
     under: Vec<u32>,
 }
 
-/// The countdown's ring: its middle, radius and line, and the picture under it.
-pub struct Ring {
-    at: (f32, f32, f32, f32),
-    area: Area,
-    under: Vec<u32>,
-}
-
 impl Layout {
     /// Entries in a list, in these boxes.
     pub(crate) fn listed(
         cells: Vec<Option<Rect>>,
         bar: Option<BarPlace>,
-        burg: Option<crate::burg::screen::Countdown>,
-        buttons: Vec<(Rect, crate::burg::keys::Action)>,
+        countdown: Option<crate::tree::screen::Countdown>,
+        buttons: Vec<(Rect, crate::tree::keys::Action)>,
     ) -> Layout {
-        Layout { cells, icon: 0, ring: None, bar, list: true, burg, buttons, drawn: None }
+        Layout { cells, list: true, bar, countdown, buttons, ..Default::default() }
+    }
+
+    /// Up and Down go by the boxes' places, as in psboot's own rows.
+    pub(crate) fn by_place(&mut self) {
+        self.list = false;
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
@@ -90,7 +90,11 @@ impl Layout {
             .filter(|&i| row(&self.cells[i]) == Some(ny))
             .min_by(|&a, &b| {
                 let d = |i: usize| (self.cells[i].unwrap().x - x).abs();
-                d(a).total_cmp(&d(b))
+                // Within a pixel is as near: a tree's boxes are rounded to whole pixels.
+                match (d(a) - d(b)).abs() <= 1.0 {
+                    true => std::cmp::Ordering::Equal,
+                    false => d(a).total_cmp(&d(b)),
+                }
             })
             .unwrap_or(sel)
     }
@@ -101,7 +105,7 @@ impl Layout {
 pub struct Cache {
     /// The pad there is, for its buttons in the hints.
     pub pad: Option<Profile>,
-    bg: Option<Arc<Canvas>>,
+    pub(crate) bg: Option<Arc<Canvas>>,
     /// Each item's icon, by its look's name, its size and whether it is grey.
     got: Vec<Option<Got>>,
     /// A pad's buttons that are shapes, by name, size and colour.
@@ -112,12 +116,15 @@ pub struct Cache {
     pub hints: Vec<(usize, Rect)>,
     /// The mark on what is not to be trusted, and its size.
     warning: Option<(usize, Option<Sprite>)>,
-    /// A BURG theme's pictures, and its list's scroll for so many entries.
-    pub(crate) burg: crate::burg::draw::Images,
-    pub(crate) burg_scroll: (usize, i32),
-    /// A BURG theme's popup's scroll, and the node its focus is on when not on an item.
-    pub(crate) burg_popup_scroll: (usize, i32),
-    pub(crate) burg_focus: Option<Vec<usize>>,
+    /// A theme tree's pictures, and its list's scroll for so many entries.
+    pub(crate) images: crate::tree::draw::Images,
+    pub(crate) scroll: (usize, i32),
+    /// A theme tree's popup's scroll, and the node its focus is on when not on an item.
+    pub(crate) popup_scroll: (usize, i32),
+    pub(crate) focus: Option<Vec<usize>>,
+    /// The countdown's whole seconds left, and where the pointer is, for a native tree.
+    pub(crate) seconds: Option<u64>,
+    pub(crate) pointer: Option<(f32, f32)>,
 }
 
 /// An item's icon, and what it was made for.
@@ -136,7 +143,7 @@ impl Cache {
         if self.got[i].as_ref().is_none_or(|g| (&g.name[..], g.size, g.off) != (&it.look.name[..], size, it.off)) {
             let mut icon = t.entry_icon(&it.look, t.text).and_then(|b| icons::decode(&b, size));
             if let Some(sp) = icon.as_mut().filter(|_| it.off) {
-                grey(sp);
+                icons::grey(sp);
             }
             self.got[i] = Some(Got { name: it.look.name.clone(), size, off: it.off, icon });
         }
@@ -174,25 +181,33 @@ fn background(w: usize, h: usize, t: &Theme) -> Arc<Canvas> {
         i.hash(&mut h);
         h.finish()
     });
-    let burg = t.burg.as_ref().map(|b| {
+    let tree = t.own.as_ref().or(t.builtin.as_ref()).map(|b| {
         let mut h = DefaultHasher::new();
-        (&b.themes_root, &b.name).hash(&mut h);
+        (&b.themes_root, &b.name, b.root.child("vars").map(|v| &v.props)).hash(&mut h);
         h.finish()
     });
-    let image = image.or(burg);
+    let image = (image.is_some() || tree.is_some()).then(|| {
+        let mut h = DefaultHasher::new();
+        (image, tree).hash(&mut h);
+        h.finish()
+    });
     let of = (w, h, t.top, t.bottom, t.vignette.to_bits(), image);
     let mut last = LAST.lock().unwrap();
     if let Some((_, b)) = last.as_ref().filter(|l| l.0 == of) {
         return b.clone();
     }
-    let b = match &t.burg {
-        Some(l) => l.background(w, h),
-        None => {
+    // A theme's own tree paints the background; the built-in tree does unless theme.toml gives a picture.
+    let cover = t.own.is_none().then(|| t.image.as_deref().and_then(|i| icons::cover(i, w, h))).flatten();
+    let b = match (&t.own, cover, &t.builtin) {
+        (Some(l), _, _) | (None, None, Some(l)) => l.background(w, h),
+        (None, Some(s), _) => {
             let mut b = Canvas::new(w, h);
-            match t.image.as_deref().and_then(|i| icons::cover(i, w, h)) {
-                Some(s) => b.sprite(&s, 0, 0),
-                None => b.gradient(t.top, t.bottom, t.vignette),
-            }
+            b.sprite(&s, 0, 0);
+            b
+        }
+        (None, None, None) => {
+            let mut b = Canvas::new(w, h);
+            b.gradient(t.top, t.bottom, t.vignette);
             b
         }
     };
@@ -201,33 +216,19 @@ fn background(w: usize, h: usize, t: &Theme) -> Arc<Canvas> {
     b
 }
 
-/// Grey and a little faded, for what is not connected.
-fn grey(s: &mut Sprite) {
-    for p in &mut s.px {
-        let ch = |sh: u32| (*p >> sh) & 0xff;
-        let l = (ch(16) * 77 + ch(8) * 150 + ch(0) * 29) / 256 * 7 / 10;
-        *p = (ch(24) * 7 / 10) << 24 | l << 16 | l << 8 | l;
-    }
-}
-
-/// A letter on the OS's colour, for an entry without an icon.
-fn letter(c: &mut Canvas, f: &mut Fonts, it: &Item, x: f32, y: f32, size: f32) {
+/// The letter of an entry without an icon, and the colour it is on: its OS's.
+pub(crate) fn letter_of(it: &Item) -> (char, u32) {
     let name = if it.look.name.is_empty() { &it.title } else { &it.look.name };
     let ch = name.chars().find(|c| c.is_alphanumeric()).map_or('?', |c| c.to_ascii_uppercase());
     let color = it.look.color.unwrap_or_else(|| {
         const SOFT: [u32; 6] = [0x3b6fd4, 0x8a4fd1, 0x2f9e8f, 0xc0603a, 0x5a7a2e, 0xb8457a];
         SOFT[name.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % SOFT.len()]
     });
-    let m = size * 0.08;
-    c.rounded(x + m, y + m, size - 2.0 * m, size - 2.0 * m, size * 0.24, color, 1.0);
-    let t = ch.to_string();
-    let fs = size * 0.46;
-    let w = f.width(true, fs, &t);
-    f.text(c, true, fs, x + (size - w) / 2.0, y + size / 2.0 + fs * 0.36, 0xffffff, &t);
+    (ch, color)
 }
 
 /// A pad's buttons that are shapes, by what a profile calls them.
-fn shape(name: &str) -> Option<&'static str> {
+pub(crate) fn shape(name: &str) -> Option<&'static str> {
     Some(match name {
         "cross" => r#"<path d="M11 11l10 10M21 11L11 21" stroke-width="2.6"/>"#,
         "circle" => r#"<circle cx="16" cy="16" r="5.5" stroke-width="2.4"/>"#,
@@ -248,7 +249,7 @@ fn button_svg(name: &str, color: u32) -> Option<String> {
 }
 
 /// A button at `x`, its middle at `y`; how wide it is. Drawn only with `c`.
-fn button_glyph(
+pub(crate) fn button_glyph(
     c: Option<&mut Canvas>,
     f: &mut Fonts,
     cache: &mut Cache,
@@ -326,7 +327,7 @@ fn centre(c: &mut Canvas, f: &mut Fonts, bold: bool, size: f32, cx: f32, y: f32,
 
 /// What the picked entry says of itself, when the row with its name does not hold it too: in rows under the name,
 /// over the screen's width.
-fn said(f: &mut Fonts, s: f32, w: f32, it: &Item) -> Vec<String> {
+pub(crate) fn said(f: &mut Fonts, s: f32, w: f32, it: &Item) -> Vec<String> {
     let name = f.width(true, 28.0 * s, &it.title).min(w * 0.6);
     if it.root.is_empty() || name + f.width(false, TEXT * s, &format!("   {}", it.root)) <= w * 0.9 {
         return vec![];
@@ -334,15 +335,7 @@ fn said(f: &mut Fonts, s: f32, w: f32, it: &Item) -> Vec<String> {
     words(f, false, TEXT * s, &it.root, w * 0.9, 3)
 }
 
-/// A cell's parts, in icon sizes from its top: the icon, the name's and the root's baselines, the button's centre.
-const ICON_AT: f32 = 0.12;
-const NAME_AT: f32 = 1.4;
-const ROOT_AT: f32 = 1.62;
-const BUTTON_AT: f32 = 2.0;
-const CELL: (f32, f32) = (1.7, 2.26);
-/// The corner icons' size at [`crate::gfx::LINES`] lines.
-const TOOL: f32 = 34.0;
-
+/// The boot menu, drawn by the theme's tree ([`Theme::menu_tree`]); the theme's background alone when it has none.
 pub fn frame(
     c: &mut Canvas,
     f: &mut Fonts,
@@ -356,136 +349,13 @@ pub fn frame(
     bar: Option<&BarAt>,
     keys: u8,
 ) -> Layout {
-    if let Some(b) = &t.burg
-        && let Some(l) = crate::burg::screen::frame(c, f, cache, t, b, title, items, sel, left, notes, bar, keys)
+    if let Some(b) = t.menu_tree()
+        && let Some(l) = crate::tree::screen::frame(c, f, cache, t, b, title, items, sel, left, notes, bar, keys)
     {
         return l;
     }
-    let s = c.scale();
-    let (w, mid) = (c.w as f32, c.w as f32 / 2.0);
     cache.background(c, t);
-    let mut top = 80.0 * s;
-    // A menu to go back from has a name or a question of its own to show, whatever the theme draws; a bar has it.
-    if t.title || (keys & bind::BACK != 0 && bar.is_none()) {
-        let step = 44.0 * s;
-        let rows = centred(c, f, true, TITLE * s, mid, 90.0 * s, step, t.text, title, w * 0.6, 2);
-        top = 140.0 * s + step * rows.saturating_sub(1) as f32;
-    }
-    // The small icons in the top right corner, and what psboot is doing under them.
-    let (tools, main): (Vec<usize>, Vec<usize>) = (0..items.len()).partition(|&i| items[i].tool);
-    let small = (TOOL * s).round();
-    let (tw, th) = (1.5 * small, 1.4 * small);
-    let below = if tools.is_empty() { 0.0 } else { 24.0 * s + th };
-    for (i, n) in notes.iter().enumerate() {
-        let n = f.fit(false, 22.0 * s, n, w * 0.45);
-        let nw = f.width(false, 22.0 * s, &n);
-        f.text(c, false, 22.0 * s, w - 48.0 * s - nw, below + (52.0 + 32.0 * i as f32) * s, t.dim, &n);
-    }
-    // Under a bar, the entries' place is the bar's alone: they stay where they are however it changes.
-    let bar = bar.map(|b| self::bar(c, f, t, (!t.title).then_some(title), b, top));
-    match &bar {
-        Some(b) => top = b.top + BAR_HIGH * s + 40.0 * s,
-        None => top = top.max(below + (70.0 + 32.0 * notes.len() as f32) * s),
-    }
-
-    let foot = foot(c);
-    let edit = items.get(sel).is_some_and(|i| i.edit);
-    let keys = bind::MENU.hints(keys | if edit { bind::EDIT } else { 0 });
-    hints(c, f, cache, t, mid, foot, s, &keys);
-    // The picked entry in full: its name in the row may be cut short. Its place is the same whichever is picked.
-    let under = items.iter().map(|it| said(f, s, w, it).len()).max().unwrap_or(0);
-    let detail = foot - 64.0 * s - ROW * s * under as f32;
-    if let Some(it) = items.get(sel) {
-        let rows = said(f, s, w, it);
-        let name = f.fit(true, 28.0 * s, &it.title, w * if rows.is_empty() { 0.6 } else { 0.9 });
-        let root = if it.root.is_empty() || !rows.is_empty() { String::new() } else { format!("   {}", it.root) };
-        let nw = f.width(true, 28.0 * s, &name) + f.width(false, TEXT * s, &root);
-        let x = mid - nw / 2.0;
-        let x = x + f.text(c, true, 28.0 * s, x, detail, t.text, &name);
-        f.text(c, false, TEXT * s, x, detail, t.dim, &root);
-        for (i, r) in rows.iter().enumerate() {
-            let rw = f.width(false, TEXT * s, r);
-            f.text(c, false, TEXT * s, mid - rw / 2.0, detail + ROW * s * (i + 1) as f32, t.dim, r);
-        }
-    }
-
-    // The entries in rows.
-    let bottom = detail - 50.0 * s;
-    let at = main.iter().position(|&i| i == sel).unwrap_or(0);
-    let entries = layout(w, t.icon * s, main.len(), top, bottom, at);
-    let mut cells = vec![None; items.len()];
-    for (k, &i) in main.iter().enumerate() {
-        cells[i] = entries.cells[k];
-    }
-    for (k, &i) in tools.iter().enumerate() {
-        let x = w - 36.0 * s - tw * (tools.len() - k) as f32;
-        cells[i] = Some(Rect { x, y: 24.0 * s, w: tw, h: th });
-    }
-    let mut l = Layout { cells, icon: entries.icon, bar, ..Default::default() };
-    let icon = l.icon as f32;
-    for (i, (it, cell)) in items.iter().zip(&l.cells).enumerate() {
-        let Some(Rect { x: cx, y: cy, w: cw, h: ch }) = *cell else { continue };
-        if it.tool {
-            if i == sel {
-                c.rounded(cx, cy, cw, ch, 0.25 * small, t.selection, t.selection_alpha);
-            }
-            let (ix, iy) = (cx + (cw - small) / 2.0, cy + (ch - small) / 2.0);
-            match cache.icon(i, it, t, small as usize) {
-                Some(sp) => {
-                    let (sx, sy) = (ix + (small - sp.w as f32) / 2.0, iy + (small - sp.h as f32) / 2.0);
-                    c.sprite(sp, sx.round() as i64, sy.round() as i64)
-                }
-                None => letter(c, f, it, ix, iy, small),
-            }
-            continue;
-        }
-        let (on, m) = (i == sel, cx + cw / 2.0);
-        let (ix, iy) = (m - icon / 2.0, cy + ICON_AT * icon);
-        if on {
-            let (pad, r) = (0.1 * icon, 0.14 * icon);
-            match t.style {
-                Selection::Tile => {
-                    let h = (ROOT_AT + 0.1) * icon;
-                    c.rounded(cx, cy, cw, h, r, t.selection, t.selection_alpha);
-                }
-                Selection::Ring => {
-                    let side = icon + 2.0 * pad;
-                    c.outline(
-                        ix - pad,
-                        iy - pad,
-                        side,
-                        side,
-                        r,
-                        (0.025 * icon).max(2.0),
-                        t.selection,
-                        t.selection_alpha,
-                    );
-                }
-                Selection::Underline => {
-                    let y = cy + (ROOT_AT + 0.06) * icon;
-                    c.rounded(m - cw * 0.2, y, cw * 0.4, (0.03 * icon).max(3.0), 2.0, t.selection, t.selection_alpha);
-                }
-            }
-        }
-        match cache.icon(i, it, t, l.icon) {
-            Some(sp) => {
-                let (sx, sy) = (ix + (icon - sp.w as f32) / 2.0, iy + (icon - sp.h as f32) / 2.0);
-                c.sprite(sp, sx.round() as i64, sy.round() as i64);
-            }
-            None => letter(c, f, it, ix, iy, icon),
-        }
-        let mark = (0.36 * icon).round();
-        if let Some(sp) = cache.warning(t, mark as usize).filter(|_| it.warn) {
-            c.sprite(sp, (ix + icon - mark).round() as i64, (iy + icon - mark).round() as i64);
-        }
-        let room = cw - 0.1 * icon;
-        centre(c, f, on, 0.17 * icon, m, cy + NAME_AT * icon, t.text, &it.title, room);
-        centre(c, f, false, 0.14 * icon, m, cy + ROOT_AT * icon, t.dim, &it.root, room);
-        if on {
-            l.ring = button(c, f, t, m, cy + BUTTON_AT * icon, 0.16 * icon, left);
-        }
-    }
-    l
+    Layout::default()
 }
 
 /// How wide a bar is, of the screen's width; how much of it one that moves fills; how long it takes across.
@@ -530,12 +400,7 @@ fn bar_parts(c: &mut Canvas, f: &mut Fonts, t: &Theme, b: &BarAt, top: f32) {
     c.rounded(x, y, w, h, h / 2.0, t.dim, 0.3);
     let (from, to) = match b.bar.part {
         Some(_) => (0.0, b.at.clamp(0.0, 1.0)),
-        // Across and back again.
-        None => {
-            let n = (b.at / ACROSS) % 2.0;
-            let at = if n < 1.0 { n } else { 2.0 - n } * (1.0 - MOVING);
-            (at, at + MOVING)
-        }
+        None => moving(b.at),
     };
     if to > from {
         c.rounded(x + from * w, y, ((to - from) * w).max(h), h, h / 2.0, t.text, 0.85);
@@ -543,64 +408,11 @@ fn bar_parts(c: &mut Canvas, f: &mut Fonts, t: &Theme, b: &BarAt, top: f32) {
     centre(c, f, false, 20.0 * s, mid, top + BAR_HIGH * s, t.dim, &b.bar.says(), w);
 }
 
-/// The round button that starts the picked entry, a ring round it with `left` of the countdown.
-fn button(c: &mut Canvas, f: &mut Fonts, t: &Theme, x: f32, y: f32, r: f32, left: Option<f32>) -> Option<Ring> {
-    c.rounded(x - r, y - r, 2.0 * r, 2.0 * r, r, t.selection, (t.selection_alpha * 1.6).min(1.0));
-    let size = r * 1.3;
-    let aw = f.width(true, size, "→");
-    f.text(c, true, size, x - aw / 2.0, y + size * 0.36, t.text, "→");
-    let line = (r * 0.16).max(2.5);
-    let (at, o) = ((x, y, r + line * 1.8, line), r + line * 2.8 + 1.0);
-    let (x0, y0) = ((x - o).max(0.0) as usize, (y - o).max(0.0) as usize);
-    let (x1, y1) = (((x + o).ceil() as usize).min(c.w), ((y + o).ceil() as usize).min(c.h));
-    let area = Area { x: x0, y: y0, w: x1.saturating_sub(x0), h: y1.saturating_sub(y0) };
-    let ring = Ring { at, area, under: c.grab(area) };
-    self::ring(c, t, &ring, left?);
-    Some(ring)
-}
-
-/// The countdown's ring with `left` of it, over what was under it; where that is.
-pub fn ring(c: &mut Canvas, t: &Theme, ring: &Ring, left: f32) -> Area {
-    let (x, y, r, line) = ring.at;
-    c.restore(ring.area, &ring.under);
-    c.arc(x, y, r, line, 1.0, t.dim, 0.3);
-    c.arc(x, y, r, line, left.clamp(0.0, 1.0), t.text, 0.95);
-    ring.area
-}
-
-/// Rows of cells centred between `top` and `bottom`, smaller when many;
-/// when even the smallest do not fit, the rows around `sel`.
-fn layout(width: f32, icon: f32, n: usize, top: f32, bottom: f32, sel: usize) -> Layout {
-    let room = (width * 0.92, (bottom - top).max(1.0));
-    let mut fit = (1.0, 1, 1, 1);
-    for k in [1.0, 0.85, 0.7, 0.6, 0.5] {
-        let (cw, ch) = (CELL.0 * icon * k, CELL.1 * icon * k);
-        let cols = ((room.0 / cw) as usize).clamp(1, n.max(1));
-        let rows = n.div_ceil(cols);
-        let shown = ((room.1 / ch) as usize).max(1).min(rows);
-        fit = (k, cols, rows, shown);
-        if shown == rows {
-            break;
-        }
-    }
-    let (k, cols, rows, shown) = fit;
-    let (cw, ch) = (CELL.0 * icon * k, CELL.1 * icon * k);
-    let first = (sel / cols).saturating_sub(shown.saturating_sub(1)).min(rows - shown);
-    // A little above the middle, as the eye expects.
-    let y0 = top + (room.1 - shown as f32 * ch) * 0.42;
-    let cells = (0..n)
-        .map(|i| {
-            let (r, col) = (i / cols, i % cols);
-            if r < first || r >= first + shown {
-                return None;
-            }
-            let in_row = (n - r * cols).min(cols);
-            let x0 = (width - in_row as f32 * cw) / 2.0;
-            let gap = 0.06 * icon * k;
-            Some(Rect { x: x0 + col as f32 * cw + gap, y: y0 + (r - first) as f32 * ch, w: cw - 2.0 * gap, h: ch })
-        })
-        .collect();
-    Layout { cells, icon: (icon * k).round() as usize, ..Default::default() }
+/// The part of a bar that moves, `at` seconds after it began: across and back again.
+pub(crate) fn moving(at: f32) -> (f32, f32) {
+    let n = (at / ACROSS) % 2.0;
+    let at = if n < 1.0 { n } else { 2.0 - n } * (1.0 - MOVING);
+    (at, at + MOVING)
 }
 
 /// `text` in rows no wider than `max`, `most` of them, broken between words (inside one wider than a row); … at
@@ -690,6 +502,9 @@ pub fn page(
     first: usize,
     keys: &[Shown],
 ) -> (usize, usize) {
+    if let Some(st) = crate::styled::Style::of(t) {
+        return crate::styled::page(c, f, cache, t, &st, title, head, text, first, keys);
+    }
     let s = c.scale();
     let (w, mid) = (c.w as f32, c.w as f32 / 2.0);
     let bw = (READING_WIDTH * s).min(w * 0.9);
@@ -803,6 +618,9 @@ pub fn console(
     osk: Option<&Osk>,
     keys: &[Shown],
 ) -> (usize, Vec<Rect>) {
+    if let Some(st) = crate::styled::Style::of(t) {
+        return crate::styled::console(c, f, cache, t, &st, title, rows, back, typed, osk, keys);
+    }
     let s = c.scale();
     let mid = c.w as f32 / 2.0;
     let (size, bw) = console_text(c);
@@ -848,6 +666,9 @@ pub fn entry(
     osk: Option<&Osk>,
     keys: &[Shown],
 ) -> Vec<Rect> {
+    if let Some(st) = crate::styled::Style::of(t) {
+        return crate::styled::entry(c, f, cache, t, &st, title, head, lines, at, note, osk, keys);
+    }
     let s = c.scale();
     let mid = c.w as f32 / 2.0;
     let bw = (1500.0 * s).min(c.w as f32 * 0.9);
@@ -967,18 +788,12 @@ pub(crate) mod tests {
 
     #[test]
     fn rows() {
-        let l = layout(1920.0, 150.0, 12, 80.0, 900.0, 11);
-        let ys: Vec<f32> = l.cells.iter().flatten().map(|c| c.y).collect();
-        assert_eq!(ys.len(), 12);
-        assert!(ys.windows(2).all(|w| w[0] <= w[1]));
-        assert_eq!(l.step(0, true), l.cells.iter().position(|c| c.unwrap().y > ys[0]).unwrap());
-        let many = layout(1920.0, 150.0, 80, 80.0, 900.0, 79);
-        assert!(many.cells[79].is_some() && many.cells[0].is_none());
         assert_eq!((Layout::default().step(0, true), Layout::default().step(0, false)), (0, 0));
         // Nothing to show.
-        assert!(layout(1920.0, 150.0, 0, 80.0, 900.0, 0).cells.is_empty());
+        let mut t = Theme::default();
+        t.builtin = crate::tree::screen::Loaded::builtin(std::path::Path::new("/"), "", &[]);
         let (mut c, mut f, mut cache) = (Canvas::new(640, 480), Fonts::new(), Cache::default());
-        let none = frame(&mut c, &mut f, &mut cache, &Theme::default(), "psboot", &[], 0, None, &[], None, bind::BACK);
+        let none = frame(&mut c, &mut f, &mut cache, &t, "psboot", &[], 0, None, &[], None, bind::BACK);
         assert_eq!((none.cells.len(), none.hit(320.0, 240.0), none.step(0, true)), (0, None, 0));
     }
 
@@ -1043,9 +858,12 @@ pub(crate) mod tests {
 
     fn theme() -> Theme {
         match std::env::var_os("PSBOOT_UI_THEME").filter(|d| !d.is_empty()) {
+            // psboot's own screens in the theme's colours, as a theme without a native tree has them.
             Some(d) => {
                 let d = std::path::Path::new(&d);
-                Theme::from_dir(&std::fs::read_to_string(d.join("theme.toml")).unwrap(), d)
+                let mut t = Theme::from_dir(&std::fs::read_to_string(d.join("theme.toml")).unwrap(), d);
+                (t.own, t.builtin) = (None, None);
+                t
             }
             None => Theme::default(),
         }
@@ -1131,10 +949,11 @@ pub(crate) mod tests {
         keep(&c, ".entry");
     }
 
-    /// Cancel and Log are where they are whatever the bar says, however much of it there is, and with notes; the bar
-    /// drawn again alone changes nothing outside its place.
+    /// In a BURG theme, which psboot draws its own bar over: Cancel and Log are where they are whatever the bar says,
+    /// however much of it there is, and with notes; the bar drawn again alone changes nothing outside its place.
     #[test]
     fn a_bar_keeps_the_entries_in_place() {
+        let themes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/burg/themes");
         let items: Vec<Item> = [("Cancel", "Stop the install", "warning"), ("Log", "What it said so far", "file")]
             .map(|(title, root, icon)| Item {
                 title: title.into(),
@@ -1152,7 +971,8 @@ pub(crate) mod tests {
         let download = bar("Downloading the image", Some(0.413), "1.2 of 2.9 GB · 31 MB/s", 0.4);
         // A 14-inch MacBook Pro's screen too.
         for (w, h, name) in [(1920, 1080, ""), (3024, 1964, ".mac")] {
-            let (mut c, mut f, mut cache, t) = (Canvas::new(w, h), Fonts::new(), Cache::default(), theme());
+            let t = Theme::burg(&themes, "plain").unwrap();
+            let (mut c, mut f, mut cache) = (Canvas::new(w, h), Fonts::new(), Cache::default());
             let mut cells = vec![];
             for (b, notes) in [
                 (bar("Getting ready", None, "", 0.0), &[][..]),
@@ -1162,7 +982,7 @@ pub(crate) mod tests {
             ] {
                 let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, notes, Some(&b), bind::BACK);
                 cells.push(l.cells);
-                keep(&c, &format!(".bar{}{name}", cells.len()));
+                keep(&c, &format!(".burg-bar{}{name}", cells.len()));
             }
             assert!(cells.iter().all(|c| *c == cells[0]));
             let l = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], Some(&download), bind::BACK);
@@ -1178,107 +998,23 @@ pub(crate) mod tests {
         }
     }
 
-    /// A question is a menu's title: drawn in a menu to go back from though the theme draws none, and what an answer
-    /// says of itself is whole, in rows, the answers in the same place whichever is picked.
+    /// What an answer says of itself is whole, in rows under its name, when its row does not hold it.
     #[test]
     fn a_question_and_its_answers() {
-        let (mut c, mut f, mut cache) = (Canvas::new(1920, 1080), Fonts::new(), Cache::default());
-        let t = Theme::default();
+        let mut f = Fonts::new();
         let gone =
             "Fedora Linux 43 on it and everything else it holds are gone, and nothing brings them back. ".repeat(3);
         let items: Vec<Item> = [("Back", ""), ("Delete it", gone.trim_end())]
-            .map(|(title, root)| Item {
-                title: title.into(),
-                root: root.into(),
-                look: Look::system("disk", title, crate::accent::DEVICE),
-                ..Default::default()
-            })
+            .map(|(title, root)| Item { title: title.into(), root: root.into(), ..Default::default() })
             .into();
-        let head = "Delete partition 5 of nvme0n1 for good?";
-        let top = |c: &Canvas| c.px[..c.w * 120].to_vec();
-        frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, bind::COMMANDS);
-        let untitled = top(&c);
-        let picked = frame(&mut c, &mut f, &mut cache, &t, head, &items, 1, None, &[], None, bind::BACK);
-        keep(&c, ".question");
-        assert!(top(&c) != untitled);
         let rows = said(&mut f, 1.0, 1920.0, &items[1]);
         assert!(rows.len() > 1 && rows.join(" ") == items[1].root, "{rows:?}");
-        let other = frame(&mut c, &mut f, &mut cache, &t, head, &items, 0, None, &[], None, bind::BACK);
-        assert!(picked.cells == other.cells);
-        // Under the answers, over the hints.
-        let Rect { y, h, .. } = picked.cells[1].unwrap();
-        assert!(y + h < foot(&c) - 64.0 - ROW * rows.len() as f32);
         assert!(said(&mut f, 1.0, 1920.0, &items[0]).is_empty());
     }
 
     #[test]
-    fn picture() {
-        let mut c = Canvas::new(1920, 1080);
-        let mut f = Fonts::new();
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-            <circle cx="32" cy="32" r="30" fill="#8a2be2"/><path d="M20 18h16a10 10 0 0 1 0 20H26v8h-6z" fill="#fff"/></svg>"##;
-        let png = crate::icons::tests::png_file(256, 256, [0x3c, 0x6e, 0xb4]);
-        let look = |name: &str, color, icon: Option<&[u8]>| Look {
-            name: name.into(),
-            color,
-            icon: icon.map(Into::into),
-            ..Default::default()
-        };
-        let items: Vec<Item> = [
-            ("Bazzite 43.20261201.0 (ostree:0)", "USB drive", look("Bazzite", Some(0x8a2be2), Some(&svg[..]))),
-            ("Bazzite 43.20261128.0 (ostree:1)", "USB drive", look("Bazzite", Some(0x8a2be2), Some(&svg[..]))),
-            ("Fedora Linux 43 (ostree:0)", "SSD", look("Fedora Linux", None, Some(&png))),
-            ("Arch Linux", "SSD", look("Arch Linux", Some(0x1793d1), None)),
-            ("Fedora Linux 43", "Network", Look::system("network", "Network", crate::accent::NETWORK)),
-        ]
-        .into_iter()
-        .map(|(t, r, look)| Item {
-            title: t.into(),
-            root: r.into(),
-            look,
-            edit: true,
-            warn: r == "Network",
-            ..Default::default()
-        })
-        .chain([("Wi-Fi", "wifi"), ("Bluetooth", "bluetooth"), ("Power", "power")].map(|(t, id)| Item {
-            title: t.into(),
-            root: "Not connected".into(),
-            look: Look::system(id, t, crate::accent::DEVICE),
-            tool: true,
-            off: id == "wifi",
-            ..Default::default()
-        }))
-        .collect();
-        let notes = ["Bluetooth: connected to Wireless Controller".to_string(), "Network: eth0: 192.168.7.20".into()];
-        let (t, mut cache) = (theme(), Cache::default());
-        let l = frame(
-            &mut c,
-            &mut f,
-            &mut cache,
-            &t,
-            "fedora-bootc",
-            &items,
-            1,
-            Some(5.0 / 8.0),
-            &notes,
-            None,
-            bind::COMMANDS,
-        );
-        // The ring drawn again alone is the frame's own; with less of it left, nothing outside its box changes.
-        let (was, ring) = (c.px.clone(), l.ring.as_ref().unwrap());
-        let a = self::ring(&mut c, &t, ring, 5.0 / 8.0);
-        assert!(c.px == was);
-        self::ring(&mut c, &t, ring, 0.5);
-        let changed: Vec<usize> = (0..was.len()).filter(|&i| c.px[i] != was[i]).collect();
-        let inside = |i: &usize| (a.x..a.x + a.w).contains(&(i % c.w)) && (a.y..a.y + a.h).contains(&(i / c.w));
-        assert!(!changed.is_empty() && changed.iter().all(inside));
-        self::ring(&mut c, &t, ring, 5.0 / 8.0);
-        let Rect { x, y, w, h } = l.cells[1].unwrap();
-        assert_eq!(l.hit(x + w / 2.0, y + h / 2.0), Some(1));
-        assert_eq!(l.hit(1.0, 1.0), None);
-        assert_eq!((l.step(1, true), l.step(1, false)), (2, 5));
-        c.arrow(x + w / 2.0, y + h / 2.0, 1.6);
-        keep(&c, "");
+    fn prompt_pictures() {
+        let (mut c, mut f, mut cache, t) = (Canvas::new(1920, 1080), Fonts::new(), Cache::default(), theme());
         let why = "Nothing checks what comes from tftp://192.168.7.1:\nanyone on this network can have put it there.";
         prompt(
             &mut c,

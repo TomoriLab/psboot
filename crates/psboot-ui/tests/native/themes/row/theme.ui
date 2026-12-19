@@ -1,0 +1,37 @@
+# psboot's test theme in the native format: plain integers are pixels at 1080 lines, colours are CSS-like.
+vars {
+  gap = "24"
+}
+
+screen {
+  background = ",,${back},#0"
+  text { text = "Choose a system" attach_top = 56 attach_hcenter = 0 font = "Inter Bold 34" color = "${text}" }
+  panel {
+    id = __menu__
+    attach_left = 4%
+    attach_right = 4%
+    attach_top = 360
+    height = "${icon_size}*2"
+    direction = left_to_right
+    space = "${gap}"
+    justify = center
+  }
+  panel {
+    id = __timeout__
+    attach_bottom = 120
+    attach_hcenter = 0
+    width = 600
+    height = 12
+    progressbar { width = 600 height = 12 color = "${text}:alpha(${dim}, 0.5)" }
+  }
+}
+
+template_menuitem {
+  panel {
+    width = "${icon_size}*1.7"
+    height = "${icon_size}*2"
+    parameters = "title=name.text"
+    image { halign = center width = "${icon_size}" height = "${icon_size}" }
+    text { id = name halign = center font = "Inter 24" color = "${dim}:${text}" }
+  }
+}

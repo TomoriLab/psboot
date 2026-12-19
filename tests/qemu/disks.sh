@@ -24,6 +24,8 @@ uefi_disk() { # <kernel arguments>
     fi
     # EFI_SHELL=1: a file by the EFI shell's name at the top, which is all systemd-boot asks of one.
     [ -z "${EFI_SHELL:-}" ] || mcopy -i "$esp" "$W/test.psb" "::/shell$EFI.efi"
+    # ESP_FILE: a file at the top, which a kernel bundle names.
+    [ -z "${ESP_FILE:-}" ] || mcopy -i "$esp" "$ESP_FILE" ::/
     # A drop-in driver, which the stub starts as the boot loader.
     if [ -n "${DRIVER:-}" ]; then
         mmd -i "$esp" ::/EFI/systemd ::/EFI/systemd/drivers

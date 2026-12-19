@@ -64,6 +64,11 @@ pub trait Platform: Sync {
     fn retry(&self) -> &'static str {
         "start the loader again to retry"
     }
+    /// The kernel bundle an image whose kernel is not one the machine runs gets in its /var ([`crate::kernel`]): an
+    /// artifact's reference. None by default.
+    fn kernel_bundle(&self) -> Option<String> {
+        None
+    }
 }
 
 static PLATFORM: OnceLock<&'static dyn Platform> = OnceLock::new();

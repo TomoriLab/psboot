@@ -7,6 +7,7 @@ use crate::line::{self, Decoder, History, Key, Line, Lines, Mods};
 use crate::osk::{Osk, Press};
 use crate::out::{OnScreen, Out, menu_tty, safe, size};
 use crate::pointer::{self, Cursor};
+use crate::tree::prompt::Field;
 use crate::{CONSOLE, QUIET, keymap, pad, quiet, serial};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -128,9 +129,10 @@ fn ask_screen(mut out: OnScreen, title: &str, label: &str, note: &str, shown: bo
     let (mut line, mut dirty) = (Line::new(text), true);
     'ask: loop {
         if dirty {
-            let typed = if shown { line.text() } else { "•".repeat(line.text().chars().count()) };
+            let typed = line.text();
+            let field = Field::of(&typed, line.at(), shown);
             let hints = bind::LINE.screen.hints(if text.is_empty() { 0 } else { bind::CHANGE });
-            out.prompt(title, label, Some((&typed, line.at())), !shown, note, Some(&keys.osk), &keys.cur, &hints);
+            out.line(title, label, note, field, Some(&keys.osk), &keys.cur, &hints);
         }
         let (typed, moved) = keys.read(&mut out, &bind::LINE);
         dirty = moved || !typed.is_empty();

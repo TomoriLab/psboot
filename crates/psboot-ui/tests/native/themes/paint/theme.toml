@@ -1,0 +1,8 @@
+# psboot's test theme for a native tree's paint and pictures: each of them drawn once.
+[colors]
+text = "#f3f5f8"
+dim = "#98a1ad"
+
+[vars]
+card = "#1b1f26e6"
+accent = "#5aa0ff"

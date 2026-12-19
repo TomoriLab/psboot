@@ -1,0 +1,109 @@
+# Fills, corners, strokes, shadows and see-through panels along the top; text, bars and rings, and pictures in
+# cards under them; the menu's items; key hints along the bottom.
+screen {
+  fill = "radial(#2c313a, #0c0e11)"
+  vignette = "0.35"
+
+  panel { attach_left = 40 attach_top = 40 width = 220 height = 150 fill = "alpha(${accent}, 0.5)" radius = 24 }
+  panel {
+    attach_left = 290 attach_top = 40 width = 220 height = 150
+    fill = "linear(180, #ffffff1f, #ffffff0d)" radius = 28 stroke = "#ffffff2e" stroke_width = 1
+    shadow = "0 18 40 0 #00000059"
+  }
+  panel { attach_left = 540 attach_top = 40 width = 220 height = 150 fill = "linear(90, #ff5a5a, #5aff8c, #5a8cff)" radius = 12 }
+  panel { attach_left = 800 attach_top = 40 width = 150 height = 150 fill = "radial(#ffffff, #2f6fed)" radius = full }
+  panel {
+    attach_left = 990 attach_top = 40 width = 220 height = 150
+    fill = "#161c27" radius = 20 stroke = "${accent}" stroke_width = 4 shadow = "0 0 36 4 alpha(${accent}, 0.55)"
+  }
+  panel {
+    attach_left = 1250 attach_top = 40 width = 220 height = 150 opacity = "0.5"
+    fill = "#ffffff" radius = 20 shadow = "0 10 24 0 #000000aa" margin_size = 20
+    text { text = "Half seen" font = "Inter 600 28" color = "#000000" }
+    image { image = "@icon/locked" width = 56 height = 56 }
+  }
+  panel {
+    attach_left = 1510 attach_top = 40 width = 220 height = 150
+    border_size = 6 border_color = "#ff000080" background = ",,#00ff0040,#0"
+  }
+
+  panel {
+    attach_left = 40 attach_top = 240 width = 600 height = 330 fill = "${card}" radius = 16 margin_size = 20 space = 6
+    text { text = "Left, Inter 400 24" font = "Inter 400 24" color = "${text}" }
+    text { text = "Centre, Inter 600 25.5" align = center font = "Inter 600 25.5" color = "${text}" }
+    text { text = "Right, Inter Thin 22 at 70 %" align = right font = "Inter Thin 22" color = "alpha(${text}, 0.7)" }
+    text { text = "A long name that is cut where its box ends, as names are" font = "Inter 900 24" color = "${text}" }
+    text { text = "A long name that is not cut, only clipped where its box ends" ellipsis = none font = "Inter 24" color = "${dim}" }
+    text { text = "heading in capitals" transform = upper tracking = 2 font = "Inter 600 15" color = "${dim}" }
+    text {
+      text = "A text that wraps into three rows at most, its words kept whole where they fit; what does not fit in them is cut with an ellipsis at the end, as here, where these last words are never seen."
+      wrap = 3 width = 560 align = center font = "Inter 400 20" color = "${text}"
+    }
+  }
+
+  panel {
+    attach_left = 670 attach_top = 240 width = 560 height = 330 fill = "${card}" radius = 16 margin_size = 24 space = 22
+    progressbar { width = 512 height = 14 radius = full track = "alpha(${dim}, 0.3)" color = "alpha(${text}, 0.85)" }
+    progressbar { width = 512 height = 14 radius = full track = "alpha(${dim}, 0.3)" color = "${accent}" moving = yes }
+    progressbar { width = 512 height = 8 color = "#2f6fed:#ffffff33" }
+    panel {
+      direction = left_to_right space = 32
+      circular_progress { style = arc width = 120 height = 120 stroke_width = 8 track = "alpha(${dim}, 0.3)" color = "${text}" }
+      circular_progress { style = arc width = 66 height = 66 stroke_width = 4 track = "#ffffff26" color = "alpha(${accent}, 0.9)" }
+      panel {
+        width = 48 height = 48 valign = center radius = full fill = "alpha(#ffffff, 0.224)"
+        text { attach_left = 0 attach_right = 0 attach_top = 5 text = "→" align = center font = "Inter 600 31.2" color = "${text}" }
+      }
+    }
+  }
+
+  panel {
+    attach_left = 1260 attach_top = 240 width = 620 height = 330 fill = "${card}" radius = 16 margin_size = 24 space = 24
+    panel {
+      direction = left_to_right space = 24
+      image { image = "@icon/locked" width = 80 height = 80 }
+      image { image = "@icon/windows" tint = "${accent}" width = 80 height = 80 }
+      image { image = "@icon/power" filter = grey width = 80 height = 80 }
+      image { image = "@warning" width = 56 height = 56 valign = center }
+      image { image = "paint/mark.svg" width = 80 height = 80 }
+    }
+    panel {
+      direction = left_to_right space = 24
+      image { image = "paint/mark.icns" }
+      image { image = "paint/mark.svg,center" width = 120 height = 104 }
+      image { image = "@pad/cross" height = 40 tint = "${dim}" valign = center }
+      image { image = "@pad/triangle" height = 40 tint = "${accent}" valign = center }
+      image { image = "@pad/Menu" height = 40 tint = "${dim}" valign = center }
+    }
+  }
+
+  panel {
+    id = __menu__
+    attach_left = 40 attach_right = 40 attach_top = 620 height = 250
+    direction = left_to_right space = 12 justify = center
+  }
+
+  panel {
+    attach_bottom = 40 attach_hcenter = 0 direction = left_to_right space = 10
+    image { image = "@pad/cross" height = 30 tint = "${dim}" valign = center }
+    text { text = "Enter" font = "Inter 600 22" color = "${text}" }
+    text { text = "Start" font = "Inter 400 22" color = "${dim}" margin_right = 30 }
+    image { image = "@pad/Menu" height = 30 tint = "${dim}" valign = center }
+    text { text = "F2" font = "Inter 600 22" color = "${text}" }
+    text { text = "Advanced" font = "Inter 400 22" color = "${dim}" }
+  }
+}
+
+template_menuitem {
+  panel {
+    width = 180 height = 250 radius = 20 parameters = "title=name.text"
+    fill = "none:alpha(#ffffff, 0.14)" stroke = "none:alpha(${accent}, 0.8)" stroke_width = 2
+    image { attach_hcenter = 0 attach_top = 20 width = 110 height = 110 image = "@entry" }
+    image { attach_left = 10 attach_top = 10 width = 36 height = 36 image = "@letter" opacity = "0.9" }
+    text {
+      id = name attach_left = 8 attach_right = 8 attach_top = 150
+      align = center font = "Inter 400 21:Inter 600 21" color = "${dim}:${text}"
+    }
+    panel { attach_hcenter = 0 attach_top = 196 width = 72 height = 4 radius = 2 fill = "none:${accent}" }
+  }
+}

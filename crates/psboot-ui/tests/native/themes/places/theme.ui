@@ -1,0 +1,113 @@
+# psboot's test theme for its own places: each of psboot's parts where this tree puts it, in its own look.
+vars {
+  panel = "#2a303a"
+  pick = "#3d6fd6"
+  hover = "#3a4452"
+  amber = "#f0b429"
+}
+
+screen {
+  background = ",,${back},#0"
+  text {
+    id = __title__
+    bind = menu.title
+    when = "show_title=yes|menu.back"
+    attach_top = 40
+    attach_hcenter = 0
+    font = "Inter Bold 34"
+    color = "${text}"
+  }
+  panel { id = __tools__ attach_top = 24 attach_right = 36 direction = left_to_right space = 8 }
+  panel { id = __notes__ attach_top = 96 attach_right = 48 direction = top_to_bottom space = 6 }
+  panel {
+    id = power
+    command = reboot
+    anchor = 1
+    attach_top = 24
+    attach_left = 36
+    margin_size = 12
+    background = ",,${panel},#0"
+    background@hover = ",,${hover},#0"
+    background@focus = ",,${pick},#0"
+    text { text = "Restart" font = "Inter 22" color = "${text}" }
+  }
+  panel {
+    id = __menu__
+    attach_left = 5%
+    attach_right = 5%
+    attach_top = 300
+    height = 280
+    direction = left_to_right
+    space = 24
+    justify = center
+  }
+  panel {
+    id = __detail__
+    attach_bottom = 190
+    attach_hcenter = 0
+    direction = left_to_right
+    space = 24
+    text { bind = picked.title font = "Inter Bold 28" color = "${text}" }
+    text { bind = picked.root font = "Inter 24" color = "${dim}" }
+  }
+  panel {
+    id = shown
+    attach_bottom = 130
+    attach_hcenter = 0
+    direction = left_to_right
+    space = 12
+    text { text = "Here:" font = "Inter 20" color = "${dim}" }
+    text { text = "an installer bar" when = bar font = "Inter 20" color = "${amber}" }
+    text { text = "no installer bar," when = "!bar" font = "Inter 20" color = "${text}" }
+    text { text = "and nothing between for the one left out" font = "Inter 20" color = "${dim}" }
+  }
+  panel { id = __hints__ attach_bottom = 40 attach_hcenter = 0 direction = left_to_right space = 36 }
+}
+
+template_menuitem {
+  panel {
+    width = 200
+    height = 280
+    parameters = "title=name.text:root=root.text"
+    background = ",,${panel},#0"
+    background@hover = ",,${hover},#0"
+    background@selected = ",,${pick},#0"
+    image { attach_top = 30 attach_hcenter = 0 width = "${icon_size}" height = "${icon_size}" }
+    image { id = __warn__ when = item.warn attach_top = 10 attach_right = 10 width = 40 height = 40 }
+    text { id = name attach_top = 160 attach_hcenter = 0 font = "Inter 24" color = "${text}" color@warn = "${amber}" }
+    text { id = root attach_top = 196 attach_hcenter = 0 font = "Inter 20" color = "${dim}" color@selected = "${text}" }
+    panel {
+      id = __timeout__
+      attach_bottom = 18
+      attach_left = 24
+      attach_right = 24
+      height = 8
+      progressbar { attach_left = 0 attach_right = 0 attach_top = 0 height = 8 color = "${text}:${panel}" }
+    }
+  }
+}
+
+template_toolitem {
+  panel {
+    direction = left_to_right
+    space = 8
+    margin_size = 8
+    parameters = "root=state.text"
+    background@hover = ",,${hover},#0"
+    background@selected = ",,${pick},#0"
+    image { width = 34 height = 34 }
+    text { id = state valign = center font = "Inter 18" color = "${text}" color@off = "${dim}" }
+  }
+}
+
+template_note { text { halign = right font = "Inter 20" color = "${dim}" } }
+
+template_hint {
+  panel {
+    direction = left_to_right
+    space = 8
+    parameters = "key=k.text:what=w.text"
+    text { id = k font = "Inter Bold 22" color = "${text}" }
+    text { id = w font = "Inter 22" color = "${dim}" }
+  }
+}

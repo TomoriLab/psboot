@@ -263,6 +263,8 @@ pub fn stop() {
 /// The plugins built in, by their cargo features. A feature's drivers are in the initramfs or come in a `.psb`.
 pub fn builtin() -> Vec<&'static dyn Plugin> {
     vec![
+        // First: the others' prepare sees the kernel that boots.
+        &crate::kernel::Kernel,
         #[cfg(feature = "plugins")]
         &crate::plugins::FILES,
         #[cfg(any(feature = "luks", feature = "lvm"))]

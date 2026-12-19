@@ -2,7 +2,7 @@
 # image's initrd (crates/psboot-live). Over https:// it needs the https plugin.
 bin PSBOOT_BOOTC usr/lib/psboot/plugins/bootc.so
 bin PSBOOT_LIVE usr/lib/psboot/live
-# An image with no kernel runs on psboot's: the live /init's file systems, and systemd's autofs.
+# An image with no kernel runs on psboot's: the live /init's file systems (overlayfs is the base's), and systemd's
+# autofs.
 dir fs/squashfs
-dir fs/overlayfs
 dir fs/autofs

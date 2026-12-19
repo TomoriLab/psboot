@@ -1,7 +1,7 @@
 //! Input for the menu: event devices and the serial console's keys.
-use crate::burg::keys::KeyName;
 use crate::evdev::{self, *};
 use crate::pointer::{self, Act, Cursor};
+use crate::tree::keys::KeyName;
 use crate::{CONSOLE, POWER, bind, keymap, line, pad, serial};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;

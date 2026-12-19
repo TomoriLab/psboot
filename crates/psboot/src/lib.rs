@@ -14,6 +14,7 @@ mod handoff;
 mod host;
 #[cfg(any(feature = "install", feature = "live"))]
 pub mod install;
+mod kernel;
 mod keys;
 #[cfg(feature = "live")]
 mod live;
@@ -220,7 +221,8 @@ pub fn run(title: &'static str, plugins: Vec<&'static dyn Plugin>) -> ! {
                 fail("psboot.shell is set; root is mounted on /mnt".to_string());
             }
             let (list, at) = picked_on(&dev, &menu::wanted(&o));
-            menu::Chosen { dev, list, at, edited: None, look: None }
+            let look = menu::look_of(&roots, &dev, &list, at);
+            menu::Chosen { dev, list, at, edited: None, look }
         }
     };
     if o.shell {

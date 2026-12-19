@@ -2,7 +2,7 @@
 //! `dialog_line`, `dialog_password` and `dialog_edit` (menu/ext/dialog.c): a clone of the dialog's first node with
 //! psboot's text in it, and the edit or password widget that shows what psboot's own line editor holds.
 use super::layout::Direction;
-use super::tree::Node;
+use super::node::Node;
 use super::value::{Kind, Sheet};
 
 /// The most rows of psboot's text a dialog gets.
@@ -221,7 +221,7 @@ pub fn wrap(text: &str, max: u32, most: usize, width: &dyn Fn(&str) -> u32) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::burg::tree::parse_str;
+    use crate::tree::node::parse_str;
     use std::path::Path;
 
     fn root(t: &str) -> Node {

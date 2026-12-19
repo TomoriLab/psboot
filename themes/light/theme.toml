@@ -1,14 +1,22 @@
-# Light grey, a ring round the picked icon.
+# Light: the built-in look in light colours, a white glass tile on the picked entry.
 [background]
-top = "#f4f5f7"
-bottom = "#d9dce2"
-vignette = 0.25
+top = "#f7f9fb"
+bottom = "#d3d9e1"
+vignette = 0.12
 
 [colors]
-text = "#1d1f23"
-dim = "#5f6670"
+text = "#15171b"
+dim = "#5a636e"
 selection = "#2f6fed"
-selection_alpha = 0.9
+selection_alpha = 0.14
 
-[layout]
-selection = "ring"
+[vars]
+accent = "#2f6fed"
+tile_top = "#ffffffe6"
+tile_bottom = "#ffffffc4"
+tile_stroke = "#ffffff"
+tile_shadow = "0 14 32 0 #1b2a4a2e"
+hover = "#ffffff73"
+button = "#15171b14"
+ring_track = "#15171b1f"
+tool_pick = "#15171b14"

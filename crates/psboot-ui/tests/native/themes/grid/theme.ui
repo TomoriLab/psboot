@@ -1,0 +1,32 @@
+# Entries in a grid that shrinks its cells to 0.8, then scrolls, each with a card, its name and, in the picked
+# one, a round countdown with a shadow under it.
+screen {
+  fill = "linear(180, #2a3038, #101214)"
+  grid {
+    id = __menu__
+    attach_left = 4% attach_right = 4% attach_top = 120 attach_bottom = 400
+    cell_width = 260 cell_height = 380 space = 30 shrink = "1 0.8" place = 0.42
+  }
+}
+
+template_menuitem {
+  panel {
+    parameters = "title=name.text"
+    panel {
+      attach_left = 0 attach_right = 0 attach_top = 0 height = 290 radius = 28
+      fill = "#ffffff14" fill@selected = "linear(180, #ffffff38, #ffffff18)" stroke = "none" stroke@selected = "#ffffff40"
+      stroke_width = 2 shadow@selected = "0 16 36 0 #0000008c"
+      image { attach_hcenter = 0 attach_top = 40 width = 150 height = 150 image = "@entry" }
+      text { id = name attach_left = 10 attach_right = 10 attach_top = 216 align = center font = "Inter 400 26" font@selected = "Inter 600 26" color = "#f3f5f8" }
+    }
+    panel {
+      id = __timeout__
+      attach_hcenter = 0 attach_bottom = 0 width = 64 height = 64 radius = full fill = "#ffffff26"
+      shadow = "0 10 24 6 #000000d0"
+      circular_progress {
+        attach_left = 0 attach_right = 0 attach_top = 0 attach_bottom = 0 style = arc stroke_width = 5
+        track = "#ffffff40" color = "#f3f5f8"
+      }
+    }
+  }
+}
