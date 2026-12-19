@@ -40,12 +40,17 @@ pub fn command(root: Option<&str>, default: Option<&str>) -> Res {
 /// root's /var when the image's kernel is not one the machine runs.
 pub fn for_install(tree: &Path) -> Res {
     let Some(image) = image(None, platform().kernel_bundle().as_deref()) else { return Ok(()) };
+    // An image whose kernel says nothing of itself is booted as it is: no bundle is asked for.
+    let configs = configs(&image_root(tree)?, None);
+    if !configs.iter().any(|c| c.is_file()) {
+        return Ok(());
+    }
     let symbols = psboot_registry::files(&image, &["native"])?;
     let symbols = words(&symbols.first().map(|(_, d)| String::from_utf8_lossy(d).into_owned()).unwrap_or_default());
     if symbols.is_empty() {
         return Err(format!("{image} has no native"));
     }
-    if native(&configs(&image_root(tree)?, None), &symbols) != Some(false) {
+    if native(&configs, &symbols) != Some(false) {
         return Ok(());
     }
     let target = tree.parent().map(|p| p.join("target")).ok_or("the installed tree has no parent")?;
