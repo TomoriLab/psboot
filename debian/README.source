@@ -1,8 +1,7 @@
 PSBoot source package
 =====================
 
-Upstream-Tag: v0.1.1
-Upstream-Commit: b4cebc1d068bc7058945008d8460fa05849a0945
+Upstream-Commit: 2a6ea20d6ec100cbf5a3172cd6a1a4eba845630f
 
 Source preparation
 ------------------
@@ -13,38 +12,43 @@ specific to Debian and are not installed as user commands.
 
 Use a clean packaging checkout with git, curl, Python 3.11 or newer,
 python3-debian, xz-utils, dpkg-dev and sid deb-src entries. Fetch both
-histories. Compare the old packaged commit with the release itself,
-even if later commits have already been merged into the packaging branch.
+histories. Compare the old packaged commit with the target commit or
+release, even if later commits have already been merged into the
+packaging branch.
 
     git fetch --no-tags origin packaging/debian
-    git fetch --no-tags https://github.com/psboot-dev/psboot.git refs/tags/v0.1.1:refs/tags/v0.1.1
-    git diff --stat 911b92464af9cd6b2513c4dc4f8bb22e8dbe214c v0.1.1
+    git fetch --no-tags https://github.com/psboot-dev/psboot.git main
+    git diff --stat b4cebc1d068bc7058945008d8460fa05849a0945 2a6ea20d6ec100cbf5a3172cd6a1a4eba845630f
     dpkg-parsechangelog -S Version
-    debian/orig-tar ../psboot-0.1.1+dfsg
-    cd ../psboot-0.1.1+dfsg
+    debian/orig-tar ../psboot-0.1.1+git20261219.2a6ea20+dfsg
+    cd ../psboot-0.1.1+git20261219.2a6ea20+dfsg
     debian/check-targets
     dpkg-buildpackage -S -us -uc
 
 The optional directory must be new. The script creates the original
 tarballs beside the checkout. When reusing those archives, run
-debian/source-tree ../psboot-0.1.1+dfsg instead of debian/orig-tar.
-Build from that exported tree. This keeps post-release changes in the
-checkout out of the source package. Source-only inspection without the
-build dependencies can use -d. Record that exception in the build report.
+debian/source-tree ../psboot-0.1.1+git20261219.2a6ea20+dfsg instead of
+debian/orig-tar. Build from that exported tree. This keeps post-target
+changes in the checkout out of the source package. Source-only
+inspection without the build dependencies can use -d. Record that
+exception in the build report.
 
-Only debian/orig-tar fetches sources. It verifies the release tag against
-the full commit above. Keep all five original archives with the .dsc.
+Only debian/orig-tar fetches sources. For tagged releases it verifies
+the release tag against Upstream-Tag and Upstream-Commit; for post-release
+git snapshots it verifies Upstream-Commit, its UTC commit date and the
+base version in Cargo.toml. Keep all five original archives with the .dsc.
 debian/gbp.conf lists the four additional components for gbp import-orig
 and pristine-tar. To prepare the source offline, set PSBOOT_UBOOT_REPO
 to a git repository containing the pinned object, PSBOOT_WPA_DIR and
 PSBOOT_DROPBEAR_DIR to directories containing the respective Debian
 source packages and PSBOOT_FONTDUE_CRATE to the original .crate file.
 
-* The main tarball comes from git archive at the tagged commit minus
+* The main tarball comes from git archive at the pinned commit minus
   the paths in Files-Excluded. The control files and patches are in the
-  Debian tarball. The version is the release plus the repack suffix
-  and Debian revision. The bootloader and both UKIs identify themselves
-  as 0.1.1+debian.1 so psbootctl can order Debian revisions.
+  Debian tarball. The version is the release or snapshot plus the repack
+  suffix and Debian revision. The bootloader and both UKIs identify
+  themselves as 0.1.1+git20261219.2a6ea20.debian.1 (or 0.1.1+debian.1
+  for tagged releases) so psbootctl can order Debian revisions.
 * orig-uboot is a git archive of https://github.com/u-boot/u-boot at
   d1caced3a435607435cb7969e34499051a4ac1e6, pinned by uefi/u-boot.rev.
   It excludes unused documentation, fonts and test data. PSBoot needs

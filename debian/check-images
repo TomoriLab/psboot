@@ -13,7 +13,9 @@ import zipfile
 root = Path(sys.argv[1])
 version = subprocess.check_output(["dpkg-parsechangelog", "-S", "Version"], text=True).strip()
 release, revision = version.rsplit("-", 1)
-build_id = f"{release.removesuffix('+dfsg')}+debian.{revision}".encode()
+upstream = release.removesuffix("+dfsg")
+separator = "." if "+" in upstream else "+"
+build_id = f"{upstream}{separator}debian.{revision}".encode()
 arch = sys.argv[2]
 cpu, machine, pe_machine, fallback, extra = {
     "amd64": ("x86_64", 62, 0x8664, "BOOTX64.EFI", "uefi"),

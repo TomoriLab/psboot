@@ -33,8 +33,18 @@ compare([item["Package"] for item in binaries], [package], "binary packages")
 compare(binaries[0]["Architecture"].split(), ["amd64", "arm64"], "architectures")
 version = subprocess.check_output(["dpkg-parsechangelog", "-S", "Version"], text=True).strip()
 release = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
-require(version.rsplit("-", 1)[0] == release + "+dfsg", "changelog must match the released workspace")
-require(f"Upstream-Tag: v{release}" in lines("debian/README.source"), "stale release tag")
+upstream = version.rsplit("-", 1)[0]
+require(upstream.endswith("+dfsg"), "changelog must carry the +dfsg repack suffix")
+base = upstream.removesuffix("+dfsg")
+source_lines = lines("debian/README.source")
+if "+git" in base:
+    match = re.fullmatch(re.escape(release) + r"\+git\d{8}\.([0-9a-f]{7,12})", base)
+    require(match is not None, "snapshot version must match the workspace release")
+    commits = [line.split()[1] for line in source_lines if line.startswith("Upstream-Commit: ")]
+    require(len(commits) == 1 and commits[0].startswith(match.group(1)), "stale upstream commit")
+else:
+    require(base == release, "changelog must match the released workspace")
+    require(f"Upstream-Tag: v{release}" in source_lines, "stale release tag")
 gbp = configparser.ConfigParser(interpolation=None)
 gbp.read("debian/gbp.conf")
 compare(ast.literal_eval(gbp["DEFAULT"]["components"]), ["uboot", "hostap", "dropbear", "fontdue"],

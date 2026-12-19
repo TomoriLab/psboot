@@ -3,7 +3,7 @@ Description: Keep upstream fontdue and use Debian's SVG renderer
  SIMD support. This preserves the upstream rasterizer and metrics
  without depending on hashbrown 0.15. Debian ships resvg 0.48.
 Forwarded: not-needed
-Last-Update: 2026-12-17
+Last-Update: 2026-12-19
 
 --- a/Cargo.toml
 +++ b/Cargo.toml
@@ -12,12 +12,12 @@ Last-Update: 2026-12-17
  resolver = "3"
  members = ["crates/*"]
 +exclude = ["fontdue"]
-
+ 
  [workspace.package]
  version = "0.1.1"
 --- a/crates/psboot-ui/Cargo.toml
 +++ b/crates/psboot-ui/Cargo.toml
-@@ -16,6 +16,6 @@
+@@ -16,7 +16,7 @@
  psboot-logo.workspace = true
  libc.workspace = true
  drm = "0.15"
@@ -26,3 +26,4 @@ Last-Update: 2026-12-17
 +fontdue = { path = "../../fontdue", version = "=0.9.5", default-features = false, features = ["std", "simd"] }
 +resvg = { version = "0.48", default-features = false, optional = true }
  png = "0.18"
+ zune-jpeg = { version = "0.5", default-features = false }

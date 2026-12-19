@@ -59,6 +59,7 @@ Build-Depends:
  librust-ttf-parser-0.25+opentype-layout-dev:native,
  librust-uefi-raw-0.17-dev:native,
  librust-ureq-3+rustls-no-provider-dev:native (>= 3.5),
+ librust-zune-jpeg-0.5-dev:native,
  libssl-dev,
  libssl-dev:native <cross>,
  libstd-rust-dev (>= 1.99.1),
